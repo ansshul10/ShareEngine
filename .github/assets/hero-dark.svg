@@ -1,0 +1,204 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" fill="none" role="img" aria-label="ShareEngine v2.0.0 — Zero-Storage P2P and QUIC Encrypted File Transfer Engine">
+  <style>
+    .mono {
+      font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+    .display {
+      font-family: "Bebas Neue", "Bahnschrift Condensed", "Liberation Sans Narrow", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+      font-weight: 800;
+      letter-spacing: -1.5px;
+    }
+    .ui {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.82); }
+    }
+    .dot-pulse {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: pulseDot 1.6s ease-in-out infinite;
+    }
+
+    @keyframes revealShare {
+      0% { opacity: 0; transform: translateY(14px); }
+      100% { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes revealEngine {
+      0%, 18% { opacity: 0; transform: translateX(-12px); }
+      100% { opacity: 1; transform: translateX(0); }
+    }
+    .word-share {
+      animation: revealShare 0.7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .word-engine {
+      animation: revealEngine 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes barSweep {
+      0% { transform: scaleX(0); opacity: 1; }
+      72% { transform: scaleX(1); opacity: 1; }
+      86% { transform: scaleX(1); opacity: 0.25; }
+      100% { transform: scaleX(0); opacity: 0; }
+    }
+    .progress-sweep {
+      transform-box: fill-box;
+      transform-origin: left center;
+      animation: barSweep 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+
+    @keyframes packetRace1 {
+      0% { transform: translateX(-80px); opacity: 0; }
+      10% { opacity: 1; }
+      90% { opacity: 1; }
+      100% { transform: translateX(1240px); opacity: 0; }
+    }
+    @keyframes packetRace2 {
+      0% { transform: translateX(-120px); opacity: 0; }
+      15% { opacity: 0.85; }
+      85% { opacity: 0.85; }
+      100% { transform: translateX(1240px); opacity: 0; }
+    }
+    .pkt-fast {
+      animation: packetRace1 2.4s linear infinite;
+    }
+    .pkt-delayed {
+      animation: packetRace2 2.4s linear 1.2s infinite;
+    }
+
+    @keyframes chunkStep1 {
+      0%, 100% { opacity: 1; }
+      25%, 75% { opacity: 0.25; }
+    }
+    @keyframes chunkStep2 {
+      0%, 25% { opacity: 0.25; }
+      50% { opacity: 1; }
+      75%, 100% { opacity: 0.25; }
+    }
+    @keyframes chunkStep3 {
+      0%, 50% { opacity: 0.25; }
+      75% { opacity: 1; }
+      100% { opacity: 0.25; }
+    }
+    @keyframes chunkStep4 {
+      0%, 75% { opacity: 0.25; }
+      92% { opacity: 1; }
+      100% { opacity: 0.25; }
+    }
+    .blk-1 { animation: chunkStep1 1.6s steps(1, end) infinite; }
+    .blk-2 { animation: chunkStep2 1.6s steps(1, end) infinite; }
+    .blk-3 { animation: chunkStep3 1.6s steps(1, end) infinite; }
+    .blk-4 { animation: chunkStep4 1.6s steps(1, end) infinite; }
+
+    @keyframes scanLine {
+      0% { transform: scaleX(0); }
+      55% { transform: scaleX(1); }
+      100% { transform: scaleX(1); }
+    }
+    .eyebrow-bar {
+      transform-box: fill-box;
+      transform-origin: left center;
+      animation: scanLine 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+  </style>
+
+  <defs>
+    <clipPath id="trackClipDark">
+      <rect x="0" y="276" width="1200" height="8" />
+    </clipPath>
+    <clipPath id="midGridClipDark">
+      <rect x="1" y="41" width="1198" height="236" />
+    </clipPath>
+  </defs>
+
+  <!-- Primary Canvas -->
+  <rect x="0" y="0" width="1200" height="320" fill="#111111" />
+
+  <!-- Subtle Technical Swiss Grid -->
+  <g clip-path="url(#midGridClipDark)" opacity="0.45">
+    <line x1="56" y1="41" x2="56" y2="278" stroke="#39393b" stroke-width="1" />
+    <line x1="776" y1="41" x2="776" y2="278" stroke="#39393b" stroke-width="1" />
+    <line x1="1144" y1="41" x2="1144" y2="278" stroke="#39393b" stroke-width="1" />
+    <line x1="1" y1="100" x2="1199" y2="100" stroke="#39393b" stroke-width="1" stroke-dasharray="4 6" />
+    <line x1="1" y1="226" x2="1199" y2="226" stroke="#39393b" stroke-width="1" stroke-dasharray="4 6" />
+  </g>
+
+  <!-- Top Utility Strip -->
+  <rect x="1" y="1" width="1198" height="40" fill="#1c1c1e" />
+  <line x1="1" y1="41" x2="1199" y2="41" stroke="#39393b" stroke-width="1" />
+
+  <!-- Signal Orange Pulsing Status Dot -->
+  <circle cx="32" cy="21" r="4.5" fill="#F86939" class="dot-pulse" />
+  <text x="48" y="25" fill="#ffffff" font-size="11.5" font-weight="500" letter-spacing="1.4" class="mono">
+    LIVE · ZERO STORAGE · ML-KEM-768 + AES-256-GCM · 9.5 TB EGRESS GUARD
+  </text>
+  <text x="1168" y="25" text-anchor="end" fill="#9e9ea0" font-size="11" font-weight="500" letter-spacing="1.2" class="mono">
+    BUILD v2.0.0 // P2P · QUIC · WSS
+  </text>
+
+  <!-- Left Editorial Display Hero -->
+  <rect x="56" y="72" width="44" height="3" fill="#F86939" class="eyebrow-bar" />
+  <text x="112" y="77" fill="#9e9ea0" font-size="11.5" font-weight="500" letter-spacing="1.8" class="mono">
+    ZERO-KNOWLEDGE ENCRYPTED TRANSFER ENGINE
+  </text>
+
+  <g class="word-share">
+    <text x="54" y="176" font-size="90" class="display">
+      <tspan fill="#ffffff">SHARE</tspan><tspan fill="#F86939" class="word-engine">ENGINE</tspan>
+    </text>
+  </g>
+
+  <text x="56" y="214" fill="#d4d4d6" font-size="13" font-weight="500" letter-spacing="1.4" class="ui">
+    UNLIMITED FILE SIZE · 4-TIER ZERO-RAM DISK STREAMING · 6-DIGIT PIN &amp; LAN RADAR
+  </text>
+
+  <!-- Right Spec Telemetry Table (Swiss Hairlines) -->
+  <g>
+    <line x1="812" y1="78" x2="1144" y2="78" stroke="#39393b" stroke-width="1" />
+    <text x="812" y="98" fill="#9e9ea0" font-size="11" letter-spacing="1" class="mono">ROUTING</text>
+    <text x="1144" y="98" text-anchor="end" fill="#ffffff" font-size="11.5" font-weight="600" letter-spacing="0.8" class="mono">LAN / WEBRTC / QUIC</text>
+
+    <line x1="812" y1="114" x2="1144" y2="114" stroke="#39393b" stroke-width="1" />
+    <text x="812" y="134" fill="#9e9ea0" font-size="11" letter-spacing="1" class="mono">KEY ISOLATION</text>
+    <text x="1144" y="134" text-anchor="end" fill="#F86939" font-size="11.5" font-weight="600" letter-spacing="0.8" class="mono">URL #HASH + ML-KEM-768</text>
+
+    <line x1="812" y1="150" x2="1144" y2="150" stroke="#39393b" stroke-width="1" />
+    <text x="812" y="170" fill="#9e9ea0" font-size="11" letter-spacing="1" class="mono">INTEGRITY</text>
+    <text x="1144" y="170" text-anchor="end" fill="#ffffff" font-size="11.5" font-weight="600" letter-spacing="0.8" class="mono">BLAKE3 STREAM DIGEST</text>
+
+    <line x1="812" y1="186" x2="1144" y2="186" stroke="#39393b" stroke-width="1" />
+    <text x="812" y="206" fill="#9e9ea0" font-size="11" letter-spacing="1" class="mono">DISK STORAGE</text>
+    <text x="1144" y="206" text-anchor="end" fill="#1eaa52" font-size="11.5" font-weight="600" letter-spacing="0.8" class="mono">0 BYTES ON SERVER</text>
+    <line x1="812" y1="222" x2="1144" y2="222" stroke="#39393b" stroke-width="1" />
+  </g>
+
+  <!-- Live Transfer Track & Kinetic Progress Sweep -->
+  <rect x="0" y="278" width="1200" height="4" fill="#39393b" />
+  <rect x="0" y="278" width="1200" height="4" fill="#F86939" class="progress-sweep" />
+
+  <!-- High-Speed Chunk Packets Racing Across Track -->
+  <g clip-path="url(#trackClipDark)">
+    <rect x="0" y="277" width="48" height="6" fill="#ffffff" class="pkt-fast" />
+    <rect x="0" y="277" width="28" height="6" fill="#F86939" class="pkt-delayed" />
+  </g>
+
+  <!-- Bottom Live Stream Telemetry Bar -->
+  <rect x="1" y="282" width="1198" height="37" fill="#111111" />
+  <g transform="translate(56, 296)">
+    <rect x="0" y="0" width="8" height="8" fill="#F86939" class="blk-1" />
+    <rect x="12" y="0" width="8" height="8" fill="#F86939" class="blk-2" />
+    <rect x="24" y="0" width="8" height="8" fill="#F86939" class="blk-3" />
+    <rect x="36" y="0" width="8" height="8" fill="#F86939" class="blk-4" />
+  </g>
+  <text x="114" y="304" fill="#d4d4d6" font-size="11" letter-spacing="1.2" class="mono">
+    CHANNELS 01–04 ACTIVE // 64 KB → 512 KB ADAPTIVE PIPELINE
+  </text>
+  <text x="1144" y="304" text-anchor="end" fill="#9e9ea0" font-size="11" letter-spacing="1.2" class="mono">
+    OFF-MAIN-THREAD WORKERS · ZERO BACKPRESSURE STALL
+  </text>
+
+  <!-- Sharp 1px Outer Industrial Frame -->
+  <rect x="0.5" y="0.5" width="1199" height="319" stroke="#39393b" stroke-width="1" />
+</svg>
