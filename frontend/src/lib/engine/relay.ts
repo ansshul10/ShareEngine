@@ -843,10 +843,12 @@ function openSenderSocket(
 	sessionId: number,
 	pin: string,
 	payload: SenderPayload,
-	isReconnect: boolean
+	isReconnect: boolean,
+	reconnectAttempt = 0
 ): void {
 	if (sessionId !== activeSessionId) return;
 
+	let currentAttempt = reconnectAttempt;
 	const wire = new RelayWireSocket(`${pin}?role=sender${isReconnect ? '&reconnect=true' : ''}`);
 	activeWire = wire;
 
@@ -868,7 +870,7 @@ function openSenderSocket(
 	triggerVisibilityReconnect = () => {
 		if (sessionId !== activeSessionId || wire.isOpen()) return;
 		clearReconnectTimer();
-		openSenderSocket(sessionId, pin, payload, true);
+		openSenderSocket(sessionId, pin, payload, true, 0);
 	};
 
 	const maybeFinalizeSwarmSender = async () => {
@@ -1306,6 +1308,7 @@ function openSenderSocket(
 
 	wire.onopen = () => {
 		if (activeWire !== wire || sessionId !== activeSessionId) return;
+		currentAttempt = 0;
 		startHeartbeatTimer(() => activeWire);
 		if (!isReconnect) {
 			roomStore.status = 'waiting';
@@ -1614,8 +1617,8 @@ function openSenderSocket(
 		roomStore.resumeFromChunk = transferStore.chunksTransferred;
 		scheduleReconnect(() => {
 			if (sessionId !== activeSessionId || !activePayload) return;
-			openSenderSocket(sessionId, pin, payload, true);
-		});
+			openSenderSocket(sessionId, pin, payload, true, currentAttempt + 1);
+		}, currentAttempt);
 	};
 }
 
@@ -1754,10 +1757,11 @@ function openReceiverSocket(
 	pin: string,
 	hashKey: string,
 	isReconnect: boolean,
-	reconnectAttempt: number
+	reconnectAttempt = 0
 ): void {
 	if (sessionId !== activeSessionId) return;
 
+	let currentAttempt = reconnectAttempt;
 	const peerParam = myRxPeerId ? `&peer_id=${encodeURIComponent(myRxPeerId)}` : '';
 	const wire = new RelayWireSocket(
 		`${pin}?role=receiver${isReconnect ? '&reconnect=true' : ''}${peerParam}`
@@ -2072,6 +2076,7 @@ function openReceiverSocket(
 
 	wire.onopen = () => {
 		if (activeWire !== wire || sessionId !== activeSessionId) return;
+		currentAttempt = 0;
 		startHeartbeatTimer(() => activeWire);
 
 		if (isReconnect && rxDownloadStarted) {
@@ -2418,8 +2423,8 @@ function openReceiverSocket(
 			roomStore.resumeFromChunk = transferStore.lastContiguousChunkIndex + 1;
 			scheduleReconnect(() => {
 				if (sessionId !== activeSessionId) return;
-				openReceiverSocket(sessionId, pin, hashKey, true, reconnectAttempt + 1);
-			}, reconnectAttempt);
+				openReceiverSocket(sessionId, pin, hashKey, true, currentAttempt + 1);
+			}, currentAttempt);
 		} else {
 			roomStore.status = 'error';
 			roomStore.errorMessage = 'Connection closed before download started.';

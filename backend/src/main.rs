@@ -126,13 +126,13 @@ pub fn build_app(state: Arc<AppState>) -> Router {
     );
     let ws_pin_routes = apply_ip_rate_limiter(
         Router::new().route("/ws/{pin}", get(ws_handler)),
-        Duration::from_millis(333),
-        15,
+        Duration::from_millis(167),
+        30,
     );
     let nearby_routes = apply_ip_rate_limiter(
         Router::new().route("/ws/nearby", get(nearby_ws_handler)),
-        Duration::from_millis(500),
-        10,
+        Duration::from_millis(200),
+        25,
     );
     let stats_routes = apply_ip_rate_limiter(
         Router::new().route("/api/stats", get(stats)),
@@ -644,9 +644,9 @@ mod tests {
             "expected HTTP 429 on /api/stats burst: {stats_statuses:?}"
         );
 
-        // Exceed /ws/{pin} burst of 15
+        // Exceed /ws/{pin} burst of 30
         let mut ws_rate_limited = false;
-        for i in 0..18 {
+        for i in 0..35 {
             let pin = format!("{:06}", 100_000 + i);
             let res = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=receiver"))
                 .await;
@@ -925,7 +925,7 @@ mod tests {
     async fn nearby_ws_route_enforces_ip_rate_limiter() {
         let (addr, _state) = spawn_test_server(1_000_000).await;
         let mut limited = false;
-        for _ in 0..15 {
+        for _ in 0..30 {
             let res = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/nearby")).await;
             if let Err(tokio_tungstenite::tungstenite::Error::Http(resp)) = res {
                 if resp.status().as_u16() == 429 {

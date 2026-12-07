@@ -36,11 +36,13 @@ class NearbyStore {
 
 	private ws: WebSocket | null = null;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private reconnectAttempt = 0;
 	private active = false;
 
 	connect(): () => void {
 		if (typeof window === 'undefined') return () => {};
 		this.active = true;
+		this.reconnectAttempt = 0;
 		this.openSocket();
 
 		return () => {
@@ -65,6 +67,7 @@ class NearbyStore {
 
 		ws.onopen = () => {
 			if (this.ws !== ws) return;
+			this.reconnectAttempt = 0;
 			this.connected = true;
 		};
 
@@ -105,10 +108,12 @@ class NearbyStore {
 			this.connected = false;
 			this.peers = [];
 			if (this.active) {
+				const attempt = this.reconnectAttempt++;
+				const delayMs = Math.min(3000 * Math.pow(1.5, Math.min(attempt, 6)), 30_000);
 				this.reconnectTimer = setTimeout(() => {
 					this.reconnectTimer = null;
 					this.openSocket();
-				}, 3000);
+				}, delayMs);
 			}
 		};
 	}
