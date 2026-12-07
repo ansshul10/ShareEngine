@@ -224,9 +224,11 @@ ShareEngine pairs a **zero-cost Cloudflare Pages edge frontend** with a **single
 - Configure `/opt/shareengine/.env` (`ENV=production`, `ALLOWED_ORIGIN`, `ADMIN_TOKEN`, `USAGE_FILE_PATH=/var/lib/shareengine/usage.json`, optional TURN credentials) and `/etc/caddy/Caddyfile` (`flush_interval -1`).
 - Monitor live 9.5 TB headroom via `vnstat -m` or `GET /api/stats` (`Authorization: Bearer <ADMIN_TOKEN>`).
 
-### 2. Frontend — Cloudflare Pages (`yourdomain.com`)
-- Connect Git repository in **Cloudflare Workers & Pages** (`Root directory`: `frontend`, `Build command`: `npm run build`, `Build output directory`: `.svelte-kit/cloudflare`).
-- Set Production Environment Variables:
+### 2. Frontend — Cloudflare Workers (`yourdomain.com`)
+- Import the Git repository in **Cloudflare Workers & Pages → Create** (`Project name`: `shareengine`, `Root directory`: `frontend`, `Build command`: `npm run build`, `Deploy command`: `npx wrangler deploy`).
+- Configured via [frontend/wrangler.jsonc](frontend/wrangler.jsonc) (`main: .svelte-kit/cloudflare/_worker.js`, `assets.directory: .svelte-kit/cloudflare`, `assets.binding: ASSETS`).
+- Set Production Build/Environment Variables:
+  - `NODE_VERSION=22`
   - `VITE_API_URL=https://api.yourdomain.com`
   - `VITE_WS_URL=wss://api.yourdomain.com`
   - Optional `VITE_WT_URL=https://api.yourdomain.com:8443` (when HTTP/3 WebTransport is active)

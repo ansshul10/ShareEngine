@@ -70,24 +70,25 @@ In **Cloudflare Dashboard → DNS → Records**:
 
 ---
 
-## 4. Cloudflare Pages Build Settings (Frontend)
+## 4. Cloudflare Workers Build Settings (Frontend)
 
-In **Cloudflare Dashboard → Workers & Pages → Create → Pages → Connect to Git**:
+In **Cloudflare Dashboard → Workers & Pages → Create application → Import a repository**:
 
-- **Framework preset:** `None` (or `SvelteKit`)
-- **Root directory:** `frontend`
+- **Project name:** `shareengine` *(must match `"name"` in `frontend/wrangler.jsonc`)*
+- **Root directory:** `frontend` *(under Advanced settings)*
 - **Build command:** `npm run build`
-- **Build output directory:** `.svelte-kit/cloudflare`
-- **Node version:** `20` or `22` (via `NODE_VERSION=22` build env var if needed)
+- **Deploy command:** `npx wrangler deploy`
+- **Node version:** `22` (via `NODE_VERSION=22` build env var)
 
-Add **Production Environment Variables** under **Settings → Environment Variables**:
+Add **Build / Environment Variables**:
 
 | Variable | Value |
 |---|---|
+| `NODE_VERSION` | `22` |
 | `VITE_API_URL` | `https://api.yourdomain.com` |
 | `VITE_WS_URL` | `wss://api.yourdomain.com` |
 
-> Security & PWA headers in `frontend/_headers` (`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `sw.js` `no-store`) are merged automatically by `@sveltejs/adapter-cloudflare` into `.svelte-kit/cloudflare/_headers`.
+> Security & PWA headers in `frontend/_headers` (`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Permissions-Policy: camera=(self)`, `sw.js` `no-store`) and Workers Static Assets config in `frontend/wrangler.jsonc` are bundled automatically by `@sveltejs/adapter-cloudflare` into `.svelte-kit/cloudflare/`.
 
 ---
 
