@@ -1,4 +1,4 @@
-import { getBackendUrls } from '#lib/config.ts';
+import { getBackendUrls, getWtBaseUrl } from '#lib/config.ts';
 import {
 	INITIAL_CHUNK_SIZE,
 	TransferController,
@@ -39,9 +39,13 @@ import {
 	supportsOpfsStaging
 } from '#lib/engine/saver.ts';
 import { SwarmManager } from '#lib/engine/swarm.ts';
-import { RelayWireSocket } from '#lib/engine/transport.ts';
+import { RelayWireSocket, supportsWebTransport } from '#lib/engine/transport.ts';
 import { acquireWakeLock, releaseWakeLock } from '#lib/engine/wakelock.ts';
-import { fetchIceServers, WebRtcTransport } from '#lib/engine/webrtc.ts';
+import {
+	fetchIceServers,
+	getRecommendedWebRtcPoolSize,
+	WebRtcTransport
+} from '#lib/engine/webrtc.ts';
 import type { ZipInputEntry } from '#lib/workers/zip.worker.ts';
 import { historyStore } from '#lib/stores/history.svelte.ts';
 import {
@@ -98,6 +102,8 @@ interface ControlEnvelope {
 	chunks?: number[];
 	sdp?: string;
 	candidate?: RTCIceCandidateInit;
+	pcIndex?: number;
+	pc_index?: number;
 	route?: ActiveRoute;
 	stealth?: boolean;
 	pq_public_key?: string;
@@ -202,6 +208,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let visibilityUnbind: (() => void) | null = null;
 let triggerVisibilityReconnect: (() => void) | null = null;
+let onReceiverDownloadActivated: (() => void) | null = null;
 
 // Key & PQ state for current room
 let classicalSessionKeyRaw: ArrayBuffer | null = null;
@@ -219,6 +226,13 @@ const MAX_PENDING_RX_CHUNKS = 512;
 const RX_PAUSE_RESUME_WATERMARK = 128;
 const RX_WRITE_COALESCE_BYTES = 2 * 1024 * 1024; // 2 MB coalesced disk + BLAKE3 batching (4 MB on LAN)
 let rxFileGeneration = 0;
+let opfsFileGeneration = 0;
+let rxDirectOpfsMode = false;
+let directRxInFlight = 0;
+let rxFinalizing = false;
+let directRxPendingLengths = new Map<number, number>();
+let directRxContiguousBytes = 0;
+let activeRelayRxWorker: Worker | null = null;
 let rxDrainRunning = false;
 let rxDrainRequested = false;
 let nextWriteIndex = 0;
@@ -235,6 +249,19 @@ let rxPausedByBackpressure = false;
 let monthlyCapReachedOnServer = false;
 let myRxPeerId = '';
 let highestHashedSenderChunk = -1;
+
+function stopRelayRxWorker(): void {
+	if (activeRelayRxWorker) {
+		try {
+			activeRelayRxWorker.postMessage({ type: 'close' });
+			activeRelayRxWorker.terminate();
+		} catch {
+			// ignore
+		}
+		activeRelayRxWorker = null;
+	}
+	activeCryptoPool?.clearRxInputPorts();
+}
 
 // Multi-file queue tracking & file_ready ACK state on Sender
 let activeQueueFiles: QueueFileItem[] = [];
@@ -434,6 +461,7 @@ export async function stopRelaySession(): Promise<void> {
 		rxGapTimer = null;
 	}
 	unbindVisibilityRecovery();
+	onReceiverDownloadActivated = null;
 	transferController.resume();
 	transferStore.isPaused = false;
 
@@ -463,6 +491,7 @@ export async function stopRelaySession(): Promise<void> {
 		wire.onclose = null;
 		wire.close(1000, 'session ended');
 	}
+	stopRelayRxWorker();
 	if (activeSaver) {
 		await activeSaver.abort();
 		activeSaver = null;
@@ -490,6 +519,12 @@ export async function stopRelaySession(): Promise<void> {
 	pqHandshakeDone = false;
 	resolvePqWaiters();
 	rxFileGeneration++;
+	opfsFileGeneration++;
+	rxDirectOpfsMode = false;
+	directRxInFlight = 0;
+	rxFinalizing = false;
+	directRxPendingLengths.clear();
+	directRxContiguousBytes = 0;
 	rxDrainRunning = false;
 	rxDrainRequested = false;
 	nextWriteIndex = 0;
@@ -923,7 +958,7 @@ function openSenderSocket(
 				if (!range) return;
 				try {
 					const plain = await payload.file.slice(range.offset, range.offset + range.length).arrayBuffer();
-					const encrypted = await activeCryptoPool.encryptChunk(chunkIndex, plain);
+					const encrypted = await activeCryptoPool.encryptChunk(chunkIndex, plain, range.offset);
 					activeSwarm?.sendToPeer(fromPeerId, encrypted, wire);
 				} catch {
 					// Ignore transient backfill failure
@@ -984,7 +1019,8 @@ function openSenderSocket(
 					}
 				}
 			},
-			iceServers
+			iceServers,
+			getRecommendedWebRtcPoolSize()
 		);
 		activeRtc = rtc;
 		void rtc.startOffer();
@@ -1061,7 +1097,7 @@ function openSenderSocket(
 			const range = senderChunkOffsets.get(i);
 			if (!range) continue;
 			const plain = await payload.file.slice(range.offset, range.offset + range.length).arrayBuffer();
-			const encrypted = await activeCryptoPool.encryptChunk(i, plain);
+			const encrypted = await activeCryptoPool.encryptChunk(i, plain, range.offset);
 			activeSwarm.sendToPeer(targetPeerId, encrypted, wire);
 			if (i % 12 === 0) await new Promise((r) => setTimeout(r, 4));
 		}
@@ -1120,6 +1156,7 @@ function openSenderSocket(
 						.slice(0, startQueueIdx)
 						.reduce((s, f) => s + f.file.size, 0);
 
+					let notifiedQueueStreaming = startQueueIdx > 0;
 					for (let i = startQueueIdx; i < chosenFiles.length; i++) {
 						const entry = chosenFiles[i];
 						activeQueueFileIndex = i;
@@ -1178,6 +1215,16 @@ function openSenderSocket(
 							);
 						};
 
+						const senderRelayConfig =
+							!roomStore.swarmMode && transport === wire
+								? {
+										pin,
+										wsBase: getBackendUrls().wsBase,
+										wtBase: getWtBaseUrl(),
+										preferWebTransport: supportsWebTransport() && wire.isWebTransport
+									}
+								: null;
+
 						const res = await streamFileEncryptedViaWorker({
 							file: entry.file,
 							cryptoPool: activeCryptoPool!,
@@ -1187,9 +1234,21 @@ function openSenderSocket(
 							startChunkIndex: fileStartChunk,
 							startOffset: fileStartOffset,
 							highestHashedChunk: fileStartChunk - 1,
+							relayConfig: senderRelayConfig,
 							signal: abortController.signal,
-							onChunkSent: ({ chunkIndex, totalPlainBytesSent, chunkSize }) => {
-								if (i === 0 && chunkIndex === 0) {
+							onStatsProgress: ({ chunksDelta, totalPlainBytesSent, chunkSize }) => {
+								if (!notifiedQueueStreaming) {
+									notifiedQueueStreaming = true;
+									sendSignal({ type: 'streaming_started' });
+								}
+								pendingQueueChunks += chunksDelta;
+								latestQueueBytes = totalPlainBytesSent;
+								latestQueueChunkSize = chunkSize;
+								flushQueueUi(false);
+							},
+							onChunkSent: ({ totalPlainBytesSent, chunkSize }) => {
+								if (!notifiedQueueStreaming) {
+									notifiedQueueStreaming = true;
 									sendSignal({ type: 'streaming_started' });
 								}
 								pendingQueueChunks++;
@@ -1255,6 +1314,16 @@ function openSenderSocket(
 						speed.update(latestSenderBytes, targetFile.size);
 					};
 
+					const senderRelayConfig =
+						!roomStore.swarmMode && transport === wire
+							? {
+									pin,
+									wsBase: getBackendUrls().wsBase,
+									wtBase: getWtBaseUrl(),
+									preferWebTransport: supportsWebTransport() && wire.isWebTransport
+								}
+							: null;
+
 					const workerRes = await streamFileEncryptedViaWorker({
 						file: targetFile,
 						cryptoPool: activeCryptoPool!,
@@ -1264,7 +1333,18 @@ function openSenderSocket(
 						startChunkIndex,
 						startOffset,
 						highestHashedChunk: highestHashedSenderChunk,
+						relayConfig: senderRelayConfig,
 						signal: abortController.signal,
+						onStatsProgress: ({ chunksDelta, totalPlainBytesSent, chunkSize }) => {
+							if (!notifiedStreaming) {
+								notifiedStreaming = true;
+								sendSignal({ type: 'streaming_started' });
+							}
+							pendingSenderChunks += chunksDelta;
+							latestSenderBytes = totalPlainBytesSent;
+							latestSenderChunkSize = chunkSize;
+							flushSenderUi(false);
+						},
 						onChunkSent: ({
 							chunkIndex,
 							plainBytesInChunk,
@@ -1445,13 +1525,13 @@ function openSenderSocket(
 			if (roomStore.swarmMode && activeSwarm && msg.from_peer_id) {
 				await activeSwarm.handleAnswerFromPeer(msg.from_peer_id, msg.sdp);
 			} else if (activeRtc) {
-				await activeRtc.handleAnswer(msg.sdp);
+				await activeRtc.handleAnswer(msg.sdp, msg.pcIndex ?? msg.pc_index ?? 0);
 			}
 		} else if (msg.type === 'ice_candidate' && msg.candidate) {
 			if (roomStore.swarmMode && activeSwarm && msg.from_peer_id) {
 				await activeSwarm.handleIceFromPeer(msg.from_peer_id, msg.candidate);
 			} else if (activeRtc) {
-				await activeRtc.addIceCandidate(msg.candidate);
+				await activeRtc.addIceCandidate(msg.candidate, msg.pcIndex ?? msg.pc_index ?? 0);
 			}
 		} else if (msg.type === 'request_chunk' && typeof msg.chunk_index === 'number' && msg.from_peer_id) {
 			activeSwarm?.handleChunkRequest(msg.from_peer_id, msg.chunk_index);
@@ -1726,6 +1806,13 @@ export async function connectReceiverSession(
 
 	activeSaver = new DiskSaver();
 	rxFileGeneration++;
+	opfsFileGeneration++;
+	rxDirectOpfsMode = false;
+	directRxInFlight = 0;
+	rxFinalizing = false;
+	directRxPendingLengths.clear();
+	directRxContiguousBytes = 0;
+	stopRelayRxWorker();
 	rxDrainRunning = false;
 	rxDrainRequested = false;
 	nextWriteIndex = 0;
@@ -1827,6 +1914,7 @@ function openReceiverSocket(
 	let rxPendingUiBytes = 0;
 	let rxPendingContiguousIdx = -1;
 	let rxLastUiUpdateAt = 0;
+	let pendingRtcPromise: Promise<WebRtcTransport | null> | null = null;
 
 	const syncRxUiProgress = (force: boolean) => {
 		if (!force && rxPendingUiChunks === 0) return;
@@ -1905,83 +1993,107 @@ function openReceiverSocket(
 
 	const tryFinalizeIfComplete = async () => {
 		if (
+			rxFinalizing ||
 			rxEofExpectedTotal === null ||
 			nextWriteIndex < rxEofExpectedTotal ||
+			(rxDirectOpfsMode && directRxInFlight > 0) ||
 			rxFailed ||
 			sessionId !== activeSessionId
 		) {
 			return;
 		}
 
-		syncRxUiProgress(true);
-		if (rxGapTimer) {
-			clearTimeout(rxGapTimer);
-			rxGapTimer = null;
-		}
-		activeSwarm?.flushHaveBatch();
+		rxFinalizing = true;
+		try {
+			syncRxUiProgress(true);
+			if (rxGapTimer) {
+				clearTimeout(rxGapTimer);
+				rxGapTimer = null;
+			}
+			activeSwarm?.flushHaveBatch();
 
-		if (activeSaver) {
-			await activeSaver.finish();
-		}
-		if (activePreviewer) {
-			activePreviewer.finish();
-		}
-
-		if (activeCryptoPool) {
-			const digest = await activeCryptoPool.digestHash();
-			roomStore.blake3Digest = digest;
-			if (rxExpectedBlake3) {
-				roomStore.integrityStatus = digest === rxExpectedBlake3 ? 'verified' : 'mismatch';
+			let digest = '';
+			if (rxDirectOpfsMode && activeSaver?.supportsDirectOpfs) {
+				if (activeCryptoPool) {
+					await activeCryptoPool.flushOpfsPorts();
+				}
+				digest = await activeSaver.verifyOpfsBlake3(transferStore.fileSize);
+				await activeSaver.finish();
+				activeCryptoPool?.clearOpfsPorts();
+				activeCryptoPool?.setDirectRxAckHandler(null);
 			} else {
-				roomStore.integrityStatus = 'verified';
+				if (activeSaver) {
+					await activeSaver.finish();
+				}
+				if (activeCryptoPool) {
+					digest = await activeCryptoPool.digestHash();
+				}
 			}
+			if (activePreviewer) {
+				activePreviewer.finish();
+			}
+
+			if (digest) {
+				roomStore.blake3Digest = digest;
+				if (rxExpectedBlake3) {
+					roomStore.integrityStatus = digest === rxExpectedBlake3 ? 'verified' : 'mismatch';
+				} else {
+					roomStore.integrityStatus = 'verified';
+				}
+			}
+
+			if (rxQueueActive) {
+				rxCompletedQueueFiles++;
+				if (roomStore.activeFileId) {
+					roomStore.queueFiles = roomStore.queueFiles.map((q) =>
+						q.id === roomStore.activeFileId ? { ...q, status: 'done' } : q
+					);
+				}
+				const expectedCount =
+					transferStore.queueTotal || roomStore.selectedFileIds.length || roomStore.queueFiles.length;
+				if (rxCompletedQueueFiles < expectedCount) {
+					// More selected queue files remain in this session
+					return;
+				}
+			}
+
+			stopRelayRxWorker();
+			historyStore.recordReceipt({
+				role: 'received',
+				itemName: rxQueueActive
+					? `${rxCompletedQueueFiles} FILES QUEUE`
+					: transferStore.fileName,
+				itemCount: rxQueueActive ? rxCompletedQueueFiles : 1,
+				totalBytes: rxQueueActive
+					? transferStore.queueBytesCompleted || transferStore.queueTotalBytes
+					: transferStore.fileSize,
+				blake3Hash: roomStore.blake3Digest,
+				route: roomStore.activeRoute,
+				pqProtected: roomStore.pqProtected
+			});
+
+			transferStore.speedMBps = 0;
+			transferStore.etaSeconds = 0;
+			sendSignal({ type: 'transfer_complete' });
+			roomStore.status = 'done';
+			stopMobileKeepAlive();
+			await releaseWakeLock();
+			setTimeout(() => {
+				if (activeWire === wire && wire.isOpen()) {
+					wire.close(1000, 'transfer complete');
+				}
+			}, 150);
+		} finally {
+			rxFinalizing = false;
 		}
-
-		if (rxQueueActive) {
-			rxCompletedQueueFiles++;
-			if (roomStore.activeFileId) {
-				roomStore.queueFiles = roomStore.queueFiles.map((q) =>
-					q.id === roomStore.activeFileId ? { ...q, status: 'done' } : q
-				);
-			}
-			const expectedCount =
-				transferStore.queueTotal || roomStore.selectedFileIds.length || roomStore.queueFiles.length;
-			if (rxCompletedQueueFiles < expectedCount) {
-				// More selected queue files remain in this session
-				return;
-			}
-		}
-
-		historyStore.recordReceipt({
-			role: 'received',
-			itemName: rxQueueActive
-				? `${rxCompletedQueueFiles} FILES QUEUE`
-				: transferStore.fileName,
-			itemCount: rxQueueActive ? rxCompletedQueueFiles : 1,
-			totalBytes: rxQueueActive
-				? transferStore.queueBytesCompleted || transferStore.queueTotalBytes
-				: transferStore.fileSize,
-			blake3Hash: roomStore.blake3Digest,
-			route: roomStore.activeRoute,
-			pqProtected: roomStore.pqProtected
-		});
-
-		transferStore.speedMBps = 0;
-		transferStore.etaSeconds = 0;
-		sendSignal({ type: 'transfer_complete' });
-		roomStore.status = 'done';
-		stopMobileKeepAlive();
-		await releaseWakeLock();
-		setTimeout(() => {
-			if (activeWire === wire && wire.isOpen()) {
-				wire.close(1000, 'transfer complete');
-			}
-		}, 150);
 	};
 
 	const handleRxError = async (err: unknown) => {
 		if (rxFailed || sessionId !== activeSessionId) return;
 		rxFailed = true;
+		stopRelayRxWorker();
+		activeCryptoPool?.clearOpfsPorts();
+		activeCryptoPool?.setDirectRxAckHandler(null);
 		await activeSaver?.abort();
 		stopMobileKeepAlive();
 		await releaseWakeLock();
@@ -1991,6 +2103,111 @@ function openReceiverSocket(
 				? err.message
 				: 'Decryption failed. Verify your URL #hash key matches the sender.';
 		wire.close(1008, 'decryption error');
+	};
+
+	const onDirectChunkWritten = (ack: {
+		chunkIndex: number;
+		byteOffset: number;
+		byteLength: number;
+		generation: number;
+	}) => {
+		if (rxFailed || sessionId !== activeSessionId || ack.generation !== opfsFileGeneration) {
+			return;
+		}
+		if (ack.chunkIndex < nextWriteIndex || directRxPendingLengths.has(ack.chunkIndex)) {
+			return;
+		}
+		if (transferStore.chunksTransferred === 0 && rxPendingUiChunks === 0 && nextWriteIndex === 0) {
+			speed.start(0);
+		}
+		directRxPendingLengths.set(ack.chunkIndex, ack.byteLength);
+
+		while (directRxPendingLengths.has(nextWriteIndex)) {
+			const len = directRxPendingLengths.get(nextWriteIndex)!;
+			directRxPendingLengths.delete(nextWriteIndex);
+			rxPendingContiguousIdx = nextWriteIndex;
+			nextWriteIndex++;
+			directRxContiguousBytes += len;
+			rxPendingUiChunks++;
+			rxPendingUiBytes += len;
+		}
+		syncRxUiProgress(false);
+		void tryFinalizeIfComplete();
+	};
+
+	const configureDirectOpfsForCurrentFile = () => {
+		const canDirect =
+			Boolean(activeSaver?.supportsDirectOpfs) &&
+			!roomStore.isFolderZip &&
+			!roomStore.swarmMode &&
+			!(activePreviewer && !activePreviewer.isUnsupported);
+
+		if (canDirect && activeCryptoPool && activeSaver) {
+			rxDirectOpfsMode = true;
+			directRxPendingLengths.clear();
+			directRxContiguousBytes = 0;
+			activeCryptoPool.setDirectRxAckHandler(onDirectChunkWritten);
+			activeCryptoPool.bindOpfsPorts((port) => activeSaver!.attachDecryptPort(port));
+		} else {
+			rxDirectOpfsMode = false;
+			activeCryptoPool?.clearOpfsPorts();
+			activeCryptoPool?.setDirectRxAckHandler(null);
+		}
+		if (activeRelayRxWorker) {
+			activeRelayRxWorker.postMessage({ type: 'set_generation', generation: opfsFileGeneration });
+			activeRelayRxWorker.postMessage({ type: 'set_direct_mode', directToWorkers: rxDirectOpfsMode });
+		}
+	};
+
+	const startRelayRxWorkerIfNeeded = () => {
+		if (
+			activeRelayRxWorker ||
+			!rxDownloadStarted ||
+			roomStore.swarmMode ||
+			typeof Worker === 'undefined' ||
+			(!roomStore.stealthMode && activeRtc?.isOpen())
+		) {
+			return;
+		}
+		const worker = new Worker(new URL('../workers/relay-rx.worker.ts', import.meta.url), {
+			type: 'module'
+		});
+		worker.onmessage = (event: MessageEvent<{ type: string; buffer?: ArrayBuffer }>) => {
+			if (sessionId !== activeSessionId || rxFailed) return;
+			if (event.data.type === 'frame' && event.data.buffer) {
+				if (roomStore.status === 'reconnecting') {
+					roomStore.status = 'transferring';
+				}
+				enqueueIncomingFrame(event.data.buffer);
+			}
+		};
+		activeRelayRxWorker = worker;
+		const rxPorts = rxDirectOpfsMode && activeCryptoPool ? activeCryptoPool.createRxInputPorts() : [];
+		worker.postMessage(
+			{
+				type: 'start',
+				pin,
+				wsBase: getBackendUrls().wsBase,
+				wtBase: getWtBaseUrl(),
+				preferWebTransport: supportsWebTransport() && wire.isWebTransport,
+				generation: opfsFileGeneration,
+				directToWorkers: rxDirectOpfsMode,
+				rxPorts
+			},
+			rxPorts
+		);
+	};
+
+	onReceiverDownloadActivated = () => {
+		if (sessionId !== activeSessionId) return;
+		configureDirectOpfsForCurrentFile();
+		const usingRelay =
+			roomStore.stealthMode ||
+			roomStore.activeRoute === 'STEALTH RELAY' ||
+			roomStore.activeRoute === 'WEBTRANSPORT QUIC';
+		if (usingRelay && !roomStore.swarmMode) {
+			startRelayRxWorkerIfNeeded();
+		}
 	};
 
 	const drainContiguousChunks = async () => {
@@ -2098,6 +2315,22 @@ function openReceiverSocket(
 			return;
 		}
 
+		if (rxDirectOpfsMode && !roomStore.swarmMode) {
+			const targetGen = opfsFileGeneration;
+			directRxInFlight++;
+			activeCryptoPool
+				.decryptChunkDirect(frameBuffer, targetGen)
+				.then((ack) => {
+					directRxInFlight = Math.max(0, directRxInFlight - 1);
+					onDirectChunkWritten({ ...ack, generation: targetGen });
+				})
+				.catch((err) => {
+					directRxInFlight = Math.max(0, directRxInFlight - 1);
+					void handleRxError(err);
+				});
+			return;
+		}
+
 		const frameFileGen = rxFileGeneration;
 		const swarmCopy = roomStore.swarmMode ? frameBuffer.slice(0) : null;
 		activeCryptoPool
@@ -2159,6 +2392,7 @@ function openReceiverSocket(
 			activeRtc.close();
 			activeRtc = null;
 		}
+		pendingRtcPromise = null;
 		syncRxUiProgress(true);
 		const switchedFromP2p = !roomStore.stealthMode;
 		roomStore.stealthMode = true;
@@ -2166,9 +2400,11 @@ function openReceiverSocket(
 		roomStore.activeRoute = relayRoute;
 		activeSaver?.setWriteBatchBytes(2 * 1024 * 1024);
 		activeCryptoPool?.setActiveRoute(relayRoute);
+		startRelayRxWorkerIfNeeded();
 		if (rxDownloadStarted && wire.isOpen() && switchedFromP2p) {
 			rxFileGeneration++;
 			pendingRxChunks.clear();
+			directRxPendingLengths.clear();
 			const resumeChunk = transferStore.lastContiguousChunkIndex + 1;
 			nextWriteIndex = resumeChunk;
 			roomStore.resumeFromChunk = resumeChunk;
@@ -2184,39 +2420,49 @@ function openReceiverSocket(
 		}
 	};
 
-	const ensureReceiverRtc = async () => {
+	const ensureReceiverRtc = async (): Promise<WebRtcTransport | null> => {
 		if (roomStore.stealthMode) return null;
 		if (activeRtc) return activeRtc;
-		const iceServers = await fetchIceServers();
-		if (sessionId !== activeSessionId) return null;
+		if (pendingRtcPromise) return pendingRtcPromise;
 
-		const rtc = new WebRtcTransport(
-			'receiver',
-			{
-				sendSignal,
-				onRouteDetected: (route) => {
-					if (sessionId === activeSessionId && !roomStore.stealthMode) {
-						roomStore.activeRoute = route;
-						activeSaver?.setWriteBatchBytes(
-							route === 'LOCAL LAN' ? 4 * 1024 * 1024 : 2 * 1024 * 1024
-						);
-						activeCryptoPool?.setActiveRoute(route);
+		pendingRtcPromise = (async () => {
+			const iceServers = await fetchIceServers();
+			if (sessionId !== activeSessionId || roomStore.stealthMode) return null;
+			if (activeRtc) return activeRtc;
+
+			const rtc = new WebRtcTransport(
+				'receiver',
+				{
+					sendSignal,
+					onRouteDetected: (route) => {
+						if (sessionId === activeSessionId && !roomStore.stealthMode) {
+							roomStore.activeRoute = route;
+							activeSaver?.setWriteBatchBytes(
+								route === 'LOCAL LAN' ? 4 * 1024 * 1024 : 2 * 1024 * 1024
+							);
+							activeCryptoPool?.setActiveRoute(route);
+						}
+					},
+					onBinaryChunk: (buf) => {
+						if (roomStore.status === 'reconnecting') {
+							roomStore.status = 'transferring';
+						}
+						enqueueIncomingFrame(buf);
+					},
+					onDisconnect: () => {
+						fallbackToRelayAndResume();
 					}
 				},
-				onBinaryChunk: (buf) => {
-					if (roomStore.status === 'reconnecting') {
-						roomStore.status = 'transferring';
-					}
-					enqueueIncomingFrame(buf);
-				},
-				onDisconnect: () => {
-					fallbackToRelayAndResume();
-				}
-			},
-			iceServers
-		);
-		activeRtc = rtc;
-		return rtc;
+				iceServers,
+				getRecommendedWebRtcPoolSize()
+			);
+			activeRtc = rtc;
+			return rtc;
+		})().finally(() => {
+			pendingRtcPromise = null;
+		});
+
+		return pendingRtcPromise;
 	};
 
 	wire.onopen = () => {
@@ -2228,11 +2474,21 @@ function openReceiverSocket(
 			syncRxUiProgress(true);
 			rxFileGeneration++;
 			pendingRxChunks.clear();
+			directRxPendingLengths.clear();
 			const resumeChunk = transferStore.lastContiguousChunkIndex + 1;
 			nextWriteIndex = resumeChunk;
 			roomStore.resumeFromChunk = resumeChunk;
 			roomStore.status = 'transferring';
 			speed.start(transferStore.bytesTransferred);
+			if (
+				!roomStore.swarmMode &&
+				(roomStore.stealthMode ||
+					roomStore.activeRoute === 'STEALTH RELAY' ||
+					roomStore.activeRoute === 'WEBTRANSPORT QUIC')
+			) {
+				stopRelayRxWorker();
+				startRelayRxWorkerIfNeeded();
+			}
 			sendSignal({
 				type: 'resume_from',
 				chunkIndex: resumeChunk,
@@ -2366,6 +2622,11 @@ function openReceiverSocket(
 				lastGapRequestedAt = 0;
 				rxPausedByBackpressure = false;
 				rxFileGeneration++;
+				opfsFileGeneration++;
+				directRxInFlight = 0;
+				rxFinalizing = false;
+				directRxPendingLengths.clear();
+				directRxContiguousBytes = 0;
 				rxPendingUiChunks = 0;
 				rxPendingUiBytes = 0;
 				rxPendingContiguousIdx = -1;
@@ -2406,10 +2667,15 @@ function openReceiverSocket(
 					const mode = await activeSaver.prepare(nextName, nextSize, nextMime, {
 						dirHandle: activeDirHandle,
 						skipPicker: !isFirstQueueFile && !activeDirHandle,
+						generation: opfsFileGeneration,
 						writeBatchBytes:
 							roomStore.activeRoute === 'LOCAL LAN' ? 4 * 1024 * 1024 : 2 * 1024 * 1024
 					});
 					transferStore.saverMode = mode;
+				}
+				configureDirectOpfsForCurrentFile();
+				if (roomStore.stealthMode && !roomStore.swarmMode) {
+					startRelayRxWorkerIfNeeded();
 				}
 
 				sendSignal({ type: 'file_ready', file_id: nextFileId ?? undefined });
@@ -2474,6 +2740,7 @@ function openReceiverSocket(
 				syncRxUiProgress(true);
 				rxFileGeneration++;
 				pendingRxChunks.clear();
+				directRxPendingLengths.clear();
 				const resumeChunk = transferStore.lastContiguousChunkIndex + 1;
 				nextWriteIndex = resumeChunk;
 				roomStore.status = 'transferring';
@@ -2488,20 +2755,20 @@ function openReceiverSocket(
 			if (roomStore.swarmMode && activeSwarm && msg.from_peer_id) {
 				await activeSwarm.handleOfferFromPeer(msg.from_peer_id, msg.sdp);
 			} else {
-				if (activeRtc) {
-					activeRtc.close();
-					activeRtc = null;
-				}
+				const pcIdx = msg.pcIndex ?? msg.pc_index ?? 0;
 				const rtc = await ensureReceiverRtc();
 				if (rtc) {
-					await rtc.handleOffer(msg.sdp);
+					await rtc.handleOffer(msg.sdp, pcIdx);
 				}
 			}
 		} else if (msg.type === 'ice_candidate' && msg.candidate) {
 			if (roomStore.swarmMode && activeSwarm && msg.from_peer_id) {
 				await activeSwarm.handleIceFromPeer(msg.from_peer_id, msg.candidate);
-			} else if (activeRtc) {
-				await activeRtc.addIceCandidate(msg.candidate);
+			} else {
+				const rtc = activeRtc ?? (await ensureReceiverRtc());
+				if (rtc) {
+					await rtc.addIceCandidate(msg.candidate, msg.pcIndex ?? msg.pc_index ?? 0);
+				}
 			}
 		} else if (msg.type === 'route_selected' && msg.route) {
 			if (
@@ -2531,7 +2798,11 @@ function openReceiverSocket(
 				transferStore.fileSize = msg.final_file_size;
 			}
 			rxExpectedBlake3 = msg.blake3 ?? null;
-			void triggerRxDrain();
+			if (rxDirectOpfsMode) {
+				void tryFinalizeIfComplete();
+			} else {
+				void triggerRxDrain();
+			}
 		} else if (msg.type === 'room_destroyed') {
 			if (roomStore.status !== 'done') {
 				rxFailed = true;
@@ -2634,11 +2905,13 @@ export async function beginReceiverDownload(selectedIds?: string[]): Promise<voi
 			}
 		}
 	} else {
+		opfsFileGeneration++;
 		const mode = await activeSaver.prepare(
 			transferStore.fileName,
 			transferStore.fileSize,
 			transferStore.mimeType,
 			{
+				generation: opfsFileGeneration,
 				writeBatchBytes:
 					roomStore.activeRoute === 'LOCAL LAN' ? 4 * 1024 * 1024 : 2 * 1024 * 1024
 			}
@@ -2666,6 +2939,7 @@ export async function beginReceiverDownload(selectedIds?: string[]): Promise<voi
 		activeRtc = null;
 		roomStore.activeRoute = activeWire.getActiveRoute();
 	}
+	onReceiverDownloadActivated?.();
 	await acquireWakeLock();
 	if (isQueue) {
 		activeWire.sendJson({

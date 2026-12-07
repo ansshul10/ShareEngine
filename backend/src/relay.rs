@@ -23,6 +23,8 @@ pub struct WsQuery {
     pub reconnect: bool,
     #[serde(default)]
     pub peer_id: Option<String>,
+    #[serde(default)]
+    pub lane: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,7 @@ pub struct JoinedPeer {
     pub room: Arc<Room>,
     pub peer_id: String,
     pub gen: u64,
+    pub lane: u8,
     pub rx: mpsc::Receiver<WireMessage>,
 }
 
@@ -61,10 +64,21 @@ pub async fn ws_handler(
     State(state): State<Arc<AppState>>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    ws.max_message_size(2 * 1024 * 1024)
+    ws.read_buffer_size(1024 * 1024)
+        .write_buffer_size(1024 * 1024)
+        .max_write_buffer_size(16 * 1024 * 1024)
+        .max_message_size(2 * 1024 * 1024)
         .max_frame_size(2 * 1024 * 1024)
         .on_upgrade(move |socket| {
-            handle_socket(socket, pin, query.role, query.reconnect, query.peer_id, state)
+            handle_socket(
+                socket,
+                pin,
+                query.role,
+                query.reconnect,
+                query.peer_id,
+                query.lane,
+                state,
+            )
         })
 }
 
@@ -79,15 +93,19 @@ async fn send_error_and_close(mut socket: WebSocket, code: &str) {
     let _ = socket.close().await;
 }
 
-pub async fn join_room_peer(
+pub async fn join_room_lane(
     state: &Arc<AppState>,
     pin: &str,
     role: PeerRole,
     reconnect: bool,
     requested_peer_id: Option<String>,
+    lane: u8,
 ) -> Result<JoinedPeer, &'static str> {
     if !is_valid_pin(pin) {
         return Err("INVALID_PIN");
+    }
+    if lane > 4 {
+        return Err("INVALID_LANE");
     }
 
     let Some(room) = state.rooms.get(pin).map(|entry| entry.value().clone()) else {
@@ -100,7 +118,39 @@ pub async fn join_room_peer(
 
     room.touch();
 
-    let (tx, rx) = mpsc::channel::<WireMessage>(state.config.channel_capacity);
+    let channel_cap = if lane > 0 {
+        state.config.channel_capacity.max(128)
+    } else {
+        state.config.channel_capacity
+    };
+    let (tx, rx) = mpsc::channel::<WireMessage>(channel_cap);
+
+    if lane > 0 {
+        if room.swarm_mode || room.room_type != "file" {
+            return Err("LANE_UNSUPPORTED");
+        }
+        let Some(lane_gen) = room.register_extra_lane(role == PeerRole::Sender, lane, tx) else {
+            return Err("INVALID_LANE");
+        };
+        let lane_peer_id = if role == PeerRole::Sender {
+            format!("sender-lane-{lane}")
+        } else {
+            format!("rx-lane-{lane}")
+        };
+        info!(
+            pin = %pin,
+            role = role.as_str(),
+            lane,
+            "data lane connected"
+        );
+        return Ok(JoinedPeer {
+            room,
+            peer_id: lane_peer_id,
+            gen: lane_gen,
+            lane,
+            rx,
+        });
+    }
 
     let Some((my_peer_id, my_gen, existing_peers)) =
         register_peer(&room, role, tx.clone(), reconnect, requested_peer_id)
@@ -138,6 +188,7 @@ pub async fn join_room_peer(
         room,
         peer_id: my_peer_id,
         gen: my_gen,
+        lane: 0,
         rx,
     })
 }
@@ -148,6 +199,7 @@ async fn handle_socket(
     role_raw: String,
     reconnect: bool,
     requested_peer_id: Option<String>,
+    lane: u8,
     state: Arc<AppState>,
 ) {
     let Some(role) = PeerRole::parse(&role_raw) else {
@@ -155,7 +207,7 @@ async fn handle_socket(
         return;
     };
 
-    let joined = match join_room_peer(&state, &pin, role, reconnect, requested_peer_id).await {
+    let joined = match join_room_lane(&state, &pin, role, reconnect, requested_peer_id, lane).await {
         Ok(j) => j,
         Err(code) => {
             send_error_and_close(socket, code).await;
@@ -167,6 +219,7 @@ async fn handle_socket(
         room,
         peer_id: my_peer_id,
         gen: my_gen,
+        lane: my_lane,
         mut rx,
     } = joined;
 
@@ -221,12 +274,13 @@ async fn handle_socket(
                 Message::Ping(_) | Message::Pong(_) => continue,
             };
 
-            if !handle_room_wire_inbound(
+            if !handle_room_wire_inbound_lane(
                 &state_for_read,
                 &pin_for_read,
                 &room_for_read,
                 role,
                 &peer_id_for_read,
+                my_lane,
                 wire,
             )
             .await
@@ -245,17 +299,18 @@ async fn handle_socket(
         }
     }
 
-    handle_peer_disconnect(&state, &pin, &room, role, &my_peer_id, my_gen).await;
+    handle_peer_disconnect_lane(&state, &pin, &room, role, &my_peer_id, my_gen, my_lane).await;
 }
 
 /// Processes an inbound text or binary frame from either WebSocket or WebTransport.
 /// Returns `false` if the connection loop should terminate.
-pub async fn handle_room_wire_inbound(
+pub async fn handle_room_wire_inbound_lane(
     state: &AppState,
     pin: &str,
     room: &Room,
     role: PeerRole,
     peer_id: &str,
+    lane: u8,
     msg: WireMessage,
 ) -> bool {
     room.touch();
@@ -266,6 +321,28 @@ pub async fn handle_room_wire_inbound(
                 return true;
             }
             room.mark_streaming_started();
+
+            if lane > 0 && !room.swarm_mode {
+                let Some(rx_tx) = room.pick_rx_data_sender(lane) else {
+                    return true;
+                };
+                let frame_len = payload.len() as u64;
+                if state.try_record_outbound(frame_len).is_err() {
+                    warn!(pin = %pin, "monthly 9.5 TB outbound cap reached");
+                    let cap_err = error_json("MONTHLY_CAP_REACHED");
+                    send_to_sender(room, WireMessage::Text(cap_err.clone())).await;
+                    broadcast_to_receivers(room, WireMessage::Text(cap_err), None).await;
+                    send_to_sender(room, WireMessage::Close).await;
+                    broadcast_to_receivers(room, WireMessage::Close, None).await;
+                    room.close_all_extra_lanes().await;
+                    room.mark_completed();
+                    state.rooms.remove(pin);
+                    return false;
+                }
+                let _ = rx_tx.send(WireMessage::Binary(payload)).await;
+                return true;
+            }
+
             let receivers = room.receiver_snapshot();
             if receivers.is_empty() {
                 return true;
@@ -278,6 +355,7 @@ pub async fn handle_room_wire_inbound(
                 broadcast_to_receivers(room, WireMessage::Text(cap_err), None).await;
                 send_to_sender(room, WireMessage::Close).await;
                 broadcast_to_receivers(room, WireMessage::Close, None).await;
+                room.close_all_extra_lanes().await;
                 room.mark_completed();
                 state.rooms.remove(pin);
                 return false;
@@ -379,6 +457,7 @@ pub async fn handle_room_wire_inbound(
                 send_to_sender(room, WireMessage::Text(destroyed.clone())).await;
                 broadcast_to_receivers(room, WireMessage::Text(destroyed), None).await;
                 info!(pin = %pin, reason, "room destroyed after completion/burn threshold");
+                room.close_all_extra_lanes().await;
                 state.rooms.remove(pin);
                 return false;
             }
@@ -616,14 +695,20 @@ pub async fn broadcast_to_receivers(
     }
 }
 
-pub async fn handle_peer_disconnect(
+pub async fn handle_peer_disconnect_lane(
     state: &AppState,
     pin: &str,
     room: &Room,
     disconnected_role: PeerRole,
     my_peer_id: &str,
     my_gen: u64,
+    lane: u8,
 ) {
+    if lane > 0 {
+        room.clear_extra_lane(disconnected_role == PeerRole::Sender, lane, my_gen);
+        return;
+    }
+
     match disconnected_role {
         PeerRole::Sender => {
             if room.sender_gen.load(Ordering::Acquire) != my_gen {
@@ -636,6 +721,7 @@ pub async fn handle_peer_disconnect(
             if room.is_completed() {
                 state.rooms.remove(pin);
                 room.clear_receivers();
+                room.close_all_extra_lanes().await;
                 info!(pin = %pin, "completed transfer sender closed, room cleared");
                 return;
             }
@@ -681,6 +767,7 @@ pub async fn handle_peer_disconnect(
                 if let Ok(mut g) = room.sender_tx.write() {
                     *g = None;
                 }
+                room.close_all_extra_lanes().await;
                 info!(pin = %pin, "completed transfer receiver closed, room cleared");
                 return;
             }

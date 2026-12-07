@@ -108,6 +108,7 @@ export class DiskSaver {
 	private mode: SaverMode | null = null;
 	private writable: FileSystemWritableFileStream | null = null;
 	private opfsWorker: Worker | null = null;
+	private opfsDirectSeek = false;
 	private opfsTempName: string | null = null;
 	private opfsMainWritable: FileSystemWritableFileStream | null = null;
 	private opfsPending = new Map<number, OpfsPending>();
@@ -123,6 +124,30 @@ export class DiskSaver {
 
 	get activeMode(): SaverMode | null {
 		return this.mode;
+	}
+
+	get supportsDirectOpfs(): boolean {
+		return this.mode === 'opfs-staging' && this.opfsWorker !== null && this.opfsDirectSeek;
+	}
+
+	attachDecryptPort(port: MessagePort): void {
+		if (!this.opfsWorker) {
+			try {
+				port.close();
+			} catch {
+				// ignore
+			}
+			return;
+		}
+		this.opfsWorker.postMessage({ type: 'bind_decrypt_port', port }, [port]);
+	}
+
+	async verifyOpfsBlake3(fileSize: number): Promise<string> {
+		const res = (await this.callOpfsWorker({
+			type: 'verifyBlake3',
+			fileSize
+		})) as { digest?: string };
+		return res?.digest ?? '';
 	}
 
 	setWriteBatchBytes(bytes: number): void {
@@ -193,7 +218,7 @@ export class DiskSaver {
 		});
 	}
 
-	private async prepareOpfs(fileSize: number): Promise<boolean> {
+	private async prepareOpfs(fileSize: number, generation = 0): Promise<boolean> {
 		if (!supportsOpfsStaging()) return false;
 
 		await sweepStaleOpfsEntries();
@@ -223,7 +248,13 @@ export class DiskSaver {
 					type: 'module'
 				});
 				worker.onmessage = (
-					event: MessageEvent<{ type: string; id: number; message?: string }>
+					event: MessageEvent<{
+						type: string;
+						id: number;
+						supportsDirectSeek?: boolean;
+						digest?: string;
+						message?: string;
+					}>
 				) => {
 					const data = event.data;
 					const job = this.opfsPending.get(data.id);
@@ -244,12 +275,18 @@ export class DiskSaver {
 
 				this.opfsWorker = worker;
 				this.opfsTempName = tempName;
-				await this.callOpfsWorker({ type: 'open', tempName });
+				const openRes = (await this.callOpfsWorker({
+					type: 'open',
+					tempName,
+					generation
+				})) as { supportsDirectSeek?: boolean };
+				this.opfsDirectSeek = Boolean(openRes?.supportsDirectSeek);
 				this.mode = 'opfs-staging';
 				return true;
 			} catch {
 				this.opfsWorker?.terminate();
 				this.opfsWorker = null;
+				this.opfsDirectSeek = false;
 				this.opfsTempName = null;
 				this.opfsPending.clear();
 			}
@@ -285,6 +322,7 @@ export class DiskSaver {
 			dirHandle?: FileSystemDirectoryHandle | null;
 			skipPicker?: boolean;
 			writeBatchBytes?: number;
+			generation?: number;
 		} = {}
 	): Promise<SaverMode> {
 		this.fileName = fileName || 'download.bin';
@@ -292,6 +330,7 @@ export class DiskSaver {
 		this.blobParts = [];
 		this.writeQueue = [];
 		this.writeQueuedBytes = 0;
+		this.opfsDirectSeek = false;
 		if (typeof options.writeBatchBytes === 'number') {
 			this.setWriteBatchBytes(options.writeBatchBytes);
 		}
@@ -325,7 +364,7 @@ export class DiskSaver {
 		}
 
 		// Tier 2: OPFS zero-RAM staging (Safari 15.2+, Firefox 111+, Android Chrome)
-		if (await this.prepareOpfs(fileSize)) {
+		if (await this.prepareOpfs(fileSize, options.generation ?? 0)) {
 			return 'opfs-staging';
 		}
 

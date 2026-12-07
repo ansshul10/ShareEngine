@@ -1,4 +1,5 @@
 import type { CryptoWorkerPool } from '#lib/engine/crypto.ts';
+import type { WorkerRelayConfig } from '#lib/workers/transfer.worker.ts';
 import type { ZipInputEntry } from '#lib/workers/zip.worker.ts';
 import type { ActiveRoute } from '#lib/stores/room.svelte.ts';
 
@@ -136,6 +137,7 @@ export interface StreamChunksOptions {
 	startOffset?: number;
 	highestHashedChunk?: number;
 	needsEncryptedCopy?: boolean;
+	relayConfig?: WorkerRelayConfig | null;
 	signal?: AbortSignal;
 	onChunkSent: (info: {
 		chunkIndex: number;
@@ -144,6 +146,11 @@ export interface StreamChunksOptions {
 		chunkSize: number;
 		hashedNewChunk: boolean;
 		encryptedCopy?: ArrayBuffer;
+	}) => void;
+	onStatsProgress?: (info: {
+		chunksDelta: number;
+		totalPlainBytesSent: number;
+		chunkSize: number;
 	}) => void;
 }
 
@@ -388,7 +395,7 @@ export async function streamFileEncrypted(options: StreamChunksOptions): Promise
 			hashedNewChunk = true;
 		}
 
-		const encryptedBuffer = await cryptoPool.encryptChunk(chunkIndex, plainBuffer);
+		const encryptedBuffer = await cryptoPool.encryptChunk(chunkIndex, plainBuffer, offset);
 
 		if (signal?.aborted) {
 			throw new DOMException('Transfer aborted', 'AbortError');
@@ -426,6 +433,7 @@ export async function streamFileEncryptedViaWorker(
 ): Promise<{ totalChunks: number; blake3Hash: string | null }> {
 	const {
 		file,
+		cryptoPool,
 		rawKeyBytes,
 		transport,
 		controller,
@@ -523,6 +531,15 @@ export async function streamFileEncryptedViaWorker(
 				chunkSize?: number;
 				hashedNewChunk?: boolean;
 				buffer?: ArrayBuffer;
+				items?: {
+					chunkIndex: number;
+					plainBytesInChunk: number;
+					totalPlainBytesSent: number;
+					chunkSize: number;
+					hashedNewChunk: boolean;
+					buffer: ArrayBuffer;
+				}[];
+				chunksDelta?: number;
 				totalChunks?: number;
 				blake3Hash?: string;
 				message?: string;
@@ -530,6 +547,66 @@ export async function streamFileEncryptedViaWorker(
 		) => {
 			if (settled) return;
 			const msg = event.data;
+
+			if (msg.type === 'stats_progress') {
+				if (options.onStatsProgress) {
+					options.onStatsProgress({
+						chunksDelta: msg.chunksDelta ?? 0,
+						totalPlainBytesSent: msg.totalPlainBytesSent ?? 0,
+						chunkSize: msg.chunkSize ?? INITIAL_CHUNK_SIZE
+					});
+				} else {
+					onChunkSent({
+						chunkIndex: 0,
+						plainBytesInChunk: 0,
+						totalPlainBytesSent: msg.totalPlainBytesSent ?? 0,
+						chunkSize: msg.chunkSize ?? INITIAL_CHUNK_SIZE,
+						hashedNewChunk: true
+					});
+				}
+				return;
+			}
+
+			if (msg.type === 'chunks_batch' && Array.isArray(msg.items)) {
+				if (!transport.isOpen()) {
+					settled = true;
+					cleanup();
+					reject(new Error('Transport closed while sending encrypted chunk.'));
+					return;
+				}
+				const encryptedCopies: (ArrayBuffer | undefined)[] = options.needsEncryptedCopy
+					? msg.items.map((item) => item.buffer.slice(0))
+					: [];
+				try {
+					for (const item of msg.items) {
+						transport.send(item.buffer);
+					}
+				} catch (err) {
+					settled = true;
+					cleanup();
+					reject(err instanceof Error ? err : new Error('Transport send failed.'));
+					return;
+				}
+				worker.postMessage({
+					type: 'transport_state',
+					bufferedAmount: transport.getBufferedAmount(),
+					activeRoute: transport.getActiveRoute(),
+					open: transport.isOpen(),
+					maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport)
+				});
+				for (let i = 0; i < msg.items.length; i++) {
+					const item = msg.items[i];
+					onChunkSent({
+						chunkIndex: item.chunkIndex,
+						plainBytesInChunk: item.plainBytesInChunk,
+						totalPlainBytesSent: item.totalPlainBytesSent,
+						chunkSize: item.chunkSize,
+						hashedNewChunk: item.hashedNewChunk,
+						encryptedCopy: encryptedCopies[i]
+					});
+				}
+				return;
+			}
 
 			if (msg.type === 'chunk_ready' && msg.buffer) {
 				if (!transport.isOpen()) {
@@ -597,6 +674,11 @@ export async function streamFileEncryptedViaWorker(
 		};
 
 		const keyCopy = rawKeyBytes.slice(0);
+		const senderPorts = cryptoPool.createSenderPorts();
+		const transfers: Transferable[] = [keyCopy];
+		if (senderPorts) {
+			transfers.push(senderPorts.hashPort, ...senderPorts.encryptPorts);
+		}
 		worker.postMessage(
 			{
 				type: 'start',
@@ -608,9 +690,13 @@ export async function streamFileEncryptedViaWorker(
 				speedCapMBps: controller?.speedCapMBps ?? 0,
 				activeRoute: transport.getActiveRoute(),
 				bufferedAmount: transport.getBufferedAmount(),
-				maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport)
+				maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport),
+				hashPort: senderPorts?.hashPort,
+				encryptPorts: senderPorts?.encryptPorts,
+				relayConfig: options.relayConfig ?? null,
+				needsEncryptedCopy: Boolean(options.needsEncryptedCopy)
 			},
-			[keyCopy]
+			transfers
 		);
 	});
 }
@@ -733,7 +819,7 @@ export async function streamZipEncrypted(
 				}
 
 				await cryptoPool.updateHash(part.slice(0));
-				const encrypted = await cryptoPool.encryptChunk(chunkIndex, part);
+				const encrypted = await cryptoPool.encryptChunk(chunkIndex, part, totalZipBytes);
 
 				if (signal?.aborted) {
 					throw new DOMException('Transfer aborted', 'AbortError');

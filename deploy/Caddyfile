@@ -21,6 +21,12 @@ api.yourdomain.com {
 		# Disable response buffering so zero-copy WebSocket relay frames flush immediately.
 		flush_interval -1
 
+		# v2.2 High-throughput streaming buffers (matches backend 1 MB WS buffers).
+		transport http {
+			read_buffer 1MB
+			write_buffer 1MB
+		}
+
 		# Overwrite forwarding headers from the verified TCP peer so client IP checks cannot be spoofed.
 		header_up Host {upstream_hostport}
 		header_up X-Real-IP {remote_host}
@@ -30,7 +36,31 @@ api.yourdomain.com {
 	}
 }
 
-# Optional v2.0 HTTP/3 WebTransport Relay (QUIC/UDP)
-# Open UDP port 8443 in Oracle Cloud VCN + UFW when WT_ENABLED=true,
-# point WT_CERT_PATH / WT_KEY_PATH at Caddy's ACME PEM files, and set VITE_WT_URL=https://api.yourdomain.com:8443.
+# Optional v2.2 Dedicated HTTP/1.1 Multi-Lane WebSocket Host:
+# Modern browsers negotiate HTTP/2 (ALPN h2) against `api.yourdomain.com` and can coalesce multiple
+# `wss://` streams over ONE TCP flow (RFC 8441 Extended CONNECT), limiting WAN BDP scaling on
+# Safari/iOS or UDP-blocked firewalls where WebTransport (:8443) cannot run.
+# To unlock 4 independent TCP flows for `?lane=0..3` on Safari/WS-only clients, point a DNS CNAME
+# `ws.yourdomain.com` at this VPS, uncomment the server block below, and set VITE_WS_URL=wss://ws.yourdomain.com:
+#
+# ws.yourdomain.com {
+# 	protocols h1
+# 	reverse_proxy 127.0.0.1:8080 {
+# 		flush_interval -1
+# 		transport http {
+# 			read_buffer 1MB
+# 			write_buffer 1MB
+# 		}
+# 		header_up Host {upstream_hostport}
+# 		header_up X-Real-IP {remote_host}
+# 		header_up X-Forwarded-For {remote_host}
+# 		header_up X-Forwarded-Proto {scheme}
+# 		header_up -CF-Connecting-IP
+# 	}
+# }
+
+# v2.2 HTTP/3 WebTransport QUIC BBR Relay (:8443):
+# Open UDP port 8443 in Oracle Cloud VCN + UFW when WT_ENABLED=true, point WT_CERT_PATH / WT_KEY_PATH
+# at Caddy's ACME PEM files, and set VITE_WT_URL=https://api.yourdomain.com:8443.
+# Direct QUIC BBR bypasses Caddy TCP loopback completely with 32 MB stream windows & parallel streams.
 

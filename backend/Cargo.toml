@@ -1,10 +1,11 @@
 [package]
 name = "shareengine-backend"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 description = "ShareEngine ephemeral P2P signaling and zero-copy Stealth Relay server"
 
 [dependencies]
+arc-swap = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bytes = "1"
@@ -15,12 +16,13 @@ rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+socket2 = "0.5"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors"] }
 tower_governor = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-wtransport = "0.7"
+wtransport = { version = "0.7", features = ["quinn"] }
 
 [dev-dependencies]
 tokio-tungstenite = "0.29"

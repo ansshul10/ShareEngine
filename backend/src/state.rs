@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use arc_swap::{ArcSwap, ArcSwapOption};
 use axum::extract::ws::Message;
 use bytes::Bytes;
 use dashmap::DashMap;
@@ -13,6 +14,23 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::config::Config;
+
+static COARSE_CLOCK_ORIGIN: OnceLock<Instant> = OnceLock::new();
+static COARSE_CLOCK_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Refreshes the shared coarse monotonic millisecond clock (~1s resolution from reaper).
+/// Hot-path packet forwarding only reads `coarse_now_ms()` with zero kernel clock syscalls.
+pub fn tick_coarse_clock() -> u64 {
+    let origin = COARSE_CLOCK_ORIGIN.get_or_init(Instant::now);
+    let now_ms = Instant::now().saturating_duration_since(*origin).as_millis() as u64;
+    COARSE_CLOCK_MS.store(now_ms, Ordering::Release);
+    now_ms
+}
+
+#[inline]
+pub fn coarse_now_ms() -> u64 {
+    COARSE_CLOCK_MS.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone)]
 pub enum WireMessage {
@@ -56,6 +74,12 @@ pub struct ReceiverSlot {
     pub gen: u64,
 }
 
+#[derive(Debug, Clone)]
+pub struct LaneSlot {
+    pub tx: mpsc::Sender<WireMessage>,
+    pub gen: u64,
+}
+
 #[derive(Debug)]
 pub struct Room {
     pub swarm_mode: bool,
@@ -68,12 +92,15 @@ pub struct Room {
     pub receivers: RwLock<HashMap<String, ReceiverSlot>>,
     pub sender_gen: AtomicU64,
     pub next_rx_seq: AtomicU64,
+    pub lane_gen: AtomicU64,
+    pub extra_sender_lanes: [ArcSwapOption<LaneSlot>; 4],
+    pub extra_rx_lanes: [ArcSwapOption<LaneSlot>; 4],
     pub metadata_json: RwLock<Option<String>>,
     pub burn_after_read: RwLock<bool>,
     pub completed: AtomicBool,
     pub streaming_started: AtomicBool,
     pub completed_peers: RwLock<HashSet<String>>,
-    receivers_snapshot: RwLock<Arc<Vec<(String, mpsc::Sender<WireMessage>)>>>,
+    receivers_snapshot: ArcSwap<Vec<(String, mpsc::Sender<WireMessage>)>>,
     pub created_at: Instant,
     pub expires_at: Instant,
     pub last_activity_ms: AtomicU64,
@@ -90,6 +117,7 @@ impl Room {
         max_downloads: Option<u32>,
     ) -> Self {
         let now = Instant::now();
+        let initial_activity = tick_coarse_clock();
         Self {
             swarm_mode,
             room_type,
@@ -101,22 +129,35 @@ impl Room {
             receivers: RwLock::new(HashMap::new()),
             sender_gen: AtomicU64::new(0),
             next_rx_seq: AtomicU64::new(0),
+            lane_gen: AtomicU64::new(0),
+            extra_sender_lanes: [
+                ArcSwapOption::from(None),
+                ArcSwapOption::from(None),
+                ArcSwapOption::from(None),
+                ArcSwapOption::from(None),
+            ],
+            extra_rx_lanes: [
+                ArcSwapOption::from(None),
+                ArcSwapOption::from(None),
+                ArcSwapOption::from(None),
+                ArcSwapOption::from(None),
+            ],
             metadata_json: RwLock::new(None),
             burn_after_read: RwLock::new(burn_after_read),
             completed: AtomicBool::new(false),
             streaming_started: AtomicBool::new(false),
             completed_peers: RwLock::new(HashSet::new()),
-            receivers_snapshot: RwLock::new(Arc::new(Vec::new())),
+            receivers_snapshot: ArcSwap::from_pointee(Vec::new()),
             created_at: now,
             expires_at: now + Duration::from_secs(ttl_secs),
-            last_activity_ms: AtomicU64::new(0),
+            last_activity_ms: AtomicU64::new(initial_activity),
             grace_deadline: RwLock::new(None),
         }
     }
 
+    #[inline]
     pub fn touch(&self) {
-        let elapsed_ms = self.created_at.elapsed().as_millis() as u64;
-        self.last_activity_ms.store(elapsed_ms, Ordering::Relaxed);
+        self.last_activity_ms.store(coarse_now_ms(), Ordering::Relaxed);
     }
 
     pub fn set_grace_deadline(&self, duration: Duration) {
@@ -155,7 +196,7 @@ impl Room {
         if self.is_expired() {
             return true;
         }
-        let now_ms = self.created_at.elapsed().as_millis() as u64;
+        let now_ms = tick_coarse_clock();
         let last_ms = self.last_activity_ms.load(Ordering::Relaxed);
         now_ms.saturating_sub(last_ms) > (timeout.as_millis() as u64)
     }
@@ -228,9 +269,7 @@ impl Room {
                 .map(|(k, v)| (k.clone(), v.tx.clone()))
                 .collect::<Vec<_>>(),
         );
-        if let Ok(mut guard) = self.receivers_snapshot.write() {
-            *guard = next;
-        }
+        self.receivers_snapshot.store(next);
     }
 
     pub fn clear_receivers(&self) {
@@ -238,13 +277,87 @@ impl Room {
             guard.clear();
             self.refresh_receivers_snapshot_locked(&guard);
         }
+        for lane in &self.extra_rx_lanes {
+            lane.store(None);
+        }
     }
 
+    #[inline]
     pub fn receiver_snapshot(&self) -> Arc<Vec<(String, mpsc::Sender<WireMessage>)>> {
-        self.receivers_snapshot
-            .read()
-            .map(|g| Arc::clone(&g))
-            .unwrap_or_else(|_| Arc::new(Vec::new()))
+        self.receivers_snapshot.load_full()
+    }
+
+    pub fn register_extra_lane(
+        &self,
+        is_sender: bool,
+        lane: u8,
+        tx: mpsc::Sender<WireMessage>,
+    ) -> Option<u64> {
+        let idx = lane.checked_sub(1)? as usize;
+        if idx >= 4 {
+            return None;
+        }
+        let next_gen = self.lane_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let slot = Arc::new(LaneSlot { tx, gen: next_gen });
+        let target = if is_sender {
+            &self.extra_sender_lanes[idx]
+        } else {
+            &self.extra_rx_lanes[idx]
+        };
+        target.store(Some(slot));
+        Some(next_gen)
+    }
+
+    pub fn clear_extra_lane(&self, is_sender: bool, lane: u8, gen: u64) {
+        let Some(idx) = lane.checked_sub(1).map(|v| v as usize) else {
+            return;
+        };
+        if idx >= 4 {
+            return;
+        }
+        let target = if is_sender {
+            &self.extra_sender_lanes[idx]
+        } else {
+            &self.extra_rx_lanes[idx]
+        };
+        let current = target.load();
+        if let Some(slot) = current.as_ref() {
+            if slot.gen == gen {
+                target.compare_and_swap(&current, None::<Arc<LaneSlot>>);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn pick_rx_data_sender(&self, lane: u8) -> Option<mpsc::Sender<WireMessage>> {
+        if let Some(idx) = lane.checked_sub(1).map(|v| v as usize) {
+            if idx < 4 {
+                if let Some(slot) = self.extra_rx_lanes[idx].load_full() {
+                    return Some(slot.tx.clone());
+                }
+                for offset in 1..4 {
+                    let probe = (idx + offset) & 3;
+                    if let Some(slot) = self.extra_rx_lanes[probe].load_full() {
+                        return Some(slot.tx.clone());
+                    }
+                }
+            }
+        }
+        let primary = self.receivers_snapshot.load();
+        primary.first().map(|(_id, tx)| tx.clone())
+    }
+
+    pub async fn close_all_extra_lanes(&self) {
+        for slot_ref in &self.extra_sender_lanes {
+            if let Some(slot) = slot_ref.swap(None) {
+                let _ = slot.tx.send(WireMessage::Close).await;
+            }
+        }
+        for slot_ref in &self.extra_rx_lanes {
+            if let Some(slot) = slot_ref.swap(None) {
+                let _ = slot.tx.send(WireMessage::Close).await;
+            }
+        }
     }
 
     pub fn has_any_receiver(&self) -> bool {
@@ -380,6 +493,7 @@ impl AppState {
 
     /// Sweeps both idle rooms and rooms whose 30s reconnect grace window expired.
     pub fn sweep_expired_rooms(&self) -> Vec<(String, Arc<Room>)> {
+        let _now_ms = tick_coarse_clock();
         let timeout = Duration::from_secs(self.config.idle_timeout_secs);
         let expired_pins: Vec<String> = self
             .rooms

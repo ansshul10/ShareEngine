@@ -25,7 +25,14 @@ use crate::relay::{broadcast_to_receivers, send_to_sender, ws_handler};
 use crate::signaling::{
     create_room, get_ice_servers, nearby_ws_handler, ControlMessage, ErrorResponse,
 };
-use crate::state::{AppState, WireMessage};
+use crate::state::{tick_coarse_clock, AppState, WireMessage};
+
+fn tune_accepted_tcp_socket(tcp_stream: &tokio::net::TcpStream) {
+    let sock = socket2::SockRef::from(tcp_stream);
+    let _ = sock.set_nodelay(true);
+    let _ = sock.set_send_buffer_size(4 * 1024 * 1024);
+    let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
+}
 
 #[derive(Serialize)]
 struct HealthResponse {
@@ -165,9 +172,15 @@ async fn main() {
 
     let reaper_state = state.clone();
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(2));
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        let mut sweep_tick = false;
         loop {
             interval.tick().await;
+            tick_coarse_clock();
+            sweep_tick = !sweep_tick;
+            if sweep_tick {
+                continue;
+            }
             let expired = reaper_state.sweep_expired_rooms();
             if !expired.is_empty() {
                 let count = expired.len();
@@ -215,7 +228,7 @@ async fn main() {
         .await
         .expect("failed to bind TCP listener")
         .tap_io(|tcp_stream| {
-            let _ = tcp_stream.set_nodelay(true);
+            tune_accepted_tcp_socket(tcp_stream);
         });
 
     info!("shareengine backend listening on {}", addr);
@@ -291,7 +304,7 @@ mod tests {
             .await
             .unwrap()
             .tap_io(|tcp_stream| {
-                let _ = tcp_stream.set_nodelay(true);
+                tune_accepted_tcp_socket(tcp_stream);
             });
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -944,5 +957,144 @@ mod tests {
             }
         }
         assert!(limited, "expected HTTP 429 when flooding /ws/nearby");
+    }
+
+    #[tokio::test]
+    async fn multi_lane_ws_routes_one_to_one_and_records_outbound() {
+        let (addr, state) = spawn_test_server(1_000_000).await;
+        let pin = http_post_room_opts(addr, false, false, "file", false).await;
+
+        let (mut sender_ctrl, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=sender&lane=0"))
+                .await
+                .unwrap();
+        let (mut rx_ctrl, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=receiver&lane=0"))
+                .await
+                .unwrap();
+        let _ = rx_ctrl.next().await; // welcome
+        let _ = sender_ctrl.next().await; // peer_joined
+
+        let (mut sender_l1, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=sender&lane=1"))
+                .await
+                .unwrap();
+        let (mut sender_l2, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=sender&lane=2"))
+                .await
+                .unwrap();
+        let (mut rx_l1, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=receiver&lane=1"))
+                .await
+                .unwrap();
+        let (mut rx_l2, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=receiver&lane=2"))
+                .await
+                .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let b1 = Bytes::from_static(b"lane-1-chunk-payload");
+        let b2 = Bytes::from_static(b"lane-2-chunk-payload");
+        sender_l1.send(WsMsg::Binary(b1.clone())).await.unwrap();
+        sender_l2.send(WsMsg::Binary(b2.clone())).await.unwrap();
+
+        assert_eq!(rx_l1.next().await.unwrap().unwrap().into_data(), b1);
+        assert_eq!(rx_l2.next().await.unwrap().unwrap().into_data(), b2);
+        assert_eq!(
+            state.current_outbound_bytes(),
+            (b1.len() + b2.len()) as u64,
+            "multi-lane routing must deliver 1:1 without duplicating bytes across lanes"
+        );
+
+        // Closing extra lane 2 must NOT tear down the primary room or trigger disconnect
+        rx_l2.close(None).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(state.rooms.contains_key(&pin));
+
+        // Sender lane 2 cleanly falls back to open lane 1 rather than dropping frames
+        let b2_fallback = Bytes::from_static(b"lane-2-fallback-chunk");
+        sender_l2
+            .send(WsMsg::Binary(b2_fallback.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            rx_l1.next().await.unwrap().unwrap().into_data(),
+            b2_fallback
+        );
+    }
+
+    #[tokio::test]
+    async fn arc_swap_snapshot_and_coarse_clock_activity_work_lock_free() {
+        let room = crate::state::Room::new(false, false, "file".to_string(), false, 60, None);
+        assert!(room.receiver_snapshot().is_empty());
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        {
+            let mut guard = room.receivers.write().unwrap();
+            guard.insert(
+                "rx-1".to_string(),
+                crate::state::ReceiverSlot { tx, gen: 1 },
+            );
+            room.refresh_receivers_snapshot_locked(&guard);
+        }
+        assert_eq!(room.receiver_snapshot().len(), 1);
+        room.touch();
+        assert!(!room.is_idle(Duration::from_secs(10)));
+    }
+
+    #[tokio::test]
+    async fn webtransport_bbr_config_and_binary_header_build_cleanly() {
+        let _cfg = crate::webtransport::build_tuned_quic_transport_config();
+        let hdr = crate::webtransport::encode_binary_frame_header(512 * 1024);
+        assert_eq!(hdr[0], 0x02);
+        assert_eq!(u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]), 512 * 1024);
+    }
+
+    #[tokio::test]
+    async fn v2_2_frame_header_preserved_verbatim_across_ws_lanes() {
+        let (addr, _state) = spawn_test_server(1_000_000).await;
+        let pin = http_post_room_opts(addr, false, false, "file", false).await;
+
+        let (mut s0, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=sender&lane=0"))
+                .await
+                .unwrap();
+        let (mut r0, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=receiver&lane=0"))
+                .await
+                .unwrap();
+        let _ = r0.next().await;
+        let _ = s0.next().await;
+
+        let (mut s3, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=sender&lane=3"))
+                .await
+                .unwrap();
+        let (mut r3, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=receiver&lane=3"))
+                .await
+                .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Construct v2.2 21-byte AAD frame header + 16-byte tag + 4-byte ciphertext
+        let mut frame = Vec::with_capacity(41);
+        frame.extend_from_slice(&42u32.to_be_bytes()); // chunkIndex = 42
+        frame.extend_from_slice(&5_368_709_120u64.to_be_bytes()); // 5 GiB offset (BigUint64BE)
+        frame.push(0x00); // FLAG_RAW
+        frame.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]); // ivSalt
+        frame.extend_from_slice(&[0xAA; 20]); // ciphertext + 16B GCM tag
+
+        s3.send(WsMsg::Binary(Bytes::from(frame.clone())))
+            .await
+            .unwrap();
+        let got = r3.next().await.unwrap().unwrap().into_data();
+        assert_eq!(got.as_ref(), frame.as_slice());
+        assert_eq!(u32::from_be_bytes(got[0..4].try_into().unwrap()), 42);
+        assert_eq!(
+            u64::from_be_bytes(got[4..12].try_into().unwrap()),
+            5_368_709_120
+        );
+        assert_eq!(got[12], 0x00);
     }
 }

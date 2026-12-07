@@ -7,11 +7,26 @@ const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
 	{ urls: 'stun:stun.cloudflare.com:3478' }
 ];
 
-const PARALLEL_CHANNELS = 6;
+const CHANNELS_PER_PC = 2; // 2 unordered channels per PC across 2-3 independent UDP/DTLS/SCTP associations
 const CHANNEL_BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB native onbufferedamountlow wakeup per channel
 
 let cachedIceServers: RTCIceServer[] | null = null;
 let cachedIceExpiresAt = 0;
+
+/**
+ * Selects safe parallel RTCPeerConnection striping count:
+ * - Desktop Chrome/Edge/Firefox: 3 independent PCs (6 SCTP channels across 3 congestion windows)
+ * - Mobile & Safari/WebKit: 2 independent PCs (4 SCTP channels, respecting iOS/WebKit socket quotas)
+ */
+export function getRecommendedWebRtcPoolSize(): number {
+	if (typeof navigator === 'undefined') return 2;
+	const ua = navigator.userAgent;
+	const isMobile =
+		/Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
+		(typeof window !== 'undefined' && window.innerWidth <= 767);
+	const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|Edg/i.test(ua);
+	return isMobile || isSafari ? 2 : 3;
+}
 
 /**
  * Fetches dynamic ICE (STUN + optional ephemeral TURN) configuration from GET /api/ice.
@@ -53,68 +68,136 @@ export interface WebRtcCallbacks {
 	onDisconnect?: () => void;
 }
 
+interface PeerSlot {
+	pcIndex: number;
+	pc: RTCPeerConnection;
+	channels: RTCDataChannel[];
+	pendingCandidates: RTCIceCandidateInit[];
+	remoteDescSet: boolean;
+	failed: boolean;
+}
+
 export class WebRtcTransport implements ChunkTransport {
-	private pc: RTCPeerConnection;
-	private channels: RTCDataChannel[] = [];
+	private peers = new Map<number, PeerSlot>();
 	private cursor = 0;
 	private detectedRoute: 'LOCAL LAN' | 'P2P DIRECT' = 'P2P DIRECT';
-	private pendingCandidates: RTCIceCandidateInit[] = [];
-	private remoteDescSet = false;
 	private closed = false;
+	private everOpened = false;
 	private openWaiters: (() => void)[] = [];
 	private bufferLowListener: (() => void) | null = null;
 	private callbacks: WebRtcCallbacks;
 	private role: 'sender' | 'receiver';
+	private iceServers: RTCIceServer[];
+	private poolSize: number;
 
 	constructor(
 		role: 'sender' | 'receiver',
 		callbacks: WebRtcCallbacks,
-		iceServers: RTCIceServer[] = cachedIceServers ?? DEFAULT_STUN_SERVERS
+		iceServers: RTCIceServer[] = cachedIceServers ?? DEFAULT_STUN_SERVERS,
+		poolSize = 1
 	) {
 		this.role = role;
 		this.callbacks = callbacks;
-		this.pc = new RTCPeerConnection({ iceServers });
+		this.iceServers = iceServers;
+		this.poolSize = Math.max(1, Math.min(4, Math.floor(poolSize)));
 
-		this.pc.onicecandidate = (event) => {
-			if (event.candidate && !this.closed) {
+		if (role === 'sender') {
+			for (let i = 0; i < this.poolSize; i++) {
+				this.getOrCreateSlot(i);
+			}
+		} else {
+			this.getOrCreateSlot(0);
+		}
+	}
+
+	private getOrCreateSlot(pcIndex: number): PeerSlot {
+		const normalizedIdx = Math.max(0, Math.min(3, Math.floor(pcIndex)));
+		const existing = this.peers.get(normalizedIdx);
+		if (existing) {
+			return existing;
+		}
+
+		const pc = new RTCPeerConnection({ iceServers: this.iceServers });
+		const slot: PeerSlot = {
+			pcIndex: normalizedIdx,
+			pc,
+			channels: [],
+			pendingCandidates: [],
+			remoteDescSet: false,
+			failed: false
+		};
+		this.peers.set(normalizedIdx, slot);
+
+		pc.onicecandidate = (event) => {
+			if (event.candidate && !this.closed && !slot.failed) {
 				this.callbacks.sendSignal({
 					type: 'ice_candidate',
+					pcIndex: normalizedIdx,
 					candidate: event.candidate.toJSON()
 				});
 			}
 		};
 
-		this.pc.onconnectionstatechange = () => {
-			if (this.closed) return;
-			const state = this.pc.connectionState;
+		pc.onconnectionstatechange = () => {
+			if (this.closed || slot.failed) return;
+			const state = pc.connectionState;
 			if (state === 'connected') {
-				void this.inspectSelectedRoute();
+				void this.inspectSelectedRoute(pc);
 			} else if (state === 'failed' || state === 'disconnected' || state === 'closed') {
-				this.callbacks.onDisconnect?.();
+				this.markSlotFailed(slot);
 			}
 		};
 
-		this.pc.oniceconnectionstatechange = () => {
-			if (this.closed) return;
-			if (this.pc.iceConnectionState === 'failed') {
-				this.callbacks.onDisconnect?.();
+		pc.oniceconnectionstatechange = () => {
+			if (this.closed || slot.failed) return;
+			if (pc.iceConnectionState === 'failed') {
+				this.markSlotFailed(slot);
 			}
 		};
 
-		if (role === 'sender') {
-			for (let i = 0; i < PARALLEL_CHANNELS; i++) {
-				// Unordered reliable SCTP streams prevent Head-of-Line blocking; receiver reorders by chunkIndex
-				const dc = this.pc.createDataChannel(`shareengine-${i}`, { ordered: false });
-				this.bindDataChannel(dc);
+		if (this.role === 'sender') {
+			for (let i = 0; i < CHANNELS_PER_PC; i++) {
+				// Unordered reliable SCTP streams across independent DTLS/UDP sockets eliminate single-cwnd & HOL bottlenecks
+				const dc = pc.createDataChannel(`shareengine-${normalizedIdx}-${i}`, { ordered: false });
+				this.bindDataChannel(slot, dc);
 			}
 		} else {
-			this.pc.ondatachannel = (event) => {
-				this.bindDataChannel(event.channel);
+			pc.ondatachannel = (event) => {
+				this.bindDataChannel(slot, event.channel);
 			};
+		}
+
+		return slot;
+	}
+
+	private markSlotFailed(slot: PeerSlot): void {
+		if (slot.failed || this.closed) return;
+		slot.failed = true;
+		for (const dc of slot.channels) {
+			dc.onopen = null;
+			dc.onmessage = null;
+			dc.onbufferedamountlow = null;
+			dc.onclose = null;
+			try {
+				dc.close();
+			} catch {
+				// ignore
+			}
+		}
+		slot.channels = [];
+		try {
+			slot.pc.close();
+		} catch {
+			// ignore
+		}
+
+		const hasRemainingHealthy = Array.from(this.peers.values()).some((s) => !s.failed);
+		if (!hasRemainingHealthy || (this.everOpened && this.getOpenChannels().length === 0 && !hasRemainingHealthy)) {
+			this.callbacks.onDisconnect?.();
 		}
 	}
 
-	private bindDataChannel(dc: RTCDataChannel): void {
+	private bindDataChannel(slot: PeerSlot, dc: RTCDataChannel): void {
 		dc.binaryType = 'arraybuffer';
 		try {
 			dc.bufferedAmountLowThreshold = CHANNEL_BUFFER_LOW_THRESHOLD;
@@ -126,12 +209,16 @@ export class WebRtcTransport implements ChunkTransport {
 				this.bufferLowListener?.();
 			}
 		};
-		this.channels.push(dc);
+		slot.channels.push(dc);
 
 		dc.onopen = () => {
-			void this.inspectSelectedRoute();
+			this.everOpened = true;
+			void this.inspectSelectedRoute(slot.pc);
 			for (const resolve of this.openWaiters.splice(0)) {
 				resolve();
+			}
+			if (!this.closed) {
+				this.bufferLowListener?.();
 			}
 		};
 
@@ -147,76 +234,91 @@ export class WebRtcTransport implements ChunkTransport {
 		};
 
 		dc.onclose = () => {
-			if (this.closed) return;
-			if (this.getOpenChannels().length === 0) {
-				this.callbacks.onDisconnect?.();
+			if (this.closed || slot.failed) return;
+			const openOnSlot = slot.channels.some((c) => c.readyState === 'open');
+			if (!openOnSlot && slot.pc.connectionState !== 'new' && slot.pc.connectionState !== 'connecting') {
+				this.markSlotFailed(slot);
 			}
 		};
 	}
 
 	async startOffer(): Promise<void> {
 		if (this.role !== 'sender' || this.closed) return;
-		const offer = await this.pc.createOffer();
-		await this.pc.setLocalDescription(offer);
-		if (this.pc.localDescription?.sdp) {
-			this.callbacks.sendSignal({
-				type: 'webrtc_offer',
-				sdp: this.pc.localDescription.sdp
-			});
-		}
+		const activeSlots = Array.from(this.peers.values()).sort((a, b) => a.pcIndex - b.pcIndex);
+		await Promise.all(
+			activeSlots.map(async (slot) => {
+				if (this.closed || slot.failed) return;
+				const offer = await slot.pc.createOffer();
+				await slot.pc.setLocalDescription(offer);
+				if (slot.pc.localDescription?.sdp && !this.closed) {
+					this.callbacks.sendSignal({
+						type: 'webrtc_offer',
+						pcIndex: slot.pcIndex,
+						sdp: slot.pc.localDescription.sdp
+					});
+				}
+			})
+		);
 	}
 
-	async handleOffer(sdp: string): Promise<void> {
+	async handleOffer(sdp: string, pcIndex = 0): Promise<void> {
 		if (this.role !== 'receiver' || this.closed) return;
-		await this.pc.setRemoteDescription({ type: 'offer', sdp });
-		this.remoteDescSet = true;
-		await this.flushCandidates();
+		const slot = this.getOrCreateSlot(pcIndex);
+		if (slot.failed) return;
+		await slot.pc.setRemoteDescription({ type: 'offer', sdp });
+		slot.remoteDescSet = true;
+		await this.flushCandidates(slot);
 
-		const answer = await this.pc.createAnswer();
-		await this.pc.setLocalDescription(answer);
-		if (this.pc.localDescription?.sdp) {
+		const answer = await slot.pc.createAnswer();
+		await slot.pc.setLocalDescription(answer);
+		if (slot.pc.localDescription?.sdp && !this.closed) {
 			this.callbacks.sendSignal({
 				type: 'webrtc_answer',
-				sdp: this.pc.localDescription.sdp
+				pcIndex: slot.pcIndex,
+				sdp: slot.pc.localDescription.sdp
 			});
 		}
 	}
 
-	async handleAnswer(sdp: string): Promise<void> {
+	async handleAnswer(sdp: string, pcIndex = 0): Promise<void> {
 		if (this.role !== 'sender' || this.closed) return;
-		await this.pc.setRemoteDescription({ type: 'answer', sdp });
-		this.remoteDescSet = true;
-		await this.flushCandidates();
+		const slot = this.peers.get(pcIndex);
+		if (!slot || slot.failed) return;
+		await slot.pc.setRemoteDescription({ type: 'answer', sdp });
+		slot.remoteDescSet = true;
+		await this.flushCandidates(slot);
 	}
 
-	async addIceCandidate(candidate: RTCIceCandidateInit): Promise<void> {
+	async addIceCandidate(candidate: RTCIceCandidateInit, pcIndex = 0): Promise<void> {
 		if (this.closed) return;
-		if (!this.remoteDescSet) {
-			this.pendingCandidates.push(candidate);
+		const slot = this.role === 'receiver' ? this.getOrCreateSlot(pcIndex) : this.peers.get(pcIndex);
+		if (!slot || slot.failed) return;
+		if (!slot.remoteDescSet) {
+			slot.pendingCandidates.push(candidate);
 			return;
 		}
 		try {
-			await this.pc.addIceCandidate(candidate);
+			await slot.pc.addIceCandidate(candidate);
 		} catch {
 			// Ignore late/incompatible ICE candidates
 		}
 	}
 
-	private async flushCandidates(): Promise<void> {
-		const queued = this.pendingCandidates.splice(0);
+	private async flushCandidates(slot: PeerSlot): Promise<void> {
+		const queued = slot.pendingCandidates.splice(0);
 		for (const cand of queued) {
 			try {
-				await this.pc.addIceCandidate(cand);
+				await slot.pc.addIceCandidate(cand);
 			} catch {
 				// Ignore incompatible candidate
 			}
 		}
 	}
 
-	private async inspectSelectedRoute(): Promise<void> {
+	private async inspectSelectedRoute(pc: RTCPeerConnection): Promise<void> {
 		if (this.closed) return;
 		try {
-			const stats = await this.pc.getStats();
+			const stats = await pc.getStats();
 			let selectedPair: Record<string, unknown> | null = null;
 
 			stats.forEach((report) => {
@@ -270,7 +372,8 @@ export class WebRtcTransport implements ChunkTransport {
 	async waitUntilOpen(timeoutMs = 5000): Promise<boolean> {
 		if (this.closed) return false;
 		if (this.getOpenChannels().length > 0) {
-			await this.inspectSelectedRoute();
+			const first = this.peers.get(0)?.pc;
+			if (first) await this.inspectSelectedRoute(first);
 			return true;
 		}
 
@@ -285,12 +388,22 @@ export class WebRtcTransport implements ChunkTransport {
 		if (!opened || this.closed) return false;
 
 		await new Promise((r) => setTimeout(r, 150));
-		await this.inspectSelectedRoute();
+		const first = this.peers.get(0)?.pc;
+		if (first) await this.inspectSelectedRoute(first);
 		return this.getOpenChannels().length > 0;
 	}
 
 	private getOpenChannels(): RTCDataChannel[] {
-		return this.channels.filter((dc) => dc.readyState === 'open');
+		const open: RTCDataChannel[] = [];
+		for (const slot of this.peers.values()) {
+			if (slot.failed) continue;
+			for (const dc of slot.channels) {
+				if (dc.readyState === 'open') {
+					open.push(dc);
+				}
+			}
+		}
+		return open;
 	}
 
 	send(buffer: ArrayBuffer): void {
@@ -298,7 +411,7 @@ export class WebRtcTransport implements ChunkTransport {
 		if (open.length === 0) {
 			throw new Error('No open WebRTC DataChannels.');
 		}
-		// Pick the least-congested open channel starting at round-robin cursor
+		// Pick the least-congested open channel across all parallel RTCPeerConnections
 		let chosen = open[this.cursor % open.length];
 		for (let i = 1; i < open.length; i++) {
 			const candidate = open[(this.cursor + i) % open.length];
@@ -311,13 +424,16 @@ export class WebRtcTransport implements ChunkTransport {
 	}
 
 	getMaxPlainChunkBytes(): number {
-		const rawMax = this.pc.sctp?.maxMessageSize;
-		const sctpMax =
-			typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 16_384
-				? rawMax
-				: 262_144;
-		// Reserve >=128B headroom for AES-GCM IV (12B), auth tag (16B), and compression byte (1B)
-		return Math.max(16 * 1024, Math.min(sctpMax - 128, 240 * 1024));
+		let minSctpMax = 262_144;
+		for (const slot of this.peers.values()) {
+			if (slot.failed) continue;
+			const rawMax = slot.pc.sctp?.maxMessageSize;
+			if (typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 16_384) {
+				minSctpMax = Math.min(minSctpMax, rawMax);
+			}
+		}
+		// Reserve >=128B headroom for v2.2 21-byte header + 16-byte GCM tag
+		return Math.max(16 * 1024, Math.min(minSctpMax - 128, 240 * 1024));
 	}
 
 	setBufferLowListener(cb: (() => void) | null): void {
@@ -347,22 +463,25 @@ export class WebRtcTransport implements ChunkTransport {
 		for (const resolve of this.openWaiters.splice(0)) {
 			resolve();
 		}
-		for (const dc of this.channels) {
-			dc.onopen = null;
-			dc.onmessage = null;
-			dc.onbufferedamountlow = null;
-			dc.onclose = null;
+		for (const slot of this.peers.values()) {
+			for (const dc of slot.channels) {
+				dc.onopen = null;
+				dc.onmessage = null;
+				dc.onbufferedamountlow = null;
+				dc.onclose = null;
+				try {
+					dc.close();
+				} catch {
+					// Ignore close error
+				}
+			}
+			slot.channels = [];
 			try {
-				dc.close();
+				slot.pc.close();
 			} catch {
 				// Ignore close error
 			}
 		}
-		this.channels = [];
-		try {
-			this.pc.close();
-		} catch {
-			// Ignore close error
-		}
+		this.peers.clear();
 	}
 }

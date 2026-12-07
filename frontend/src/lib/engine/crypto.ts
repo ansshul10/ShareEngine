@@ -4,12 +4,12 @@ import {
 	createMlKem768Encapsulator,
 	generateMlKem768KeyPair
 } from 'mlkem';
-
-const IV_LENGTH = 12;
-const HEADER_LENGTH = 4; // 4-byte Uint32BE chunkIndex
-const SALT_LENGTH = 8; // 8-byte per-chunk salt -> 12-byte IV (chunkIndex || salt)
-const GCM_TAG_LENGTH = 16;
-const FLAG_RAW = 0x00;
+import {
+	IV_LENGTH,
+	GCM_TAG_LENGTH,
+	encryptWireFrame,
+	decryptWireFrame
+} from '#lib/engine/wireFrame.ts';
 
 export function toBase64Url(bytes: Uint8Array): string {
 	let binary = '';
@@ -311,66 +311,37 @@ export async function decryptTextPayload(
 }
 
 /**
- * Fallback direct-thread chunk encryption matching encrypt.worker.ts wire format:
- *   [0..4]   Uint32BE chunkIndex (AAD)
- *   [4..12]  8-byte random salt
- *   [12..]   AES-GCM ciphertext of ([1-byte compression flag][chunk bytes])
+ * Fallback direct-thread chunk encryption matching v2.2 AAD wire format:
+ *   [0..4]   Uint32BE chunkIndex (AAD + IV[0..4])
+ *   [4..12]  BigUint64BE byteOffset (AAD)
+ *   [12]     1-byte compression flag (AAD)
+ *   [13..21] 8-byte random salt (IV[4..12])
+ *   [21..]   AES-GCM ciphertext
  */
 export async function encryptChunk(
 	key: CryptoKey,
 	chunkIndex: number,
-	arrayBuffer: ArrayBuffer
+	arrayBuffer: ArrayBuffer,
+	byteOffset = 0
 ): Promise<ArrayBuffer> {
-	const raw = new Uint8Array(arrayBuffer);
-	const payload = new Uint8Array(1 + raw.byteLength);
-	payload[0] = FLAG_RAW;
-	payload.set(raw, 1);
-
-	const iv = new Uint8Array(IV_LENGTH);
-	new DataView(iv.buffer).setUint32(0, chunkIndex >>> 0, false);
-	iv.set(crypto.getRandomValues(new Uint8Array(SALT_LENGTH)), HEADER_LENGTH);
-
-	const aad = iv.subarray(0, HEADER_LENGTH);
-	const encrypted = await crypto.subtle.encrypt(
-		{ name: 'AES-GCM', iv, additionalData: aad },
-		key,
-		payload as BufferSource
-	);
-
-	const out = new Uint8Array(IV_LENGTH + encrypted.byteLength);
-	out.set(iv, 0);
-	out.set(new Uint8Array(encrypted), IV_LENGTH);
-	return out.buffer;
+	return encryptWireFrame(key, chunkIndex, byteOffset, arrayBuffer, false);
 }
 
 export async function decryptChunk(
 	key: CryptoKey,
 	encryptedBuffer: ArrayBuffer
-): Promise<{ chunkIndex: number; data: ArrayBuffer }> {
-	if (encryptedBuffer.byteLength < IV_LENGTH + GCM_TAG_LENGTH + 1) {
-		throw new Error('Corrupted encrypted frame: frame shorter than AES-GCM header.');
-	}
-
-	const frame = new Uint8Array(encryptedBuffer);
-	const chunkIndex = new DataView(encryptedBuffer).getUint32(0, false);
-	const iv = frame.subarray(0, IV_LENGTH);
-	const aad = frame.subarray(0, HEADER_LENGTH);
-	const ciphertext = frame.subarray(IV_LENGTH);
-
-	const decryptedBuf = await crypto.subtle.decrypt(
-		{ name: 'AES-GCM', iv, additionalData: aad },
-		key,
-		ciphertext
-	);
-	const bytes = new Uint8Array(decryptedBuf);
-	const out = new Uint8Array(bytes.byteLength - 1);
-	out.set(bytes.subarray(1));
-
-	return { chunkIndex, data: out.buffer };
+): Promise<{ chunkIndex: number; byteOffset: number; data: ArrayBuffer }> {
+	return decryptWireFrame(key, encryptedBuffer);
 }
 
 interface PendingJob {
-	resolve: (value: { chunkIndex: number; data: ArrayBuffer; digest?: string }) => void;
+	resolve: (value: {
+		chunkIndex: number;
+		byteOffset: number;
+		byteLength: number;
+		data: ArrayBuffer;
+		digest?: string;
+	}) => void;
 	reject: (err: Error) => void;
 }
 
@@ -379,20 +350,49 @@ interface WorkerOutbound {
 		| 'ready'
 		| 'encrypted'
 		| 'decrypted'
+		| 'decrypted_direct'
+		| 'rx_direct_ack'
+		| 'opfs_barrier_ok'
 		| 'hashReady'
 		| 'hashAck'
 		| 'hashDigestResult'
 		| 'error';
 	id: number;
 	chunkIndex?: number;
+	byteOffset?: number;
+	byteLength?: number;
+	generation?: number;
 	buffer?: ArrayBuffer;
 	digest?: string;
 	message?: string;
 }
 
+export type DirectRxAckHandler = (ack: {
+	chunkIndex: number;
+	byteOffset: number;
+	byteLength: number;
+	generation: number;
+}) => void;
+
+function detectPoolWorkerCap(): number {
+	const hw =
+		typeof navigator !== 'undefined' && navigator.hardwareConcurrency
+			? navigator.hardwareConcurrency
+			: 4;
+	let isMobile = false;
+	if (typeof navigator !== 'undefined') {
+		isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+	}
+	if (!isMobile && typeof window !== 'undefined' && window.innerWidth <= 767) {
+		isMobile = true;
+	}
+	return Math.min(Math.max(hw, 2), isMobile ? 4 : 8);
+}
+
 /**
- * Multi-core Web Worker pool using Transferable Objects for zero-copy AES-GCM,
- * smart fflate compression, and off-main-thread WASM BLAKE3 streaming integrity.
+ * Multi-core Web Worker pool using Transferable Objects & direct MessagePorts
+ * for zero-copy v2.2 AAD AES-GCM, smart fflate compression, direct-to-OPFS seeking,
+ * and off-main-thread WASM BLAKE3 streaming integrity.
  */
 export class CryptoWorkerPool {
 	private workers: Worker[] = [];
@@ -401,6 +401,19 @@ export class CryptoWorkerPool {
 	private fallbackHashChunks: Uint8Array[] = [];
 	private nextId = 1;
 	private cursor = 0;
+	private directRxAckHandler: DirectRxAckHandler | null = null;
+
+	get workerCount(): number {
+		return this.workers.length;
+	}
+
+	get cryptoWorkerCount(): number {
+		return this.workers.length >= 2 ? this.workers.length - 1 : this.workers.length;
+	}
+
+	setDirectRxAckHandler(handler: DirectRxAckHandler | null): void {
+		this.directRxAckHandler = handler;
+	}
 
 	async initFromRawKey(
 		rawKeyBytes: ArrayBuffer,
@@ -419,11 +432,7 @@ export class CryptoWorkerPool {
 			return;
 		}
 
-		const count =
-			typeof navigator !== 'undefined' && navigator.hardwareConcurrency
-				? Math.min(Math.max(navigator.hardwareConcurrency, 2), 6)
-				: 2;
-
+		const count = detectPoolWorkerCap();
 		const initPromises: Promise<void>[] = [];
 
 		for (let i = 0; i < count; i++) {
@@ -433,6 +442,15 @@ export class CryptoWorkerPool {
 
 			worker.onmessage = (event: MessageEvent<WorkerOutbound>) => {
 				const res = event.data;
+				if (res.type === 'rx_direct_ack') {
+					this.directRxAckHandler?.({
+						chunkIndex: res.chunkIndex ?? 0,
+						byteOffset: res.byteOffset ?? 0,
+						byteLength: res.byteLength ?? 0,
+						generation: res.generation ?? 0
+					});
+					return;
+				}
 				const job = this.pending.get(res.id);
 				if (!job) return;
 				this.pending.delete(res.id);
@@ -443,6 +461,8 @@ export class CryptoWorkerPool {
 				}
 				job.resolve({
 					chunkIndex: res.chunkIndex ?? 0,
+					byteOffset: res.byteOffset ?? 0,
+					byteLength: res.byteLength ?? (res.buffer?.byteLength ?? 0),
 					data: res.buffer ?? new ArrayBuffer(0),
 					digest: res.digest
 				});
@@ -576,12 +596,16 @@ export class CryptoWorkerPool {
 		});
 	}
 
-	async encryptChunk(chunkIndex: number, plainBuffer: ArrayBuffer): Promise<ArrayBuffer> {
+	async encryptChunk(
+		chunkIndex: number,
+		plainBuffer: ArrayBuffer,
+		byteOffset = 0
+	): Promise<ArrayBuffer> {
 		if (this.workers.length === 0) {
 			if (!this.fallbackKey) {
 				throw new Error('Crypto pool not initialized.');
 			}
-			return encryptChunk(this.fallbackKey, chunkIndex, plainBuffer);
+			return encryptChunk(this.fallbackKey, chunkIndex, plainBuffer, byteOffset);
 		}
 
 		const worker = this.nextCryptoWorker();
@@ -592,13 +616,16 @@ export class CryptoWorkerPool {
 				resolve: (res) => resolve(res.data),
 				reject
 			});
-			worker.postMessage({ type: 'encrypt', id, chunkIndex, buffer: plainBuffer }, [plainBuffer]);
+			worker.postMessage(
+				{ type: 'encrypt', id, chunkIndex, byteOffset, buffer: plainBuffer },
+				[plainBuffer]
+			);
 		});
 	}
 
 	async decryptChunk(
 		encryptedBuffer: ArrayBuffer
-	): Promise<{ chunkIndex: number; data: ArrayBuffer }> {
+	): Promise<{ chunkIndex: number; byteOffset: number; data: ArrayBuffer }> {
 		if (this.workers.length === 0) {
 			if (!this.fallbackKey) {
 				throw new Error('Crypto pool not initialized.');
@@ -609,13 +636,134 @@ export class CryptoWorkerPool {
 		const worker = this.nextCryptoWorker();
 
 		const id = this.nextId++;
-		return new Promise<{ chunkIndex: number; data: ArrayBuffer }>((resolve, reject) => {
-			this.pending.set(id, { resolve, reject });
-			worker.postMessage({ type: 'decrypt', id, buffer: encryptedBuffer }, [encryptedBuffer]);
+		return new Promise<{ chunkIndex: number; byteOffset: number; data: ArrayBuffer }>(
+			(resolve, reject) => {
+				this.pending.set(id, {
+					resolve: (res) =>
+						resolve({
+							chunkIndex: res.chunkIndex,
+							byteOffset: res.byteOffset,
+							data: res.data
+						}),
+					reject
+				});
+				worker.postMessage({ type: 'decrypt', id, buffer: encryptedBuffer }, [encryptedBuffer]);
+			}
+		);
+	}
+
+	/**
+	 * Creates direct MessageChannel ports from transfer.worker.ts to dedicated workers[0] (BLAKE3)
+	 * and workers[1..n-1] (multi-core AES-GCM direct file slice encryption).
+	 */
+	createSenderPorts(): { hashPort: MessagePort; encryptPorts: MessagePort[] } | null {
+		if (this.workers.length === 0 || typeof MessageChannel === 'undefined') {
+			return null;
+		}
+		const hashChan = new MessageChannel();
+		this.workers[0].postMessage({ type: 'bind_transfer_port', port: hashChan.port1 }, [
+			hashChan.port1
+		]);
+
+		const targetEncryptWorkers =
+			this.workers.length >= 2 ? this.workers.slice(1) : [this.workers[0]];
+		const encryptPorts: MessagePort[] = [];
+		for (const w of targetEncryptWorkers) {
+			const ch = new MessageChannel();
+			w.postMessage({ type: 'bind_transfer_port', port: ch.port1 }, [ch.port1]);
+			encryptPorts.push(ch.port2);
+		}
+
+		return { hashPort: hashChan.port2, encryptPorts };
+	}
+
+	/**
+	 * Wires direct MessageChannel ports from each decrypt worker straight to opfs.worker.ts.
+	 */
+	bindOpfsPorts(registerPortOnOpfs: (port: MessagePort) => void): boolean {
+		if (this.workers.length === 0 || typeof MessageChannel === 'undefined') {
+			return false;
+		}
+		const targetDecryptWorkers =
+			this.workers.length >= 2 ? this.workers.slice(1) : [this.workers[0]];
+		for (const w of targetDecryptWorkers) {
+			const ch = new MessageChannel();
+			registerPortOnOpfs(ch.port1);
+			w.postMessage({ type: 'bind_opfs_port', port: ch.port2 }, [ch.port2]);
+		}
+		return true;
+	}
+
+	clearOpfsPorts(): void {
+		for (const w of this.workers) {
+			w.postMessage({ type: 'bind_opfs_port', port: null });
+		}
+	}
+
+	createRxInputPorts(): MessagePort[] {
+		if (this.workers.length === 0 || typeof MessageChannel === 'undefined') {
+			return [];
+		}
+		const targetDecryptWorkers =
+			this.workers.length >= 2 ? this.workers.slice(1) : [this.workers[0]];
+		const outPorts: MessagePort[] = [];
+		for (const w of targetDecryptWorkers) {
+			const ch = new MessageChannel();
+			w.postMessage({ type: 'bind_rx_port', port: ch.port1 }, [ch.port1]);
+			outPorts.push(ch.port2);
+		}
+		return outPorts;
+	}
+
+	clearRxInputPorts(): void {
+		for (const w of this.workers) {
+			w.postMessage({ type: 'bind_rx_port', port: null });
+		}
+	}
+
+	async decryptChunkDirect(
+		encryptedBuffer: ArrayBuffer,
+		generation: number
+	): Promise<{ chunkIndex: number; byteOffset: number; byteLength: number }> {
+		if (this.workers.length === 0) {
+			throw new Error('Crypto worker pool required for direct OPFS decryption.');
+		}
+		const worker = this.nextCryptoWorker();
+		const id = this.nextId++;
+		return new Promise((resolve, reject) => {
+			this.pending.set(id, {
+				resolve: (res) =>
+					resolve({
+						chunkIndex: res.chunkIndex,
+						byteOffset: res.byteOffset,
+						byteLength: res.byteLength
+					}),
+				reject
+			});
+			worker.postMessage(
+				{ type: 'decrypt_to_opfs', id, generation, buffer: encryptedBuffer },
+				[encryptedBuffer]
+			);
 		});
 	}
 
+	async flushOpfsPorts(): Promise<void> {
+		if (this.workers.length === 0) return;
+		const targetDecryptWorkers =
+			this.workers.length >= 2 ? this.workers.slice(1) : [this.workers[0]];
+		await Promise.all(
+			targetDecryptWorkers.map((worker) => {
+				const id = this.nextId++;
+				return new Promise<void>((resolve, reject) => {
+					this.pending.set(id, { resolve: () => resolve(), reject });
+					worker.postMessage({ type: 'opfs_barrier', id });
+				});
+			})
+		);
+	}
+
 	terminate(): void {
+		this.directRxAckHandler = null;
 		for (const job of this.pending.values()) {
 			job.reject(new Error('Crypto worker pool terminated.'));
 		}

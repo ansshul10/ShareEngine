@@ -3,26 +3,49 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::{Buf, BufMut, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use dashmap::DashMap;
 use tokio::io::AsyncReadExt;
 use tracing::{info, warn};
 use wtransport::endpoint::IncomingSession;
+use wtransport::quinn::{self, TransportConfig, VarInt};
 use wtransport::stream::{RecvStream, SendStream};
 use wtransport::{Endpoint, Identity, ServerConfig};
 
 use crate::middleware::is_origin_allowed;
-use crate::relay::{handle_peer_disconnect, handle_room_wire_inbound, join_room_peer, PeerRole};
+use crate::relay::{
+    handle_peer_disconnect_lane, handle_room_wire_inbound_lane, join_room_lane, JoinedPeer,
+    PeerRole,
+};
 use crate::signaling::error_json;
-use crate::state::{AppState, WireMessage};
+use crate::state::{AppState, Room, WireMessage};
 
 const FRAME_HELLO: u8 = 0x00;
 const FRAME_TEXT: u8 = 0x01;
 const FRAME_BINARY: u8 = 0x02;
 const FRAME_CLOSE: u8 = 0x03;
 const MAX_FRAME_LEN: usize = 2 * 1024 * 1024;
+const MAX_EXTRA_DATA_STREAMS_PER_SESSION: u8 = 4;
 const WT_BURST_CAPACITY: f64 = 15.0;
 const WT_REFILL_PER_SEC: f64 = 3.0;
+
+pub(crate) fn build_tuned_quic_transport_config() -> TransportConfig {
+    let mut cfg = TransportConfig::default();
+    cfg.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    cfg.stream_receive_window(VarInt::from_u32(32 * 1024 * 1024));
+    cfg.receive_window(VarInt::from_u32(64 * 1024 * 1024));
+    cfg.send_window(64 * 1024 * 1024);
+    cfg.keep_alive_interval(Some(Duration::from_secs(5)));
+    cfg
+}
+
+#[inline]
+pub(crate) fn encode_binary_frame_header(len: usize) -> [u8; 5] {
+    let mut header = [0u8; 5];
+    header[0] = FRAME_BINARY;
+    header[1..5].copy_from_slice(&(len as u32).to_be_bytes());
+    header
+}
 
 struct IpBucket {
     tokens: f64,
@@ -98,8 +121,7 @@ pub async fn serve_webtransport(state: Arc<AppState>) {
 
     let server_config = ServerConfig::builder()
         .with_bind_default(state.config.wt_port)
-        .with_identity(identity)
-        .keep_alive_interval(Some(Duration::from_secs(5)))
+        .with_custom_transport(identity, build_tuned_quic_transport_config())
         .build();
 
     let server = match Endpoint::server(server_config) {
@@ -128,7 +150,7 @@ pub async fn serve_webtransport(state: Arc<AppState>) {
     }
 }
 
-fn parse_wt_path(raw_path: &str) -> Option<(String, PeerRole, bool, Option<String>)> {
+fn parse_wt_path(raw_path: &str) -> Option<(String, PeerRole, bool, Option<String>, u8)> {
     let (path, query) = raw_path.split_once('?').unwrap_or((raw_path, ""));
     let pin = path.strip_prefix("/wt/")?;
     if pin.contains('/') {
@@ -147,84 +169,159 @@ fn parse_wt_path(raw_path: &str) -> Option<(String, PeerRole, bool, Option<Strin
         .get("reconnect")
         .is_some_and(|v| v == "true" || v == "1");
     let peer_id = params.get("peer_id").cloned().filter(|s| !s.is_empty());
+    let lane = params
+        .get("lane")
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or(0);
+    if lane > 4 {
+        return None;
+    }
 
-    Some((pin.to_string(), role, reconnect, peer_id))
+    Some((pin.to_string(), role, reconnect, peer_id, lane))
 }
 
 async fn write_framed_wire(
     stream: &mut SendStream,
     msg: &WireMessage,
-) -> Result<(), wtransport::error::StreamWriteError> {
-    let buf = match msg {
+) -> Result<(), quinn::WriteError> {
+    match msg {
         WireMessage::Text(text) => {
             let bytes = text.as_bytes();
-            let mut buf = BytesMut::with_capacity(5 + bytes.len());
-            buf.put_u8(FRAME_TEXT);
-            buf.put_u32(bytes.len() as u32);
-            buf.extend_from_slice(bytes);
-            buf
+            let mut header = [0u8; 5];
+            header[0] = FRAME_TEXT;
+            header[1..5].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
+            let mut chunks = [Bytes::copy_from_slice(&header), Bytes::copy_from_slice(bytes)];
+            stream.quic_stream_mut().write_all_chunks(&mut chunks).await
         }
         WireMessage::Binary(bin) => {
-            let mut buf = BytesMut::with_capacity(5 + bin.len());
-            buf.put_u8(FRAME_BINARY);
-            buf.put_u32(bin.len() as u32);
-            buf.extend_from_slice(bin);
-            buf
+            let header = encode_binary_frame_header(bin.len());
+            let mut chunks = [Bytes::copy_from_slice(&header), bin.clone()];
+            stream.quic_stream_mut().write_all_chunks(&mut chunks).await
         }
         WireMessage::Close => {
-            let mut buf = BytesMut::with_capacity(5);
-            buf.put_u8(FRAME_CLOSE);
-            buf.put_u32(0);
-            buf
+            stream
+                .quic_stream_mut()
+                .write_all(&[FRAME_CLOSE, 0, 0, 0, 0])
+                .await
         }
-    };
-    stream.write_all(&buf).await?;
-    Ok(())
+    }
+}
+
+enum ReadFrame {
+    Hello(Bytes),
+    Wire(WireMessage),
+}
+
+async fn read_raw_frame(stream: &mut RecvStream, read_buf: &mut BytesMut) -> Option<ReadFrame> {
+    while read_buf.len() < 5 {
+        if stream.read_buf(read_buf).await.ok()? == 0 {
+            return None;
+        }
+    }
+
+    let kind = read_buf[0];
+    let len = u32::from_be_bytes([read_buf[1], read_buf[2], read_buf[3], read_buf[4]]) as usize;
+    if len > MAX_FRAME_LEN {
+        return None;
+    }
+
+    let frame_total = 5usize.checked_add(len)?;
+    if read_buf.capacity() < frame_total {
+        read_buf.reserve(frame_total - read_buf.len());
+    }
+    while read_buf.len() < frame_total {
+        if stream.read_buf(read_buf).await.ok()? == 0 {
+            return None;
+        }
+    }
+
+    read_buf.advance(5);
+    let payload = read_buf.split_to(len).freeze();
+
+    match kind {
+        FRAME_HELLO => Some(ReadFrame::Hello(payload)),
+        FRAME_CLOSE => Some(ReadFrame::Wire(WireMessage::Close)),
+        FRAME_TEXT => {
+            let text = String::from_utf8(payload.to_vec()).ok()?;
+            Some(ReadFrame::Wire(WireMessage::Text(text)))
+        }
+        FRAME_BINARY => Some(ReadFrame::Wire(WireMessage::Binary(payload))),
+        _ => None,
+    }
 }
 
 async fn read_framed_wire(stream: &mut RecvStream, read_buf: &mut BytesMut) -> Option<WireMessage> {
     loop {
-        while read_buf.len() < 5 {
-            if stream.read_buf(read_buf).await.ok()? == 0 {
-                return None;
+        match read_raw_frame(stream, read_buf).await? {
+            ReadFrame::Hello(_) => continue,
+            ReadFrame::Wire(msg) => return Some(msg),
+        }
+    }
+}
+
+async fn run_wt_stream_bridge(
+    state: Arc<AppState>,
+    pin: String,
+    room: Arc<Room>,
+    role: PeerRole,
+    peer_id: String,
+    lane: u8,
+    mut send_stream: SendStream,
+    mut recv_stream: RecvStream,
+    mut rx: tokio::sync::mpsc::Receiver<WireMessage>,
+    mut read_buf: BytesMut,
+    first_wire: Option<WireMessage>,
+) {
+    let mut outbound_task = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            let is_close = matches!(msg, WireMessage::Close);
+            if write_framed_wire(&mut send_stream, &msg).await.is_err() || is_close {
+                break;
             }
         }
+    });
 
-        let kind = read_buf[0];
-        let len = u32::from_be_bytes([read_buf[1], read_buf[2], read_buf[3], read_buf[4]]) as usize;
-        if len > MAX_FRAME_LEN {
-            return None;
-        }
+    let state_for_read = state.clone();
+    let pin_for_read = pin.clone();
+    let room_for_read = room.clone();
+    let peer_for_read = peer_id.clone();
 
-        let frame_total = 5usize.checked_add(len)?;
-        if read_buf.capacity() < frame_total {
-            read_buf.reserve(frame_total - read_buf.len());
-        }
-        while read_buf.len() < frame_total {
-            if stream.read_buf(read_buf).await.ok()? == 0 {
-                return None;
+    let mut inbound_task = tokio::spawn(async move {
+        if let Some(initial) = first_wire {
+            if !handle_room_wire_inbound_lane(
+                &state_for_read,
+                &pin_for_read,
+                &room_for_read,
+                role,
+                &peer_for_read,
+                lane,
+                initial,
+            )
+            .await
+            {
+                return;
             }
         }
-
-        read_buf.advance(5);
-        let payload = read_buf.split_to(len).freeze();
-
-        if kind == FRAME_CLOSE {
-            return Some(WireMessage::Close);
-        }
-
-        if kind == FRAME_HELLO {
-            continue;
-        }
-
-        return match kind {
-            FRAME_TEXT => {
-                let text = String::from_utf8(payload.to_vec()).ok()?;
-                Some(WireMessage::Text(text))
+        while let Some(wire) = read_framed_wire(&mut recv_stream, &mut read_buf).await {
+            if !handle_room_wire_inbound_lane(
+                &state_for_read,
+                &pin_for_read,
+                &room_for_read,
+                role,
+                &peer_for_read,
+                lane,
+                wire,
+            )
+            .await
+            {
+                break;
             }
-            FRAME_BINARY => Some(WireMessage::Binary(payload)),
-            _ => None,
-        };
+        }
+    });
+
+    tokio::select! {
+        _ = &mut outbound_task => inbound_task.abort(),
+        _ = &mut inbound_task => outbound_task.abort(),
     }
 }
 
@@ -253,7 +350,8 @@ async fn handle_wt_session(
         }
     }
 
-    let Some((pin, role, reconnect, peer_id)) = parse_wt_path(session_request.path()) else {
+    let Some((pin, role, reconnect, peer_id, base_lane)) = parse_wt_path(session_request.path())
+    else {
         session_request.forbidden().await;
         return;
     };
@@ -262,11 +360,11 @@ async fn handle_wt_session(
         return;
     };
 
-    let Ok((mut send_stream, mut recv_stream)) = connection.accept_bi().await else {
+    let Ok((mut send_stream, recv_stream)) = connection.accept_bi().await else {
         return;
     };
 
-    let joined = match join_room_peer(&state, &pin, role, reconnect, peer_id).await {
+    let joined = match join_room_lane(&state, &pin, role, reconnect, peer_id, base_lane).await {
         Ok(j) => j,
         Err(code) => {
             let err_msg = WireMessage::Text(error_json(code));
@@ -277,49 +375,107 @@ async fn handle_wt_session(
         }
     };
 
-    let crate::relay::JoinedPeer {
+    let JoinedPeer {
         room,
         peer_id: my_peer_id,
         gen: my_gen,
-        mut rx,
+        lane: my_lane,
+        rx,
     } = joined;
 
-    let mut outbound_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            let is_close = matches!(msg, WireMessage::Close);
-            if write_framed_wire(&mut send_stream, &msg).await.is_err() || is_close {
-                break;
+    // Accept up to 4 parallel binary data streams per WebTransport session concurrently.
+    let conn_extra = Arc::new(connection);
+    let extra_accept_task = if !room.swarm_mode && room.room_type == "file" {
+        let conn_clone = conn_extra.clone();
+        let state_clone = state.clone();
+        let pin_clone = pin.clone();
+        let peer_base = my_peer_id.clone();
+        Some(tokio::spawn(async move {
+            let mut stream_tasks = tokio::task::JoinSet::new();
+            let mut next_fallback_lane: u8 = if base_lane == 0 { 1 } else { 2 };
+            for _ in 0..MAX_EXTRA_DATA_STREAMS_PER_SESSION {
+                let Ok((mut extra_send, mut extra_recv)) = conn_clone.accept_bi().await else {
+                    break;
+                };
+                let state_s = state_clone.clone();
+                let pin_s = pin_clone.clone();
+                let peer_s = peer_base.clone();
+                let default_lane = next_fallback_lane.clamp(1, 4);
+                next_fallback_lane = if next_fallback_lane >= 4 { 1 } else { next_fallback_lane + 1 };
+
+                stream_tasks.spawn(async move {
+                    let mut buf = BytesMut::with_capacity(64 * 1024);
+                    let first = read_raw_frame(&mut extra_recv, &mut buf).await;
+                    let (stream_lane, first_wire) = match first {
+                        Some(ReadFrame::Hello(bytes)) => {
+                            let l = bytes
+                                .first()
+                                .copied()
+                                .filter(|&b| (1..=4).contains(&b))
+                                .unwrap_or(default_lane);
+                            (l, None)
+                        }
+                        Some(ReadFrame::Wire(w)) => (default_lane, Some(w)),
+                        None => return,
+                    };
+
+                    let Ok(joined_lane) =
+                        join_room_lane(&state_s, &pin_s, role, false, Some(peer_s), stream_lane)
+                            .await
+                    else {
+                        let _ = write_framed_wire(&mut extra_send, &WireMessage::Close).await;
+                        return;
+                    };
+                    run_wt_stream_bridge(
+                        state_s.clone(),
+                        pin_s.clone(),
+                        joined_lane.room.clone(),
+                        role,
+                        joined_lane.peer_id.clone(),
+                        joined_lane.lane,
+                        extra_send,
+                        extra_recv,
+                        joined_lane.rx,
+                        buf,
+                        first_wire,
+                    )
+                    .await;
+                    handle_peer_disconnect_lane(
+                        &state_s,
+                        &pin_s,
+                        &joined_lane.room,
+                        role,
+                        &joined_lane.peer_id,
+                        joined_lane.gen,
+                        joined_lane.lane,
+                    )
+                    .await;
+                });
             }
-        }
-    });
+            while stream_tasks.join_next().await.is_some() {}
+        }))
+    } else {
+        None
+    };
 
-    let state_for_read = state.clone();
-    let pin_for_read = pin.clone();
-    let room_for_read = room.clone();
-    let peer_for_read = my_peer_id.clone();
+    run_wt_stream_bridge(
+        state.clone(),
+        pin.clone(),
+        room.clone(),
+        role,
+        my_peer_id.clone(),
+        my_lane,
+        send_stream,
+        recv_stream,
+        rx,
+        BytesMut::with_capacity(64 * 1024),
+        None,
+    )
+    .await;
 
-    let mut inbound_task = tokio::spawn(async move {
-        let mut read_buf = BytesMut::with_capacity(64 * 1024);
-        while let Some(wire) = read_framed_wire(&mut recv_stream, &mut read_buf).await {
-            if !handle_room_wire_inbound(
-                &state_for_read,
-                &pin_for_read,
-                &room_for_read,
-                role,
-                &peer_for_read,
-                wire,
-            )
-            .await
-            {
-                break;
-            }
-        }
-    });
-
-    tokio::select! {
-        _ = &mut outbound_task => inbound_task.abort(),
-        _ = &mut inbound_task => outbound_task.abort(),
+    if let Some(task) = extra_accept_task {
+        task.abort();
     }
 
-    handle_peer_disconnect(&state, &pin, &room, role, &my_peer_id, my_gen).await;
+    handle_peer_disconnect_lane(&state, &pin, &room, role, &my_peer_id, my_gen, my_lane).await;
 }

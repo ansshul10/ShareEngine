@@ -1,7 +1,7 @@
 # ShareEngine — System Architecture Blueprint
 
-> **Edition:** Version 2.0.0 (Global Engine)  
-> **Core Principle:** Zero-storage, zero-IP-leak option, post-quantum hybrid end-to-end encrypted, multi-protocol P2P & HTTP/3 WebTransport / WebSocket streaming.
+> **Edition:** Version 2.2.0 (World-Record Speed Engine)
+> **Core Principle:** Zero-storage, zero-IP-leak option, post-quantum hybrid end-to-end encrypted, zero-copy AAD wire framing, multi-PC WebRTC striping, HTTP/3 BBR WebTransport & multi-lane WebSocket streaming.
 
 ---
 
@@ -9,11 +9,11 @@
 
 | Layer | Technology | Hosting / Target | Purpose |
 |---|---|---|---|
-| **Frontend** | SvelteKit + TypeScript (Svelte 5 Runes) | Cloudflare Pages (`@sveltejs/adapter-cloudflare`) | Dual Desktop/Mobile UI shells, Web Crypto E2EE, ML-KEM-768 PQ Hybrid, WebRTC & Relay engine |
-| **Off-Main-Thread Workers** | Web Workers (`transfer.worker.ts`, `encrypt.worker.ts`, `zip.worker.ts`, `opfs.worker.ts`) | Browser Client | Unthrottled background transfer loop, AES-GCM 256 encryption, fflate smart compression, BLAKE3 streaming integrity, on-the-fly ZIP, OPFS zero-RAM sync I/O |
-| **Direct-to-Disk Saver** | 4-Tier Adaptive (`showSaveFilePicker` -> `OPFS SyncAccessHandle` -> `sw.js` ReadableStream -> Blob) | Browser Client | Zero-RAM-bloat streaming writes directly to disk across Chrome, Edge, Safari/iOS, Firefox & Android |
-| **Backend** | Rust + Axum + Tokio + `wtransport` | Oracle Cloud ARM (Always Free) | Ephemeral 6-digit PIN rooms (`ttl_secs` / `max_downloads`), WebRTC SDP/ICE + Smart TURN (`GET /api/ice`), LAN discovery, zero-copy WebSocket + HTTP/3 WebTransport QUIC Stealth Relay |
-| **Concurrency & Protection** | `DashMap`, `AtomicU64`, `bytes::Bytes`, `tower_governor` | Rust Backend | Lock-free rooms, 9.5 TB monthly egress hard cap, zero-copy forwarding, per-IP rate limiting |
+| **Frontend** | SvelteKit + TypeScript (Svelte 5 Runes) | Cloudflare Pages (`@sveltejs/adapter-cloudflare`) | Dual Desktop/Mobile UI shells, Web Crypto E2EE (v2.2 AAD framing), ML-KEM-768 PQ Hybrid, multi-PC WebRTC & Relay engine |
+| **Off-Main-Thread Workers** | Web Workers (`transfer.worker.ts`, `encrypt.worker.ts`, `relay-rx.worker.ts`, `zip.worker.ts`, `opfs.worker.ts`) | Browser Client | Multi-core `File.slice` AES-GCM pool, off-main-thread 4-stream WT / 3-lane WS RX & TX sockets, `MessagePort` random-offset OPFS I/O, parallel 4 MB slab BLAKE3, on-the-fly ZIP |
+| **Direct-to-Disk Saver** | 4-Tier Adaptive (`showSaveFilePicker` -> `OPFS SyncAccessHandle` out-of-order seek -> `sw.js` ReadableStream -> Blob) | Browser Client | Direct decrypt-worker -> OPFS `at: byteOffset` zero-main-thread disk streaming across Chrome, Edge, Safari/iOS, Firefox & Android |
+| **Backend** | Rust + Axum + Tokio + `wtransport` (`quinn` BBR) | Oracle Cloud ARM (Always Free) | Ephemeral 6-digit PIN rooms, Smart TURN (`/api/ice`), LAN radar, `socket2`-tuned zero-copy multi-lane (`?lane=0..4`) WS & BBR WebTransport vectored relay |
+| **Concurrency & Protection** | `DashMap`, `arc_swap::ArcSwap`, `AtomicU64`, `bytes::Bytes`, `tower_governor` | Rust Backend | Lock-free rooms & fanout snapshots, coarse `AtomicU64` clock, 9.5 TB monthly egress guard, zero-copy forwarding, per-IP rate limiting |
 
 ---
 
@@ -55,11 +55,11 @@ ShareEngine automatically selects or falls back across three transport modes bas
   - **Room Password:** PBKDF2 / HKDF key derivation mixed with the URL key when user sets a passcode.
   - **Dead-Man's Switch TTL & Max Downloads:** Custom server-enforced room expiry (`5m`, `15m`, `1h`) and automatic self-destruct download caps (`1`, `5`, `25`, `∞`).
   - **Burn-After-Read:** Room immediately self-destructs and invalidates on the backend once all connected receivers complete download #1.
-- **Off-Main-Thread Worker Pipeline (`encrypt.worker.ts`):**
-  1. Read slice (`64 KB – 512 KB`).
-  2. **LZ4 Smart Compression:** Compress highly compressible data; skip automatically for already-compressed formats (`.zip`, `.mp4`, `.jpg`, `.png`, `.zst`, `.7z`).
-  3. **AES-GCM 256 Encryption:** Encrypt chunk with unique deterministic counter IV (preventing replay/reordering attacks).
-  4. **BLAKE3 Streaming Integrity:** Compute incremental BLAKE3 digest across plaintext stream for end-to-end cryptographic verification on completion (`#007d48` success badge).
+- **Off-Main-Thread Worker Pipeline (`wireFrame.ts`, `encrypt.worker.ts`, `transfer.worker.ts`):**
+  1. Multi-core `File.slice` dispatch (`chunkIndex`, `byteOffset`, `length`) across `2–4` mobile / `2–8` desktop workers with zero cross-worker plaintext copies.
+  2. **Smart Compression:** Level-1 `fflate` deflate on compressible data off-LAN, auto-skipped cleanly for media/archives and all `LOCAL LAN` transfers.
+  3. **Zero-Copy v2.2 AAD + AES-256-GCM Framing (`21B` header + ciphertext):** `[0..4]` `chunkIndex`, `[4..12]` `byteOffset` (`BigUint64BE`), `[12]` `flags`, `[13..21]` `ivSalt`, with `13B` AAD (`chunkIndex || byteOffset || flags`) and `12B` IV (`chunkIndex || ivSalt`) — eliminating pre-encrypt flag-prepend copies and post-decrypt raw strip copies.
+  4. **Parallel BLAKE3 Integrity:** Dedicated `workers[0]` hashes `4 MB` source slabs concurrently with encryption on send; OPFS direct-seek receives perform a `4 MB` sequential `syncHandle.read()` BLAKE3 sweep in `opfs.worker.ts` before close.
 
 ---
 
@@ -166,19 +166,21 @@ shareengine/
         │   │   ├── history.svelte.ts   # Privacy-preserving local transfer receipts
         │   │   └── room.svelte.ts      # Active PIN, QR, PQ status, TTL/max downloads, queue state
         │   ├── engine/
-        │   │   ├── crypto.ts           # Web Crypto AES-GCM + ML-KEM-768 HKDF hybrid key exchange
-        │   │   ├── chunker.ts          # TransferController, token-bucket throttler, worker pump & Zip
-        │   │   ├── webrtc.ts           # /api/ice STUN/TURN + Direct P2P & Local LAN DataChannels
+        │   │   ├── crypto.ts           # Web Crypto AES-GCM + ML-KEM-768 HKDF hybrid key exchange + worker pool ports
+        │   │   ├── wireFrame.ts        # v2.2 21-byte zero-copy AAD header & compression-flag framing
+        │   │   ├── chunker.ts          # TransferController, throttler, multi-core worker dispatch & micro-batch IPC
+        │   │   ├── webrtc.ts           # Striped 2-3x RTCPeerConnection pool (pcIndex) + Local LAN/P2P DataChannels
         │   │   ├── transport.ts        # Dual-stack HTTP/3 WebTransport + WebSocket RelayWireSocket
-        │   │   ├── relay.ts            # Unified v2.0 transport/PQ/Queue/Clipboard orchestration
-        │   │   ├── saver.ts            # 4-Tier File System Access + OPFS + Service Worker + Blob saver
+        │   │   ├── relay.ts            # Unified v2.2 transport/PQ/Queue/Clipboard orchestration
+        │   │   ├── saver.ts            # 4-Tier File System Access + OPFS out-of-order + Service Worker + Blob saver
         │   │   ├── keepalive.ts        # Web Locks API + opt-in Mobile MediaSession silent PCM keep-alive
         │   │   ├── swarm.ts            # 1-to-Many Swarm Mesh + 250ms have_chunk bitfield gossip
         │   │   └── wakelock.ts         # Screen Wake Lock API
         │   ├── workers/
-        │   │   ├── transfer.worker.ts  # Off-main-thread slicing, adaptive loop, throttler, BLAKE3
-        │   │   ├── encrypt.worker.ts   # Off-main-thread AES-GCM + fflate + BLAKE3
-        │   │   ├── opfs.worker.ts      # OPFS FileSystemSyncAccessHandle disk writer
+        │   │   ├── transfer.worker.ts  # Off-main-thread multi-core slice coordinator, throttler, WT/WS TX lanes
+        │   │   ├── encrypt.worker.ts   # Off-main-thread direct-slice AES-GCM, direct OPFS MessagePort & BLAKE3
+        │   │   ├── relay-rx.worker.ts  # Off-main-thread 4-stream WT / 3-lane WS receiver data pump
+        │   │   ├── opfs.worker.ts      # OPFS SyncAccessHandle random-offset write & 4 MB slab BLAKE3 verifier
         │   │   └── zip.worker.ts       # On-the-fly folder zip streaming
         │   └── components/
         │       ├── shared/             # Core atomic UI (PillButton, HairlineRow, PinInput, QR)
