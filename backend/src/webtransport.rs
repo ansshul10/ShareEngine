@@ -3,8 +3,9 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use bytes::{Buf, BufMut, BytesMut};
 use dashmap::DashMap;
+use tokio::io::AsyncReadExt;
 use tracing::{info, warn};
 use wtransport::endpoint::IncomingSession;
 use wtransport::stream::{RecvStream, SendStream};
@@ -154,50 +155,62 @@ async fn write_framed_wire(
     stream: &mut SendStream,
     msg: &WireMessage,
 ) -> Result<(), wtransport::error::StreamWriteError> {
-    let mut header = [0u8; 5];
-    match msg {
+    let buf = match msg {
         WireMessage::Text(text) => {
             let bytes = text.as_bytes();
-            header[0] = FRAME_TEXT;
-            header[1..5].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
-            stream.write_all(&header).await?;
-            stream.write_all(bytes).await?;
+            let mut buf = BytesMut::with_capacity(5 + bytes.len());
+            buf.put_u8(FRAME_TEXT);
+            buf.put_u32(bytes.len() as u32);
+            buf.extend_from_slice(bytes);
+            buf
         }
         WireMessage::Binary(bin) => {
-            header[0] = FRAME_BINARY;
-            header[1..5].copy_from_slice(&(bin.len() as u32).to_be_bytes());
-            stream.write_all(&header).await?;
-            stream.write_all(bin).await?;
+            let mut buf = BytesMut::with_capacity(5 + bin.len());
+            buf.put_u8(FRAME_BINARY);
+            buf.put_u32(bin.len() as u32);
+            buf.extend_from_slice(bin);
+            buf
         }
         WireMessage::Close => {
-            header[0] = FRAME_CLOSE;
-            header[1..5].copy_from_slice(&0u32.to_be_bytes());
-            stream.write_all(&header).await?;
+            let mut buf = BytesMut::with_capacity(5);
+            buf.put_u8(FRAME_CLOSE);
+            buf.put_u32(0);
+            buf
         }
-    }
+    };
+    stream.write_all(&buf).await?;
     Ok(())
 }
 
-async fn read_framed_wire(stream: &mut RecvStream) -> Option<WireMessage> {
+async fn read_framed_wire(stream: &mut RecvStream, read_buf: &mut BytesMut) -> Option<WireMessage> {
     loop {
-        let mut header = [0u8; 5];
-        if stream.read_exact(&mut header).await.is_err() {
-            return None;
+        while read_buf.len() < 5 {
+            if stream.read_buf(read_buf).await.ok()? == 0 {
+                return None;
+            }
         }
 
-        let kind = header[0];
-        let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+        let kind = read_buf[0];
+        let len = u32::from_be_bytes([read_buf[1], read_buf[2], read_buf[3], read_buf[4]]) as usize;
         if len > MAX_FRAME_LEN {
             return None;
         }
 
-        if kind == FRAME_CLOSE {
-            return Some(WireMessage::Close);
+        let frame_total = 5usize.checked_add(len)?;
+        if read_buf.capacity() < frame_total {
+            read_buf.reserve(frame_total - read_buf.len());
+        }
+        while read_buf.len() < frame_total {
+            if stream.read_buf(read_buf).await.ok()? == 0 {
+                return None;
+            }
         }
 
-        let mut payload = vec![0u8; len];
-        if len > 0 && stream.read_exact(&mut payload).await.is_err() {
-            return None;
+        read_buf.advance(5);
+        let payload = read_buf.split_to(len).freeze();
+
+        if kind == FRAME_CLOSE {
+            return Some(WireMessage::Close);
         }
 
         if kind == FRAME_HELLO {
@@ -206,10 +219,10 @@ async fn read_framed_wire(stream: &mut RecvStream) -> Option<WireMessage> {
 
         return match kind {
             FRAME_TEXT => {
-                let text = String::from_utf8(payload).ok()?;
+                let text = String::from_utf8(payload.to_vec()).ok()?;
                 Some(WireMessage::Text(text))
             }
-            FRAME_BINARY => Some(WireMessage::Binary(Bytes::from(payload))),
+            FRAME_BINARY => Some(WireMessage::Binary(payload)),
             _ => None,
         };
     }
@@ -286,7 +299,8 @@ async fn handle_wt_session(
     let peer_for_read = my_peer_id.clone();
 
     let mut inbound_task = tokio::spawn(async move {
-        while let Some(wire) = read_framed_wire(&mut recv_stream).await {
+        let mut read_buf = BytesMut::with_capacity(64 * 1024);
+        while let Some(wire) = read_framed_wire(&mut recv_stream, &mut read_buf).await {
             if !handle_room_wire_inbound(
                 &state_for_read,
                 &pin_for_read,

@@ -5,8 +5,8 @@ import type { ActiveRoute } from '#lib/stores/room.svelte.ts';
 export const INITIAL_CHUNK_SIZE = 60 * 1024; // 60 KB start (safe even for 64 KB SCTP maxMessageSize)
 export const P2P_MAX_CHUNK_SIZE = 240 * 1024; // 240 KB max plaintext (fits <256 KB SCTP after AES-GCM overhead)
 export const LAN_MAX_CHUNK_SIZE = 512 * 1024; // 512 KB max over non-SCTP sockets
-const HIGH_WATER_MARK = 6 * 1024 * 1024; // 6 MB sliding window across channels
-const LOW_WATER_MARK = 2 * 1024 * 1024; // 2 MB drain threshold
+const HIGH_WATER_MARK = 8 * 1024 * 1024; // 8 MB sliding window across channels
+const LOW_WATER_MARK = 4 * 1024 * 1024; // 4 MB drain threshold
 const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024; // 1 MB/s
 const THROUGHPUT_SCALE_WINDOW_MS = 400;
 
@@ -507,10 +507,12 @@ export async function streamFileEncryptedViaWorker(
 			});
 		};
 
-		transport.setBufferLowListener?.(pushTransportState);
-
-		// Sync live DataChannel/WebSocket buffer level and peer maxMessageSize into the worker
-		pollTimer = setInterval(pushTransportState, 8);
+		if (typeof transport.setBufferLowListener === 'function') {
+			transport.setBufferLowListener(pushTransportState);
+		} else {
+			// Fallback lightweight poll ONLY for transports without native onbufferedamountlow (WebSocket / WebTransport)
+			pollTimer = setInterval(pushTransportState, 50);
+		}
 
 		worker.onmessage = (
 			event: MessageEvent<{

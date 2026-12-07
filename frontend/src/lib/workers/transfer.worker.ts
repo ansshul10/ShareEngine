@@ -4,8 +4,8 @@ import { createBLAKE3, type IHasher } from 'hash-wasm';
 const INITIAL_CHUNK_SIZE = 60 * 1024;
 const P2P_MAX_CHUNK_SIZE = 240 * 1024;
 const LAN_MAX_CHUNK_SIZE = 512 * 1024;
-const HIGH_WATER_MARK = 6 * 1024 * 1024;
-const LOW_WATER_MARK = 2 * 1024 * 1024;
+const HIGH_WATER_MARK = 8 * 1024 * 1024;
+const LOW_WATER_MARK = 4 * 1024 * 1024;
 const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024;
 const THROUGHPUT_SCALE_WINDOW_MS = 400;
 const ENCRYPT_PIPELINE_DEPTH = 4;
@@ -180,6 +180,41 @@ async function encryptPayload(
 	return out.buffer;
 }
 
+interface ScheduledBatch {
+	slices: { chunkIndex: number; end: number }[];
+	readPromise: Promise<ArrayBuffer[]>;
+	nextOffset: number;
+	nextChunkIndex: number;
+}
+
+function scheduleReadBatch(
+	file: File,
+	startOffset: number,
+	startChunkIndex: number,
+	batchSize: number,
+	sliceBytes: number
+): ScheduledBatch {
+	const slices: { chunkIndex: number; end: number }[] = [];
+	const readPromises: Promise<ArrayBuffer>[] = [];
+	let curOffset = startOffset;
+	let curIdx = startChunkIndex;
+
+	while (slices.length < batchSize && curOffset < file.size) {
+		const end = Math.min(curOffset + sliceBytes, file.size);
+		slices.push({ chunkIndex: curIdx, end });
+		readPromises.push(file.slice(curOffset, end).arrayBuffer());
+		curOffset = end;
+		curIdx++;
+	}
+
+	return {
+		slices,
+		readPromise: Promise.all(readPromises),
+		nextOffset: curOffset,
+		nextChunkIndex: curIdx
+	};
+}
+
 async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'start' }>): Promise<void> {
 	aborted = false;
 	paused = false;
@@ -196,11 +231,21 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		false,
 		['encrypt']
 	);
-	const shouldCompress = isCompressibleFile(msg.file.name, msg.file.type);
+	const fileCompressible = isCompressibleFile(msg.file.name, msg.file.type);
 	const hasher: IHasher = await createBLAKE3(256);
 	hasher.init();
 
-	let chunkSize = Math.min(INITIAL_CHUNK_SIZE, maxPlainChunkBytes);
+	const getEffectiveCeiling = (): number => {
+		const routeCeiling =
+			activeRoute === 'LOCAL LAN' ? LAN_MAX_CHUNK_SIZE : P2P_MAX_CHUNK_SIZE;
+		return Math.max(16 * 1024, Math.min(routeCeiling, maxPlainChunkBytes));
+	};
+
+	const startCeiling = getEffectiveCeiling();
+	let chunkSize =
+		activeRoute === 'LOCAL LAN'
+			? startCeiling
+			: Math.min(INITIAL_CHUNK_SIZE, startCeiling);
 	let chunkIndex = msg.startChunkIndex;
 	let offset = msg.startOffset;
 	let highestHashed = msg.highestHashedChunk;
@@ -225,6 +270,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 	// Token-bucket bandwidth limiter state inside unthrottled worker thread
 	let bucketBytes = 0;
 	let lastBucketRefill = performance.now();
+	let prefetchedBatch: ScheduledBatch | null = null;
 
 	while (offset < msg.file.size) {
 		if (aborted) {
@@ -247,7 +293,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 
 		if (bufferedAmount > HIGH_WATER_MARK) {
 			while (bufferedAmount > LOW_WATER_MARK && transportOpen && !aborted) {
-				await waitForWake(8);
+				await waitForWake(50);
 			}
 			if (!transportOpen) {
 				throw new Error('Transport closed while draining send buffer.');
@@ -258,10 +304,8 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			}
 		}
 
-		const routeCeiling =
-			activeRoute === 'LOCAL LAN' ? LAN_MAX_CHUNK_SIZE : P2P_MAX_CHUNK_SIZE;
-		const effectiveCeiling = Math.max(16 * 1024, Math.min(routeCeiling, maxPlainChunkBytes));
-		if (chunkSize > effectiveCeiling) {
+		const effectiveCeiling = getEffectiveCeiling();
+		if (activeRoute === 'LOCAL LAN' || chunkSize > effectiveCeiling) {
 			chunkSize = effectiveCeiling;
 		}
 
@@ -281,25 +325,22 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		}
 
 		const batchTarget = speedCapMBps > 0 ? 1 : ENCRYPT_PIPELINE_DEPTH;
-		const slices: {
-			chunkIndex: number;
-			end: number;
-			readPromise: Promise<ArrayBuffer>;
-		}[] = [];
-		let batchOffset = offset;
-		let batchChunkIdx = chunkIndex;
-		while (slices.length < batchTarget && batchOffset < msg.file.size) {
-			const end = Math.min(batchOffset + chunkSize, msg.file.size);
-			slices.push({
-				chunkIndex: batchChunkIdx,
-				end,
-				readPromise: msg.file.slice(batchOffset, end).arrayBuffer()
-			});
-			batchOffset = end;
-			batchChunkIdx++;
+		let currentBatch: ScheduledBatch;
+		if (prefetchedBatch && (speedCapMBps === 0 || prefetchedBatch.slices.length === 1)) {
+			currentBatch = prefetchedBatch;
+			prefetchedBatch = null;
+		} else {
+			prefetchedBatch = null;
+			currentBatch = scheduleReadBatch(
+				msg.file,
+				offset,
+				chunkIndex,
+				batchTarget,
+				chunkSize
+			);
 		}
 
-		const plainBuffers = await Promise.all(slices.map((s) => s.readPromise));
+		const plainBuffers = await currentBatch.readPromise;
 		if (aborted) {
 			workerSelf.postMessage({ type: 'aborted' });
 			return;
@@ -308,8 +349,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		// Apply token-bucket pacing on single-slice batches when speed limit is active
 		if (speedCapMBps > 0 && plainBuffers.length > 0) {
 			const pacedBytes = plainBuffers[0].byteLength;
-			const limitBps = speedCapMBps * 1024 * 1024;
-			const bucketMax = Math.max(limitBps * 0.5, P2P_MAX_CHUNK_SIZE);
+			const bucketMax = Math.max(speedCapMBps * 1024 * 1024 * 0.5, P2P_MAX_CHUNK_SIZE);
 			while (!aborted && !paused && speedCapMBps > 0) {
 				const t = performance.now();
 				const elapsedSec = Math.max(0, (t - lastBucketRefill) / 1000);
@@ -329,6 +369,27 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			}
 		}
 
+		// Overlap disk I/O for batch N+1 with BLAKE3 hashing + AES-GCM encryption of batch N
+		const nextCeiling = getEffectiveCeiling();
+		const nextSliceSize =
+			activeRoute === 'LOCAL LAN' ? nextCeiling : Math.min(chunkSize, nextCeiling);
+		if (
+			speedCapMBps === 0 &&
+			!paused &&
+			bufferedAmount <= HIGH_WATER_MARK &&
+			currentBatch.nextOffset < msg.file.size
+		) {
+			prefetchedBatch = scheduleReadBatch(
+				msg.file,
+				currentBatch.nextOffset,
+				currentBatch.nextChunkIndex,
+				ENCRYPT_PIPELINE_DEPTH,
+				nextSliceSize
+			);
+		}
+
+		const allowCompression = fileCompressible && activeRoute !== 'LOCAL LAN';
+		const slices = currentBatch.slices;
 		const hashedFlags: boolean[] = new Array(slices.length).fill(false);
 		const encryptJobs: Promise<ArrayBuffer>[] = new Array(slices.length);
 		for (let i = 0; i < slices.length; i++) {
@@ -339,7 +400,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				highestHashed = slice.chunkIndex;
 				hashedFlags[i] = true;
 			}
-			encryptJobs[i] = encryptPayload(key, slice.chunkIndex, plainBuf, shouldCompress);
+			encryptJobs[i] = encryptPayload(key, slice.chunkIndex, plainBuf, allowCompression);
 		}
 
 		const encryptedBuffers = await Promise.all(encryptJobs);
@@ -372,7 +433,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				[encryptedBuffer]
 			);
 		}
-		chunkIndex = batchChunkIdx;
+		chunkIndex = currentBatch.nextChunkIndex;
 	}
 
 	const digest = hasher.digest('hex');

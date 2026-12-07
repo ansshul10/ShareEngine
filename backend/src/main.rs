@@ -13,6 +13,7 @@ use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
+use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use serde::Serialize;
 use tracing::{info, warn};
@@ -180,9 +181,7 @@ async fn main() {
                     if let Ok(mut g) = room.sender_tx.write() {
                         *g = None;
                     }
-                    if let Ok(mut g) = room.receivers.write() {
-                        g.clear();
-                    }
+                    room.clear_receivers();
                 }
                 info!(removed = count, "swept expired/idle rooms");
             }
@@ -196,6 +195,7 @@ async fn main() {
         interval.tick().await;
         loop {
             interval.tick().await;
+            persist_state.roll_month_if_needed();
             if let Err(err) = persist_state.save_usage_to_disk().await {
                 warn!(error = %err, "failed to persist monthly outbound usage");
             }
@@ -213,7 +213,10 @@ async fn main() {
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .expect("failed to bind TCP listener");
+        .expect("failed to bind TCP listener")
+        .tap_io(|tcp_stream| {
+            let _ = tcp_stream.set_nodelay(true);
+        });
 
     info!("shareengine backend listening on {}", addr);
 
@@ -281,9 +284,15 @@ mod tests {
     }
 
     async fn spawn_test_server_with_config(config: Config) -> (SocketAddr, Arc<AppState>) {
+        use axum::serve::Listener;
         let state = AppState::new(config);
         let app = build_app(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .tap_io(|tcp_stream| {
+                let _ = tcp_stream.set_nodelay(true);
+            });
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             axum::serve(

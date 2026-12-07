@@ -8,7 +8,7 @@ const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
 ];
 
 const PARALLEL_CHANNELS = 6;
-const CHANNEL_BUFFER_LOW_THRESHOLD = 256 * 1024;
+const CHANNEL_BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB native onbufferedamountlow wakeup per channel
 
 let cachedIceServers: RTCIceServer[] | null = null;
 let cachedIceExpiresAt = 0;
@@ -258,6 +258,9 @@ export class WebRtcTransport implements ChunkTransport {
 			if (nextRoute !== this.detectedRoute || this.isOpen()) {
 				this.detectedRoute = nextRoute;
 				this.callbacks.onRouteDetected?.(nextRoute);
+				if (!this.closed) {
+					this.bufferLowListener?.();
+				}
 			}
 		} catch {
 			// Keep default P2P DIRECT if stats API is unavailable

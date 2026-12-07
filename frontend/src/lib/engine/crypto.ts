@@ -404,7 +404,7 @@ export class CryptoWorkerPool {
 
 	async initFromRawKey(
 		rawKeyBytes: ArrayBuffer,
-		meta: { fileName?: string; mimeType?: string } = {}
+		meta: { fileName?: string; mimeType?: string; activeRoute?: string } = {}
 	): Promise<void> {
 		this.terminate();
 
@@ -471,7 +471,8 @@ export class CryptoWorkerPool {
 							id,
 							rawKeyBytes: keyCopy,
 							fileName: meta.fileName,
-							mimeType: meta.mimeType
+							mimeType: meta.mimeType,
+							activeRoute: meta.activeRoute
 						},
 						[keyCopy]
 					);
@@ -484,7 +485,7 @@ export class CryptoWorkerPool {
 
 	async rekeyFromRawKey(
 		rawKeyBytes: ArrayBuffer,
-		meta: { fileName?: string; mimeType?: string } = {}
+		meta: { fileName?: string; mimeType?: string; activeRoute?: string } = {}
 	): Promise<void> {
 		if (this.workers.length === 0) {
 			await this.initFromRawKey(rawKeyBytes, meta);
@@ -502,13 +503,31 @@ export class CryptoWorkerPool {
 							id,
 							rawKeyBytes: keyCopy,
 							fileName: meta.fileName,
-							mimeType: meta.mimeType
+							mimeType: meta.mimeType,
+							activeRoute: meta.activeRoute
 						},
 						[keyCopy]
 					);
 				});
 			})
 		);
+	}
+
+	setActiveRoute(activeRoute: string): void {
+		for (const worker of this.workers) {
+			worker.postMessage({ type: 'set_route', activeRoute });
+		}
+	}
+
+	private nextCryptoWorker(): Worker {
+		if (this.workers.length < 2) {
+			return this.workers[0];
+		}
+		// Dedicate workers[0] exclusively to serial BLAKE3 hashing; distribute AES-GCM across workers[1..n-1]
+		const cryptoWorkerCount = this.workers.length - 1;
+		const worker = this.workers[1 + (this.cursor % cryptoWorkerCount)];
+		this.cursor++;
+		return worker;
 	}
 
 	async initHash(): Promise<void> {
@@ -565,8 +584,7 @@ export class CryptoWorkerPool {
 			return encryptChunk(this.fallbackKey, chunkIndex, plainBuffer);
 		}
 
-		const worker = this.workers[this.cursor % this.workers.length];
-		this.cursor++;
+		const worker = this.nextCryptoWorker();
 
 		const id = this.nextId++;
 		return new Promise<ArrayBuffer>((resolve, reject) => {
@@ -588,8 +606,7 @@ export class CryptoWorkerPool {
 			return decryptChunk(this.fallbackKey, encryptedBuffer);
 		}
 
-		const worker = this.workers[this.cursor % this.workers.length];
-		this.cursor++;
+		const worker = this.nextCryptoWorker();
 
 		const id = this.nextId++;
 		return new Promise<{ chunkIndex: number; data: ArrayBuffer }>((resolve, reject) => {

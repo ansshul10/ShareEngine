@@ -174,8 +174,29 @@ async fn handle_socket(
 
     let mut outbound_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            let is_close = matches!(msg, WireMessage::Close);
-            if ws_sender.send(Message::from(msg)).await.is_err() || is_close {
+            let mut is_close = matches!(msg, WireMessage::Close);
+            if ws_sender.feed(Message::from(msg)).await.is_err() {
+                break;
+            }
+            if !is_close {
+                let mut burst = 1usize;
+                while burst < 32 {
+                    match rx.try_recv() {
+                        Ok(next_msg) => {
+                            is_close = matches!(next_msg, WireMessage::Close);
+                            if ws_sender.feed(Message::from(next_msg)).await.is_err() {
+                                return;
+                            }
+                            burst += 1;
+                            if is_close {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            if ws_sender.flush().await.is_err() || is_close {
                 break;
             }
         }
@@ -245,7 +266,7 @@ pub async fn handle_room_wire_inbound(
                 return true;
             }
             room.mark_streaming_started();
-            let receivers = room.receiver_senders();
+            let receivers = room.receiver_snapshot();
             if receivers.is_empty() {
                 return true;
             }
@@ -262,7 +283,7 @@ pub async fn handle_room_wire_inbound(
                 return false;
             }
 
-            for (_rx_id, rx_tx) in receivers {
+            for (_rx_id, rx_tx) in receivers.iter() {
                 let _ = rx_tx.send(WireMessage::Binary(payload.clone())).await;
             }
             true
@@ -479,6 +500,7 @@ fn register_peer(
                 }
                 let next_gen = room.next_rx_seq.fetch_add(1, Ordering::AcqRel) + 1;
                 guard.insert(peer_id.clone(), ReceiverSlot { tx, gen: next_gen });
+                room.refresh_receivers_snapshot_locked(&guard);
                 return Some((peer_id, next_gen, Vec::new()));
             }
 
@@ -502,6 +524,7 @@ fn register_peer(
                 .collect();
 
             guard.insert(peer_id.clone(), ReceiverSlot { tx, gen: next_gen });
+            room.refresh_receivers_snapshot_locked(&guard);
             Some((peer_id, next_gen, existing_peers))
         }
     }
@@ -584,8 +607,8 @@ pub async fn broadcast_to_receivers(
     msg: WireMessage,
     exclude_peer_id: Option<&str>,
 ) {
-    let targets = room.receiver_senders();
-    for (id, tx) in targets {
+    let targets = room.receiver_snapshot();
+    for (id, tx) in targets.iter() {
         if exclude_peer_id == Some(id.as_str()) {
             continue;
         }
@@ -612,9 +635,7 @@ pub async fn handle_peer_disconnect(
 
             if room.is_completed() {
                 state.rooms.remove(pin);
-                if let Ok(mut guard) = room.receivers.write() {
-                    guard.clear();
-                }
+                room.clear_receivers();
                 info!(pin = %pin, "completed transfer sender closed, room cleared");
                 return;
             }
@@ -639,6 +660,7 @@ pub async fn handle_peer_disconnect(
                 match guard.get(my_peer_id) {
                     Some(slot) if slot.gen == my_gen => {
                         guard.remove(my_peer_id);
+                        room.refresh_receivers_snapshot_locked(&guard);
                         true
                     }
                     _ => false,

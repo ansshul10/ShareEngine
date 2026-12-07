@@ -22,6 +22,7 @@
 - [x] **Version 2.0.0: Ultimate Global Engine Upgrade**
 - [x] **Version 2.0.0 Production Hardening**
 - [x] **Enterprise PWA Support (iOS, Android & Desktop)**
+- [x] **Version 2.1.0: 10x Speed & Throughput Engine Upgrade**
 
 ---
 
@@ -132,9 +133,16 @@
 - [x] `frontend/static/sw.js` & `offline.html`: Added versioned App Shell cache (`shareengine-app-v2.0.0`) with Network-First navigation fallback to Nike Monochrome `offline.html`, Cache-First `/_app/immutable/*`, Stale-While-Revalidate icons/manifest, excluded `/api/*`, `/ws/*`, `/wt/*`, `/__shareengine_stream/*`, graceful `SKIP_WAITING` update lifecycle, and preserved `REGISTER_STREAM` + `POST /share-target`
 - [x] `frontend/src/lib/stores/pwa.svelte.ts`, `PwaUpdateBanner.svelte`, `MobileInstallStrip.svelte`, `DesktopNav.svelte`, `DesktopShell.svelte`, `MobileHeader.svelte`, `MobileShell.svelte` & `+layout.svelte`: Added reactive PWA store, non-intrusive `NEW VERSION READY` update banner (suppressed mid-transfer), Desktop `INSTALL APP` nav pill, Mobile drawer `"Install App"` + dismissible strip + iOS Safari instruction sheet, `?tab=` shortcut handling, and `launchQueue` OS file-handler support
 
+## Version 2.1.0 — 10x Speed & Throughput Engine Upgrade — `[x] Complete`
+- [x] `frontend/src/lib/engine/{relay,saver,crypto}.ts` & `encrypt.worker.ts`: Decoupled parallel receiver decryption from serialized `rxWriteChain` ordering (`rxFileGeneration` guard + `triggerRxDrain`), added `2–4 MB` internal `DiskSaver` write accumulator (`4 MB` on `LOCAL LAN`) for `fs-access` and `opfs-staging`, and dedicated `workers[0]` exclusively to serial `BLAKE3` hashing while routing AES-GCM jobs across `workers[1..n-1]`
+- [x] `frontend/src/lib/workers/transfer.worker.ts`, `engine/{chunker,webrtc,relay}.ts`: Added automatic `LOCAL LAN` compression bypass (`FLAG_RAW`), instant max chunk start (`240 KB` WebRTC / `512 KB` Relay) on `LOCAL LAN`, double-buffered batch `N+1` disk read-ahead overlapping encryption, `8 MB / 4 MB` sliding watermarks, `512 KB` native `onbufferedamountlow` backpressure (removing `8ms` main-thread WebRTC polling), and `60ms` throttled UI store reactivity
+- [x] `backend/src/{state,relay,webtransport,main}.rs`: Replaced `RwLock<Instant>` `room.touch()` with lock-free `AtomicU64`, added zero-alloc `Arc<Vec<...>>` receiver fanout snapshot, moved `roll_month_if_needed()` to the 60s tick (pure CAS `try_record_outbound`), implemented batched WebSocket `feed()` + `flush()` (`<= 32` burst), enabled `TCP_NODELAY` via `axum::serve::ListenerExt::tap_io`, and unified WebTransport single-write `BytesMut` framing + zero-init `read_buf`
+- [x] Bumped `backend/Cargo.toml` and `frontend/package.json` to **`2.1.0`**
+
 ---
 
 ## Changelog
+- **2026-12-07 (`v2.1.0` 10x Speed & Throughput Engine):** Shipped decoupled parallel receiver decryption + `2–4 MB` `DiskSaver` coalescing, dedicated `workers[0]` BLAKE3 pipeline, `LOCAL LAN` compression bypass, double-buffered sender read-ahead + instant LAN chunk sizing, `8 MB / 4 MB` window + zero-8ms-polling `onbufferedamountlow` (`512 KB`) + `60ms` UI throttling, lock-free Rust hot path (`AtomicU64` `touch()`, cached `Arc<Vec>` receiver snapshot, pure CAS egress cap, batched WS `feed`+`flush`, `TCP_NODELAY`, WebTransport single-write `BytesMut`), and bumped release version to `2.1.0`.
 - **2026-12-07 (Enterprise PWA Support):** Added complete iOS, Android & Desktop PWA support: exact logo icon pipeline (`@resvg/resvg-js`), upgraded `manifest.json` (`shortcuts`, `file_handlers`, `share_target`, separate maskable icons), safe-area/standalone iOS styling, `shareengine-app-v2.0.0` Service Worker with `offline.html` & `SKIP_WAITING` update lifecycle preserving stream downloads and Share Target, reactive `pwaStore`, `PwaUpdateBanner`, and platform-native install prompts/guides.
 - **2026-12-07 (`v2.0.0` Production Hardening):** Applied all pre-launch P0/P1/P2 audit fixes across `.gitignore`, systemd/Oracle deploy scripts, WebTransport rate limiting & origin/flush hardening, active-transfer heartbeat/TTL protection, deterministic Multi-File Queue & PQ handshakes, bounded `pendingRxChunks` & Swarm retries, Keep-Alive preservation, and UI polish (`14/14 cargo test`, `cargo build --release` zero warnings, `npm run check` & `npm run build` clean).
 - **2026-12-07 (`v2.0.0` Global Engine Upgrade):** Shipped HTTP/3 WebTransport QUIC relay (`webtransport.rs`), `/api/ice` Smart TURN fallback, Dead-Man's Switch room TTL & max downloads, background `transfer.worker.ts` + Web Locks + opt-in Mobile Keep-Alive, 4-tier OPFS zero-RAM `DiskSaver` (`opfs.worker.ts`), Post-Quantum Hybrid ML-KEM-768 + AES-256 encryption, true receiver-to-receiver Swarm P2P Mesh, live Pause/Resume & token-bucket bandwidth throttler, Multi-File Queue w/ selective download checkboxes, live 2-way E2EE Clipboard, device-only Transfer Receipts (`history.svelte.ts`), and native/jsQR Mobile QR Scanner (`camera=(self)`). Bumped versions to `2.0.0`.

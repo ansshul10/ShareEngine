@@ -115,11 +115,68 @@ export class DiskSaver {
 	private swPort: MessagePort | null = null;
 	private swIframe: HTMLIFrameElement | null = null;
 	private blobParts: Uint8Array<ArrayBuffer>[] = [];
+	private writeQueue: Uint8Array[] = [];
+	private writeQueuedBytes = 0;
+	private writeBatchThresholdBytes = 2 * 1024 * 1024; // 2 MB default (4 MB on LOCAL LAN)
 	private fileName = 'download.bin';
 	private mimeType = 'application/octet-stream';
 
 	get activeMode(): SaverMode | null {
 		return this.mode;
+	}
+
+	setWriteBatchBytes(bytes: number): void {
+		this.writeBatchThresholdBytes = Math.max(256 * 1024, Math.min(4 * 1024 * 1024, bytes));
+	}
+
+	private async flushWriteQueue(): Promise<void> {
+		if (this.writeQueuedBytes === 0 || this.writeQueue.length === 0) {
+			this.writeQueue = [];
+			this.writeQueuedBytes = 0;
+			return;
+		}
+
+		const parts = this.writeQueue;
+		const totalBytes = this.writeQueuedBytes;
+		this.writeQueue = [];
+		this.writeQueuedBytes = 0;
+
+		let outBuf: ArrayBuffer;
+		if (
+			parts.length === 1 &&
+			parts[0].byteOffset === 0 &&
+			parts[0].byteLength === parts[0].buffer.byteLength
+		) {
+			outBuf = parts[0].buffer as ArrayBuffer;
+		} else {
+			const merged = new Uint8Array(totalBytes);
+			let pos = 0;
+			for (const part of parts) {
+				merged.set(part, pos);
+				pos += part.byteLength;
+			}
+			outBuf = merged.buffer;
+		}
+
+		if (this.mode === 'fs-access') {
+			if (!this.writable) {
+				throw new Error('Disk stream is not open.');
+			}
+			await this.writable.write(new Uint8Array(outBuf));
+			return;
+		}
+
+		if (this.mode === 'opfs-staging') {
+			if (this.opfsWorker) {
+				await this.callOpfsWorker({ type: 'write', buffer: outBuf }, [outBuf]);
+				return;
+			}
+			if (this.opfsMainWritable) {
+				await this.opfsMainWritable.write(new Uint8Array(outBuf));
+				return;
+			}
+			throw new Error('OPFS staging handle is not open.');
+		}
 	}
 
 	private callOpfsWorker(
@@ -224,11 +281,20 @@ export class DiskSaver {
 		fileName: string,
 		fileSize: number,
 		mimeType: string,
-		options: { dirHandle?: FileSystemDirectoryHandle | null; skipPicker?: boolean } = {}
+		options: {
+			dirHandle?: FileSystemDirectoryHandle | null;
+			skipPicker?: boolean;
+			writeBatchBytes?: number;
+		} = {}
 	): Promise<SaverMode> {
 		this.fileName = fileName || 'download.bin';
 		this.mimeType = mimeType || 'application/octet-stream';
 		this.blobParts = [];
+		this.writeQueue = [];
+		this.writeQueuedBytes = 0;
+		if (typeof options.writeBatchBytes === 'number') {
+			this.setWriteBatchBytes(options.writeBatchBytes);
+		}
 		this.writable = null;
 		this.swPort = null;
 		this.opfsMainWritable = null;
@@ -313,24 +379,13 @@ export class DiskSaver {
 	}
 
 	async writeChunk(chunk: ArrayBuffer): Promise<void> {
-		if (this.mode === 'fs-access') {
-			if (!this.writable) {
-				throw new Error('Disk stream is not open.');
+		if (this.mode === 'fs-access' || this.mode === 'opfs-staging') {
+			this.writeQueue.push(new Uint8Array(chunk));
+			this.writeQueuedBytes += chunk.byteLength;
+			if (this.writeQueuedBytes >= this.writeBatchThresholdBytes) {
+				await this.flushWriteQueue();
 			}
-			await this.writable.write(new Uint8Array(chunk));
 			return;
-		}
-
-		if (this.mode === 'opfs-staging') {
-			if (this.opfsWorker) {
-				await this.callOpfsWorker({ type: 'write', buffer: chunk }, [chunk]);
-				return;
-			}
-			if (this.opfsMainWritable) {
-				await this.opfsMainWritable.write(new Uint8Array(chunk));
-				return;
-			}
-			throw new Error('OPFS staging handle is not open.');
 		}
 
 		if (this.mode === 'sw-stream') {
@@ -354,6 +409,7 @@ export class DiskSaver {
 
 	async finish(): Promise<void> {
 		if (this.mode === 'fs-access') {
+			await this.flushWriteQueue();
 			if (this.writable) {
 				await this.writable.close();
 				this.writable = null;
@@ -362,6 +418,7 @@ export class DiskSaver {
 		}
 
 		if (this.mode === 'opfs-staging') {
+			await this.flushWriteQueue();
 			const tempName = this.opfsTempName;
 			if (this.opfsWorker) {
 				await this.callOpfsWorker({ type: 'finish' });
@@ -424,6 +481,8 @@ export class DiskSaver {
 	}
 
 	async abort(): Promise<void> {
+		this.writeQueue = [];
+		this.writeQueuedBytes = 0;
 		if (this.writable) {
 			try {
 				await this.writable.abort();

@@ -39,7 +39,8 @@ const SKIP_COMPRESSION_EXTENSIONS = new Set([
 ]);
 
 let activeKey: CryptoKey | null = null;
-let shouldCompress = false;
+let baseCompressible = false;
+let activeRoute = 'P2P DIRECT';
 let blake3Hasher: IHasher | null = null;
 
 function isCompressibleFile(fileName: string, mimeType: string): boolean {
@@ -71,7 +72,9 @@ type WorkerInbound =
 			rawKeyBytes: ArrayBuffer;
 			fileName?: string;
 			mimeType?: string;
+			activeRoute?: string;
 	  }
+	| { type: 'set_route'; activeRoute: string }
 	| { type: 'encrypt'; id: number; chunkIndex: number; buffer: ArrayBuffer }
 	| { type: 'decrypt'; id: number; buffer: ArrayBuffer }
 	| { type: 'hashInit'; id: number }
@@ -97,8 +100,16 @@ workerSelf.onmessage = async (event: MessageEvent<WorkerInbound>) => {
 				false,
 				['encrypt', 'decrypt']
 			);
-			shouldCompress = isCompressibleFile(msg.fileName ?? '', msg.mimeType ?? '');
+			baseCompressible = isCompressibleFile(msg.fileName ?? '', msg.mimeType ?? '');
+			if (msg.activeRoute) {
+				activeRoute = msg.activeRoute;
+			}
 			workerSelf.postMessage({ type: 'ready', id: msg.id });
+			return;
+		}
+
+		if (msg.type === 'set_route') {
+			activeRoute = msg.activeRoute;
 			return;
 		}
 
@@ -138,6 +149,7 @@ workerSelf.onmessage = async (event: MessageEvent<WorkerInbound>) => {
 		if (msg.type === 'encrypt') {
 			const rawBytes = new Uint8Array(msg.buffer);
 			let payload: Uint8Array;
+			const shouldCompress = baseCompressible && activeRoute !== 'LOCAL LAN';
 
 			if (shouldCompress && rawBytes.byteLength > 64) {
 				const deflated = deflateSync(rawBytes, { level: 1 });
@@ -224,7 +236,7 @@ workerSelf.onmessage = async (event: MessageEvent<WorkerInbound>) => {
 	} catch (err) {
 		workerSelf.postMessage({
 			type: 'error',
-			id: msg.id,
+			id: 'id' in msg ? msg.id : 0,
 			message: err instanceof Error ? err.message : 'Worker crypto failure.'
 		});
 	}

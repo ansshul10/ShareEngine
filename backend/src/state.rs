@@ -73,9 +73,10 @@ pub struct Room {
     pub completed: AtomicBool,
     pub streaming_started: AtomicBool,
     pub completed_peers: RwLock<HashSet<String>>,
+    receivers_snapshot: RwLock<Arc<Vec<(String, mpsc::Sender<WireMessage>)>>>,
     pub created_at: Instant,
     pub expires_at: Instant,
-    pub last_activity: RwLock<Instant>,
+    pub last_activity_ms: AtomicU64,
     pub grace_deadline: RwLock<Option<Instant>>,
 }
 
@@ -105,17 +106,17 @@ impl Room {
             completed: AtomicBool::new(false),
             streaming_started: AtomicBool::new(false),
             completed_peers: RwLock::new(HashSet::new()),
+            receivers_snapshot: RwLock::new(Arc::new(Vec::new())),
             created_at: now,
             expires_at: now + Duration::from_secs(ttl_secs),
-            last_activity: RwLock::new(now),
+            last_activity_ms: AtomicU64::new(0),
             grace_deadline: RwLock::new(None),
         }
     }
 
     pub fn touch(&self) {
-        if let Ok(mut guard) = self.last_activity.write() {
-            *guard = Instant::now();
-        }
+        let elapsed_ms = self.created_at.elapsed().as_millis() as u64;
+        self.last_activity_ms.store(elapsed_ms, Ordering::Relaxed);
     }
 
     pub fn set_grace_deadline(&self, duration: Duration) {
@@ -154,10 +155,9 @@ impl Room {
         if self.is_expired() {
             return true;
         }
-        self.last_activity
-            .read()
-            .map(|t| t.elapsed() > timeout)
-            .unwrap_or_else(|_| self.created_at.elapsed() > timeout)
+        let now_ms = self.created_at.elapsed().as_millis() as u64;
+        let last_ms = self.last_activity_ms.load(Ordering::Relaxed);
+        now_ms.saturating_sub(last_ms) > (timeout.as_millis() as u64)
     }
 
     pub fn increment_downloads(&self) -> (u32, bool) {
@@ -221,11 +221,30 @@ impl Room {
             .unwrap_or_default()
     }
 
-    pub fn receiver_senders(&self) -> Vec<(String, mpsc::Sender<WireMessage>)> {
-        self.receivers
+    pub fn refresh_receivers_snapshot_locked(&self, receivers: &HashMap<String, ReceiverSlot>) {
+        let next = Arc::new(
+            receivers
+                .iter()
+                .map(|(k, v)| (k.clone(), v.tx.clone()))
+                .collect::<Vec<_>>(),
+        );
+        if let Ok(mut guard) = self.receivers_snapshot.write() {
+            *guard = next;
+        }
+    }
+
+    pub fn clear_receivers(&self) {
+        if let Ok(mut guard) = self.receivers.write() {
+            guard.clear();
+            self.refresh_receivers_snapshot_locked(&guard);
+        }
+    }
+
+    pub fn receiver_snapshot(&self) -> Arc<Vec<(String, mpsc::Sender<WireMessage>)>> {
+        self.receivers_snapshot
             .read()
-            .map(|r| r.iter().map(|(k, v)| (k.clone(), v.tx.clone())).collect())
-            .unwrap_or_default()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::new(Vec::new()))
     }
 
     pub fn has_any_receiver(&self) -> bool {
@@ -333,10 +352,9 @@ impl AppState {
     }
 
     /// Atomically reserves `bytes_len` against the monthly 9.5 TB outbound cap.
-    /// Returns `Ok(new_total)` if allowed, or `Err(current_total)` if the cap would be exceeded.
+    /// Monthly rollover is handled periodically by the background tick (`roll_month_if_needed`)
+    /// so the binary hot path performs only lock-free atomic operations.
     pub fn try_record_outbound(&self, bytes_len: u64) -> Result<u64, u64> {
-        self.roll_month_if_needed();
-
         let mut current = self.outbound_bytes.load(Ordering::Acquire);
         loop {
             let next = current.saturating_add(bytes_len);
@@ -408,7 +426,7 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    fn roll_month_if_needed(&self) {
+    pub fn roll_month_if_needed(&self) {
         let now_ym = current_utc_year_month();
         let tracked = self.outbound_month.load(Ordering::Acquire);
         if now_ym != tracked
