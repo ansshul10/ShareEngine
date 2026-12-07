@@ -1,0 +1,35 @@
+[Unit]
+Description=ShareEngine P2P Signaling & Zero-Copy Stealth Relay Backend
+Documentation=https://github.com/shareengine/shareengine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shareengine
+Group=shareengine
+WorkingDirectory=/opt/shareengine/backend
+EnvironmentFile=/opt/shareengine/.env
+ExecStart=/opt/shareengine/backend/target/release/shareengine-backend
+
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+
+# High-concurrency tuning for thousands of concurrent WebSocket connections
+LimitNOFILE=65536
+
+# Systemd sandboxing (allows writing only to /var/lib/shareengine/usage.json)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/shareengine
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=shareengine
+
+[Install]
+WantedBy=multi-user.target
+

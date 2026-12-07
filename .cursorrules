@@ -1,0 +1,53 @@
+# ShareEngine — AI Engineering & Design Rules
+
+## 1. Mandatory Session Context Lock
+Before writing, editing, or planning ANY code in this repository, you MUST read:
+1. `docs/ARCHITECTURE.md` — System blueprint, 3-mode routing, E2EE, chunking, and 9.5 TB outbound cap.
+2. `docs/DESIGN_SYSTEM.md` — Nike Editorial Monochrome + `#F86939` Signal Orange design system and Anti-AI-UI constraints.
+3. `docs/PROGRESS.md` — Current phase status, completed milestones, and next objective.
+
+Do NOT skip phases or implement future-phase features without explicit instruction. Update `docs/PROGRESS.md` at the end of every completed phase.
+
+## 2. Strict Anti-AI-UI & Visual Constraints
+Every UI surface MUST look handcrafted by a senior Swiss/industrial product designer — NEVER like a generic SaaS or AI-generated template.
+
+### Strictly Banned
+- Drop shadows (`box-shadow` is banned EVERYWHERE except `inset 0 -1px 0 #e5e5e5` on sticky bars/tab strips).
+- Neon glows, ambient blurs, colored outer halos, or `backdrop-filter` glassmorphism.
+- Background gradients or mesh gradients.
+- Rounded-corner cards, panels, containers, navbars, drop zones, or sidebars.
+- Floating emojis, decorative blobs, or gratuitous SVG illustrations.
+- Using `#F86939` (Signal Orange) as a full-page background, large card fill, or default text color.
+
+### Mandatory Geometry & Tokens
+- **Pure Flat Geometry:** All containers, cards, navbars, drop zones, and panels MUST use `border-radius: 0px`. Depth comes ONLY from `1px solid #cacacb` hairlines and surface contrast (`#ffffff` canvas vs `#f5f5f5` soft-cloud).
+- **Pill Controls Only:** Primary/secondary CTA buttons, filter chips, and status/promo badges MUST use pill radius (`30px` or `9999px`) with `48px` height on primary/secondary CTAs. Inputs use `border-radius: 24px`.
+- **Tap Feedback:** Buttons use snappy scale compression (`transform: scale(0.97)` active press state) — never sluggish hover glows.
+- **Colors:**
+  - `--color-ink: #111111` (Primary CTAs, headlines, active nav/tabs)
+  - `--color-canvas: #ffffff` (Primary page surface)
+  - `--color-soft-cloud: #f5f5f5` (Drop zones, utility bar, secondary buttons, input pills)
+  - `--color-signal-orange: #F86939` (Reserved strictly for live transfer progress bars, active P2P/Stealth status dots, speed peaks, and primary kinetic highlights)
+  - `--color-hairline: #cacacb` | `--color-hairline-soft: #e5e5e5`
+  - `--color-sale: #d30005` (Errors, destructive actions, burn-after-read alerts)
+  - `--color-success: #007d48` (BLAKE3 verified, transfer complete)
+- **Typography:**
+  - Display / Editorial Campaign: `'Bebas Neue', sans-serif` (uppercase, `line-height: 0.9`, `letter-spacing: 0`)
+  - UI & Body: `'Inter', -apple-system, BlinkMacSystemFont, sans-serif` (weights `400` and `500` ONLY)
+  - Technical Metrics (Speed, PIN, Chunk Index, Byte Counts): `font-variant-numeric: tabular-nums`
+- **Spacing:** Strict `8px` grid (`2px, 4px, 8px, 12px, 18px, 24px, 30px, 48px`).
+
+## 3. Separate Desktop & Mobile Architecture (Mandatory)
+- NEVER build a single collapsed layout that merely shrinks desktop cards for mobile.
+- All UI routing MUST go through `src/lib/stores/viewport.svelte.ts` (`< 768px` = Mobile, `>= 768px` = Desktop).
+- Desktop renders `DesktopShell.svelte` (`src/lib/components/desktop/*`).
+- Mobile renders `MobileShell.svelte` (`src/lib/components/mobile/*`) with native-app ergonomics, 48px minimum touch targets, and fixed bottom navigation.
+
+## 4. Systems & Security Engineering Rules
+- **Zero Storage:** Neither backend memory (beyond ephemeral room signaling / active stream relay frames) nor backend disk may persist user file payloads.
+- **E2EE Key Isolation:** AES-GCM 256 keys MUST remain exclusively in the client URL `#hash` fragment and MUST NEVER be sent over WebSocket, HTTP, or signaling payloads.
+- **9.5 TB Hard Cap:** All relay outbound bytes in `backend/` MUST be tracked atomically (`AtomicU64`) against the monthly 9.5 TB (`9_500_000_000_000` bytes) cap. Once reached, relay endpoints reject new/active relays gracefully while keeping P2P signaling operational.
+- **Zero-Copy Relay:** Relay forwarding in Rust MUST pass `bytes::Bytes` frames directly without intermediate heap copying or JSON wrapping.
+- **Off-Main-Thread Processing:** Encryption (AES-GCM 256), compression (LZ4), hashing (BLAKE3), and folder zipping MUST execute inside Web Workers so the UI stays 60fps.
+- **Backpressure:** WebRTC `RTCDataChannel` and WebSocket senders MUST respect `bufferedAmount` thresholds before slicing the next chunk.
+

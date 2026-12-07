@@ -1,0 +1,36 @@
+# ShareEngine Production Caddy Configuration (Oracle Cloud Ubuntu ARM)
+# Replace api.yourdomain.com with your actual backend API subdomain before reloading Caddy.
+
+{
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+api.yourdomain.com {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		# Disable response buffering so zero-copy WebSocket relay frames flush immediately.
+		flush_interval -1
+
+		# Overwrite forwarding headers from the verified TCP peer so client IP checks cannot be spoofed.
+		header_up Host {upstream_hostport}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up -CF-Connecting-IP
+	}
+}
+
+# Optional v2.0 HTTP/3 WebTransport Relay (QUIC/UDP)
+# Open UDP port 8443 in Oracle Cloud VCN + UFW when WT_ENABLED=true,
+# point WT_CERT_PATH / WT_KEY_PATH at Caddy's ACME PEM files, and set VITE_WT_URL=https://api.yourdomain.com:8443.
+

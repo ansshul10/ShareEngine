@@ -1,0 +1,731 @@
+import type { CryptoWorkerPool } from '#lib/engine/crypto.ts';
+import type { ZipInputEntry } from '#lib/workers/zip.worker.ts';
+import type { ActiveRoute } from '#lib/stores/room.svelte.ts';
+
+export const INITIAL_CHUNK_SIZE = 64 * 1024; // 64 KB start
+export const P2P_MAX_CHUNK_SIZE = 256 * 1024; // 256 KB on WAN P2P / Relay
+export const LAN_MAX_CHUNK_SIZE = 512 * 1024; // 512 KB on Local LAN
+const HIGH_WATER_MARK = 2 * 1024 * 1024; // 2 MB
+const LOW_WATER_MARK = 512 * 1024; // 512 KB
+const THROUGHPUT_SCALE_THRESHOLD_BPS = 10 * 1024 * 1024; // 10 MB/s
+
+export interface ChunkTransport {
+	send(buffer: ArrayBuffer): void;
+	getBufferedAmount(): number;
+	isOpen(): boolean;
+	getActiveRoute(): ActiveRoute;
+}
+
+export class TransferController {
+	private _paused = false;
+	private _speedCapMBps = 0;
+	private listeners = new Set<() => void>();
+	private workerHooks = new Set<(cmd: { type: 'pause' | 'resume' | 'set_speed_cap'; mbps?: number }) => void>();
+	private bucketBytes = 0;
+	private lastRefillTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+	get paused(): boolean {
+		return this._paused;
+	}
+
+	get speedCapMBps(): number {
+		return this._speedCapMBps;
+	}
+
+	pause(): void {
+		this._paused = true;
+		for (const hook of this.workerHooks) hook({ type: 'pause' });
+		this.notify();
+	}
+
+	resume(): void {
+		this._paused = false;
+		this.lastRefillTime = performance.now();
+		this.bucketBytes = 0;
+		for (const hook of this.workerHooks) hook({ type: 'resume' });
+		this.notify();
+	}
+
+	setSpeedCapMBps(mbps: number): void {
+		this._speedCapMBps = Math.max(0, mbps);
+		this.lastRefillTime = performance.now();
+		this.bucketBytes = 0;
+		for (const hook of this.workerHooks) hook({ type: 'set_speed_cap', mbps: this._speedCapMBps });
+		this.notify();
+	}
+
+	attachWorkerHook(
+		fn: (cmd: { type: 'pause' | 'resume' | 'set_speed_cap'; mbps?: number }) => void
+	): () => void {
+		this.workerHooks.add(fn);
+		return () => this.workerHooks.delete(fn);
+	}
+
+	subscribe(fn: () => void): () => void {
+		this.listeners.add(fn);
+		return () => this.listeners.delete(fn);
+	}
+
+	private notify(): void {
+		for (const fn of this.listeners) fn();
+	}
+
+	async waitIfPaused(signal?: AbortSignal): Promise<void> {
+		while (this._paused) {
+			if (signal?.aborted) {
+				throw new DOMException('Transfer aborted', 'AbortError');
+			}
+			await new Promise<void>((resolve) => {
+				let resolved = false;
+				const finish = () => {
+					if (resolved) return;
+					resolved = true;
+					unsub();
+					signal?.removeEventListener('abort', finish);
+					clearTimeout(timer);
+					resolve();
+				};
+				const unsub = this.subscribe(finish);
+				signal?.addEventListener('abort', finish, { once: true });
+				const timer = setTimeout(finish, 200);
+			});
+			this.lastRefillTime = performance.now();
+			this.bucketBytes = 0;
+		}
+	}
+
+	async consumeBandwidth(bytes: number, signal?: AbortSignal): Promise<void> {
+		while (this._speedCapMBps > 0 && !this._paused) {
+			if (signal?.aborted) {
+				throw new DOMException('Transfer aborted', 'AbortError');
+			}
+			const limitBps = this._speedCapMBps * 1024 * 1024;
+			const bucketMax = Math.max(limitBps * 0.5, P2P_MAX_CHUNK_SIZE);
+			const now = performance.now();
+			const elapsed = Math.max(0, (now - this.lastRefillTime) / 1000);
+			this.lastRefillTime = now;
+			this.bucketBytes = Math.min(bucketMax, this.bucketBytes + elapsed * limitBps);
+			if (this.bucketBytes >= bytes) {
+				this.bucketBytes -= bytes;
+				return;
+			}
+			const deficit = bytes - this.bucketBytes;
+			const waitMs = Math.max(4, Math.min(100, Math.ceil((deficit / limitBps) * 1000)));
+			await new Promise((r) => setTimeout(r, waitMs));
+		}
+	}
+}
+
+export interface StreamChunksOptions {
+	file: File;
+	cryptoPool: CryptoWorkerPool;
+	rawKeyBytes?: ArrayBuffer;
+	transport: ChunkTransport;
+	controller?: TransferController;
+	startChunkIndex?: number;
+	startOffset?: number;
+	highestHashedChunk?: number;
+	signal?: AbortSignal;
+	onChunkSent: (info: {
+		chunkIndex: number;
+		plainBytesInChunk: number;
+		totalPlainBytesSent: number;
+		chunkSize: number;
+		hashedNewChunk: boolean;
+		encryptedCopy?: ArrayBuffer;
+	}) => void;
+}
+
+export interface FolderDropScan {
+	entries: ZipInputEntry[];
+	totalRawBytes: number;
+	isDirectory: boolean;
+	rootName: string;
+}
+
+interface WebKitFileSystemEntry {
+	isFile: boolean;
+	isDirectory: boolean;
+	name: string;
+	fullPath: string;
+}
+
+interface WebKitFileEntry extends WebKitFileSystemEntry {
+	file(success: (file: File) => void, error?: (err: unknown) => void): void;
+}
+
+interface WebKitDirectoryEntry extends WebKitFileSystemEntry {
+	createReader(): {
+		readEntries(
+			success: (entries: WebKitFileSystemEntry[]) => void,
+			error?: (err: unknown) => void
+		): void;
+	};
+}
+
+async function readAllDirectoryEntries(dir: WebKitDirectoryEntry): Promise<WebKitFileSystemEntry[]> {
+	const reader = dir.createReader();
+	const collected: WebKitFileSystemEntry[] = [];
+	while (true) {
+		const batch = await new Promise<WebKitFileSystemEntry[]>((resolve, reject) => {
+			reader.readEntries(resolve, reject);
+		});
+		if (batch.length === 0) break;
+		collected.push(...batch);
+	}
+	return collected;
+}
+
+async function walkEntry(
+	entry: WebKitFileSystemEntry,
+	prefix: string,
+	out: ZipInputEntry[]
+): Promise<void> {
+	if (entry.isFile) {
+		const file = await new Promise<File>((resolve, reject) => {
+			(entry as WebKitFileEntry).file(resolve, reject);
+		});
+		const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+		out.push({ path: relPath, file });
+		return;
+	}
+
+	if (entry.isDirectory) {
+		const children = await readAllDirectoryEntries(entry as WebKitDirectoryEntry);
+		const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+		for (const child of children) {
+			await walkEntry(child, nextPrefix, out);
+		}
+	}
+}
+
+export async function collectFolderEntriesFromDrop(
+	dataTransfer: DataTransfer | null
+): Promise<FolderDropScan | null> {
+	if (!dataTransfer) return null;
+
+	// Capture webkit entries synchronously before the browser clears DataTransferItemList
+	const rawEntries: WebKitFileSystemEntry[] = [];
+	if (dataTransfer.items && dataTransfer.items.length > 0) {
+		for (let i = 0; i < dataTransfer.items.length; i++) {
+			const item = dataTransfer.items[i] as DataTransferItem & {
+				webkitGetAsEntry?: () => WebKitFileSystemEntry | null;
+			};
+			if (typeof item.webkitGetAsEntry === 'function') {
+				const entry = item.webkitGetAsEntry();
+				if (entry) rawEntries.push(entry);
+			}
+		}
+	}
+
+	if (rawEntries.length > 0) {
+		const hasDirectory = rawEntries.some((e) => e.isDirectory);
+		if (!hasDirectory && rawEntries.length === 1 && dataTransfer.files.length === 1) {
+			const file = dataTransfer.files[0];
+			return {
+				entries: [{ path: file.name, file }],
+				totalRawBytes: file.size,
+				isDirectory: false,
+				rootName: file.name
+			};
+		}
+
+		const collected: ZipInputEntry[] = [];
+		for (const entry of rawEntries) {
+			await walkEntry(entry, '', collected);
+		}
+		const totalRawBytes = collected.reduce((sum, item) => sum + item.file.size, 0);
+		const rootName =
+			rawEntries.length === 1 ? rawEntries[0].name : `shareengine-${collected.length}-items`;
+		return {
+			entries: collected,
+			totalRawBytes,
+			isDirectory: hasDirectory || collected.length > 1,
+			rootName
+		};
+	}
+
+	if (dataTransfer.files && dataTransfer.files.length > 0) {
+		return entriesFromFileList(dataTransfer.files);
+	}
+
+	return null;
+}
+
+export function entriesFromFileList(files: FileList): FolderDropScan {
+	const list = Array.from(files);
+	const entries: ZipInputEntry[] = list.map((file) => ({
+		path: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+		file
+	}));
+	const totalRawBytes = list.reduce((sum, f) => sum + f.size, 0);
+	const firstPath = entries[0]?.path ?? 'archive';
+	const slashIdx = firstPath.indexOf('/');
+	const rootName =
+		slashIdx > 0
+			? firstPath.slice(0, slashIdx)
+			: list.length === 1
+				? list[0].name
+				: `shareengine-${list.length}-files`;
+	return {
+		entries,
+		totalRawBytes,
+		isDirectory: list.length > 1 || slashIdx > 0,
+		rootName
+	};
+}
+
+async function waitForBufferDrain(
+	transport: ChunkTransport,
+	signal?: AbortSignal
+): Promise<void> {
+	while (transport.getBufferedAmount() > LOW_WATER_MARK) {
+		if (signal?.aborted) {
+			throw new DOMException('Transfer aborted', 'AbortError');
+		}
+		if (!transport.isOpen()) {
+			throw new Error('Transport closed while draining send buffer.');
+		}
+		await new Promise((resolve) => setTimeout(resolve, 8));
+	}
+}
+
+export async function streamFileEncrypted(options: StreamChunksOptions): Promise<number> {
+	const {
+		file,
+		cryptoPool,
+		transport,
+		controller,
+		startChunkIndex = 0,
+		startOffset,
+		highestHashedChunk = -1,
+		signal,
+		onChunkSent
+	} = options;
+
+	if (file.size === 0) {
+		return 0;
+	}
+
+	let chunkSize = INITIAL_CHUNK_SIZE;
+	let chunkIndex = startChunkIndex;
+	if (
+		startChunkIndex > 0 &&
+		(typeof startOffset !== 'number' || !Number.isFinite(startOffset) || startOffset < 0)
+	) {
+		throw new Error('Adaptive resume requires an explicit byteOffset.');
+	}
+	let offset =
+		typeof startOffset === 'number' && startOffset >= 0
+			? startOffset
+			: 0;
+
+	if (offset >= file.size) {
+		return chunkIndex;
+	}
+
+	let windowStartTime = performance.now();
+	let windowBytes = 0;
+
+	while (offset < file.size) {
+		if (signal?.aborted) {
+			throw new DOMException('Transfer aborted', 'AbortError');
+		}
+		if (controller) {
+			await controller.waitIfPaused(signal);
+		}
+		if (!transport.isOpen()) {
+			throw new Error('Transport closed before transfer completed.');
+		}
+
+		if (transport.getBufferedAmount() > HIGH_WATER_MARK) {
+			await waitForBufferDrain(transport, signal);
+		}
+
+		const now = performance.now();
+		const windowElapsedMs = now - windowStartTime;
+		if (windowElapsedMs >= 1000) {
+			const bps = (windowBytes / windowElapsedMs) * 1000;
+			const maxForRoute =
+				transport.getActiveRoute() === 'LOCAL LAN'
+					? LAN_MAX_CHUNK_SIZE
+					: P2P_MAX_CHUNK_SIZE;
+
+			if (
+				bps > THROUGHPUT_SCALE_THRESHOLD_BPS &&
+				transport.getBufferedAmount() < LOW_WATER_MARK &&
+				chunkSize < maxForRoute
+			) {
+				chunkSize = Math.min(chunkSize * 2, maxForRoute);
+			}
+			windowStartTime = now;
+			windowBytes = 0;
+		}
+
+		const end = Math.min(offset + chunkSize, file.size);
+		const plainBuffer = await file.slice(offset, end).arrayBuffer();
+		const plainLen = plainBuffer.byteLength;
+
+		if (controller) {
+			await controller.consumeBandwidth(plainLen, signal);
+			await controller.waitIfPaused(signal);
+		}
+
+		let hashedNewChunk = false;
+		if (chunkIndex > highestHashedChunk) {
+			await cryptoPool.updateHash(plainBuffer.slice(0));
+			hashedNewChunk = true;
+		}
+
+		const encryptedBuffer = await cryptoPool.encryptChunk(chunkIndex, plainBuffer);
+
+		if (signal?.aborted) {
+			throw new DOMException('Transfer aborted', 'AbortError');
+		}
+		if (!transport.isOpen()) {
+			throw new Error('Transport closed during encryption.');
+		}
+
+		const encryptedCopy = encryptedBuffer.slice(0);
+		transport.send(encryptedBuffer);
+
+		offset = end;
+		windowBytes += plainLen;
+
+		onChunkSent({
+			chunkIndex,
+			plainBytesInChunk: plainLen,
+			totalPlainBytesSent: offset,
+			chunkSize,
+			hashedNewChunk,
+			encryptedCopy
+		});
+		chunkIndex++;
+	}
+
+	return chunkIndex;
+}
+
+/**
+ * Worker-driven transfer pump that prevents background/minimized tab timer clamping
+ * by keeping slicing, adaptive chunk scaling, throttling, and encryption inside a Dedicated Worker.
+ */
+export async function streamFileEncryptedViaWorker(
+	options: StreamChunksOptions
+): Promise<{ totalChunks: number; blake3Hash: string | null }> {
+	const {
+		file,
+		rawKeyBytes,
+		transport,
+		controller,
+		startChunkIndex = 0,
+		startOffset = 0,
+		highestHashedChunk = -1,
+		signal,
+		onChunkSent
+	} = options;
+
+	if (file.size === 0) {
+		return { totalChunks: 0, blake3Hash: null };
+	}
+
+	if (typeof Worker === 'undefined' || !rawKeyBytes) {
+		const totalChunks = await streamFileEncrypted(options);
+		return { totalChunks, blake3Hash: null };
+	}
+
+	const worker = new Worker(new URL('../workers/transfer.worker.ts', import.meta.url), {
+		type: 'module'
+	});
+
+	let detachHook: (() => void) | null = null;
+	let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		const cleanup = () => {
+			if (pollTimer) {
+				clearInterval(pollTimer);
+				pollTimer = null;
+			}
+			detachHook?.();
+			signal?.removeEventListener('abort', onAbort);
+			worker.terminate();
+		};
+
+		const onAbort = () => {
+			if (settled) return;
+			settled = true;
+			try {
+				worker.postMessage({ type: 'abort' });
+			} catch {
+				// ignore
+			}
+			cleanup();
+			reject(new DOMException('Transfer aborted', 'AbortError'));
+		};
+
+		if (signal?.aborted) {
+			onAbort();
+			return;
+		}
+		signal?.addEventListener('abort', onAbort, { once: true });
+
+		if (controller) {
+			detachHook = controller.attachWorkerHook((cmd) => {
+				if (cmd.type === 'set_speed_cap') {
+					worker.postMessage({ type: 'set_speed_cap', mbps: cmd.mbps ?? 0 });
+				} else {
+					worker.postMessage({ type: cmd.type });
+				}
+			});
+			if (controller.paused) {
+				worker.postMessage({ type: 'pause' });
+			}
+		}
+
+		// Sync live DataChannel/WebSocket buffer level into the worker
+		pollTimer = setInterval(() => {
+			if (settled) return;
+			worker.postMessage({
+				type: 'transport_state',
+				bufferedAmount: transport.getBufferedAmount(),
+				activeRoute: transport.getActiveRoute(),
+				open: transport.isOpen()
+			});
+		}, 16);
+
+		worker.onmessage = (
+			event: MessageEvent<{
+				type: string;
+				chunkIndex?: number;
+				plainBytesInChunk?: number;
+				totalPlainBytesSent?: number;
+				chunkSize?: number;
+				hashedNewChunk?: boolean;
+				buffer?: ArrayBuffer;
+				totalChunks?: number;
+				blake3Hash?: string;
+				message?: string;
+			}>
+		) => {
+			if (settled) return;
+			const msg = event.data;
+
+			if (msg.type === 'chunk_ready' && msg.buffer) {
+				if (!transport.isOpen()) {
+					settled = true;
+					cleanup();
+					reject(new Error('Transport closed while sending encrypted chunk.'));
+					return;
+				}
+				const encryptedCopy = msg.buffer.slice(0);
+				transport.send(msg.buffer);
+				worker.postMessage({
+					type: 'transport_state',
+					bufferedAmount: transport.getBufferedAmount(),
+					activeRoute: transport.getActiveRoute(),
+					open: transport.isOpen()
+				});
+				onChunkSent({
+					chunkIndex: msg.chunkIndex ?? 0,
+					plainBytesInChunk: msg.plainBytesInChunk ?? 0,
+					totalPlainBytesSent: msg.totalPlainBytesSent ?? 0,
+					chunkSize: msg.chunkSize ?? INITIAL_CHUNK_SIZE,
+					hashedNewChunk: Boolean(msg.hashedNewChunk),
+					encryptedCopy
+				});
+				return;
+			}
+
+			if (msg.type === 'completed') {
+				settled = true;
+				cleanup();
+				resolve({
+					totalChunks: msg.totalChunks ?? 0,
+					blake3Hash: msg.blake3Hash ?? null
+				});
+				return;
+			}
+
+			if (msg.type === 'aborted') {
+				settled = true;
+				cleanup();
+				reject(new DOMException('Transfer aborted', 'AbortError'));
+				return;
+			}
+
+			if (msg.type === 'error') {
+				settled = true;
+				cleanup();
+				reject(new Error(msg.message || 'Transfer worker failed.'));
+			}
+		};
+
+		worker.onerror = (err) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			reject(new Error(err.message || 'Transfer worker crashed.'));
+		};
+
+		const keyCopy = rawKeyBytes.slice(0);
+		worker.postMessage(
+			{
+				type: 'start',
+				file,
+				rawKeyBytes: keyCopy,
+				startChunkIndex,
+				startOffset,
+				highestHashedChunk,
+				speedCapMBps: controller?.speedCapMBps ?? 0,
+				activeRoute: transport.getActiveRoute(),
+				bufferedAmount: transport.getBufferedAmount()
+			},
+			[keyCopy]
+		);
+	});
+}
+
+export interface StreamZipOptions {
+	entries: ZipInputEntry[];
+	cryptoPool: CryptoWorkerPool;
+	transport: ChunkTransport;
+	controller?: TransferController;
+	signal?: AbortSignal;
+	onChunkSent: (info: {
+		chunkIndex: number;
+		zipBytesInChunk: number;
+		totalZipBytesSent: number;
+	}) => void;
+}
+
+export async function streamZipEncrypted(
+	options: StreamZipOptions
+): Promise<{ totalChunks: number; totalZipBytes: number }> {
+	const { entries, cryptoPool, transport, controller, signal, onChunkSent } = options;
+
+	const zipWorker = new Worker(new URL('../workers/zip.worker.ts', import.meta.url), {
+		type: 'module'
+	});
+
+	const chunkQueue: ArrayBuffer[] = [];
+	let zipEnded = false;
+	let zipError: Error | null = null;
+	let queuePaused = false;
+	let notifyConsumer: (() => void) | null = null;
+
+	const wakeConsumer = () => {
+		if (notifyConsumer) {
+			const fn = notifyConsumer;
+			notifyConsumer = null;
+			fn();
+		}
+	};
+
+	const abortListener = () => {
+		zipWorker.postMessage({ type: 'abort' });
+		wakeConsumer();
+	};
+	signal?.addEventListener('abort', abortListener, { once: true });
+
+	zipWorker.onmessage = (event: MessageEvent<{ type: string; buffer?: ArrayBuffer; message?: string }>) => {
+		const msg = event.data;
+		if (msg.type === 'chunk' && msg.buffer) {
+			chunkQueue.push(msg.buffer);
+			if (chunkQueue.length >= 8 && !queuePaused) {
+				queuePaused = true;
+				zipWorker.postMessage({ type: 'pause' });
+			}
+			wakeConsumer();
+		} else if (msg.type === 'end') {
+			zipEnded = true;
+			wakeConsumer();
+		} else if (msg.type === 'error') {
+			zipError = new Error(msg.message || 'Folder zip error.');
+			wakeConsumer();
+		}
+	};
+
+	zipWorker.onerror = (err) => {
+		zipError = new Error(err.message || 'Zip worker crashed.');
+		wakeConsumer();
+	};
+
+	zipWorker.postMessage({ type: 'start', entries });
+
+	let chunkIndex = 0;
+	let totalZipBytes = 0;
+
+	try {
+		while (true) {
+			if (signal?.aborted) {
+				throw new DOMException('Transfer aborted', 'AbortError');
+			}
+			if (zipError) throw zipError;
+
+			if (chunkQueue.length === 0) {
+				if (zipEnded) break;
+				await new Promise<void>((resolve) => {
+					notifyConsumer = resolve;
+				});
+				continue;
+			}
+
+			const rawZipBuf = chunkQueue.shift()!;
+			if (queuePaused && chunkQueue.length <= 2) {
+				queuePaused = false;
+				zipWorker.postMessage({ type: 'resume' });
+			}
+
+			// Slice emitted ZIP buffer into max 256 KB network frames
+			let pos = 0;
+			while (pos < rawZipBuf.byteLength) {
+				if (signal?.aborted) {
+					throw new DOMException('Transfer aborted', 'AbortError');
+				}
+				if (controller) {
+					await controller.waitIfPaused(signal);
+				}
+				if (!transport.isOpen()) {
+					throw new Error('Transport closed during folder stream.');
+				}
+				if (transport.getBufferedAmount() > HIGH_WATER_MARK) {
+					await waitForBufferDrain(transport, signal);
+				}
+
+				const sliceEnd = Math.min(pos + P2P_MAX_CHUNK_SIZE, rawZipBuf.byteLength);
+				const part = rawZipBuf.slice(pos, sliceEnd);
+				const partLen = part.byteLength;
+
+				if (controller) {
+					await controller.consumeBandwidth(partLen, signal);
+					await controller.waitIfPaused(signal);
+				}
+
+				await cryptoPool.updateHash(part.slice(0));
+				const encrypted = await cryptoPool.encryptChunk(chunkIndex, part);
+
+				if (signal?.aborted) {
+					throw new DOMException('Transfer aborted', 'AbortError');
+				}
+				transport.send(encrypted);
+
+				pos = sliceEnd;
+				totalZipBytes += partLen;
+				onChunkSent({
+					chunkIndex,
+					zipBytesInChunk: partLen,
+					totalZipBytesSent: totalZipBytes
+				});
+				chunkIndex++;
+			}
+		}
+
+		return { totalChunks: chunkIndex, totalZipBytes };
+	} finally {
+		signal?.removeEventListener('abort', abortListener);
+		zipWorker.postMessage({ type: 'abort' });
+		zipWorker.terminate();
+	}
+}

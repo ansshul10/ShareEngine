@@ -1,0 +1,21 @@
+# Build artifacts & dependencies
+backend/target/
+frontend/node_modules/
+frontend/.svelte-kit/
+frontend/build/
+frontend/.wrangler/
+
+# Runtime state & secrets
+**/usage.json*
+.env
+.env.*
+!.env.example
+!deploy/.env.production.example
+*.pem
+*.key
+*.crt
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+

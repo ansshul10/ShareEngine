@@ -1,0 +1,388 @@
+import { deflateSync } from 'fflate';
+import { createBLAKE3, type IHasher } from 'hash-wasm';
+
+const INITIAL_CHUNK_SIZE = 64 * 1024;
+const P2P_MAX_CHUNK_SIZE = 256 * 1024;
+const LAN_MAX_CHUNK_SIZE = 512 * 1024;
+const HIGH_WATER_MARK = 2 * 1024 * 1024;
+const LOW_WATER_MARK = 512 * 1024;
+const THROUGHPUT_SCALE_THRESHOLD_BPS = 10 * 1024 * 1024;
+
+const IV_LENGTH = 12;
+const HEADER_LENGTH = 4;
+const SALT_LENGTH = 8;
+const FLAG_RAW = 0x00;
+const FLAG_DEFLATE = 0x01;
+
+const SKIP_COMPRESSION_EXTENSIONS = new Set([
+	'mp4',
+	'mkv',
+	'mov',
+	'avi',
+	'webm',
+	'm4v',
+	'jpg',
+	'jpeg',
+	'png',
+	'webp',
+	'gif',
+	'avif',
+	'zip',
+	'rar',
+	'7z',
+	'gz',
+	'bz2',
+	'xz',
+	'zst',
+	'pdf',
+	'mp3',
+	'aac',
+	'flac',
+	'ogg',
+	'm4a',
+	'woff2'
+]);
+
+function isCompressibleFile(fileName: string, mimeType: string): boolean {
+	const dot = fileName.lastIndexOf('.');
+	if (dot >= 0) {
+		const ext = fileName.slice(dot + 1).toLowerCase();
+		if (SKIP_COMPRESSION_EXTENSIONS.has(ext)) return false;
+	}
+	const mime = mimeType.toLowerCase();
+	if (
+		mime.startsWith('video/') ||
+		mime.startsWith('image/') ||
+		mime.startsWith('audio/') ||
+		mime === 'application/zip' ||
+		mime === 'application/pdf' ||
+		mime === 'application/x-7z-compressed'
+	) {
+		return false;
+	}
+	return true;
+}
+
+type ActiveRoute =
+	| 'P2P DIRECT'
+	| 'LOCAL LAN'
+	| 'STEALTH RELAY'
+	| 'WEBTRANSPORT QUIC'
+	| 'SWARM MESH'
+	| 'NEGOTIATING';
+
+type TransferWorkerInbound =
+	| {
+			type: 'start';
+			file: File;
+			rawKeyBytes: ArrayBuffer;
+			startChunkIndex: number;
+			startOffset: number;
+			highestHashedChunk: number;
+			speedCapMBps: number;
+			activeRoute: ActiveRoute;
+			bufferedAmount: number;
+	  }
+	| {
+			type: 'transport_state';
+			bufferedAmount: number;
+			activeRoute: ActiveRoute;
+			open: boolean;
+	  }
+	| { type: 'pause' }
+	| { type: 'resume' }
+	| { type: 'set_speed_cap'; mbps: number }
+	| { type: 'abort' };
+
+interface WorkerScope {
+	onmessage: ((event: MessageEvent<TransferWorkerInbound>) => void) | null;
+	postMessage(message: unknown, transfer?: Transferable[]): void;
+}
+
+const workerSelf = self as unknown as WorkerScope;
+
+let aborted = false;
+let paused = false;
+let transportOpen = true;
+let bufferedAmount = 0;
+let activeRoute: ActiveRoute = 'P2P DIRECT';
+let speedCapMBps = 0;
+let wakeSignal: (() => void) | null = null;
+
+function wakeLoop(): void {
+	if (wakeSignal) {
+		const fn = wakeSignal;
+		wakeSignal = null;
+		fn();
+	}
+}
+
+function waitForWake(timeoutMs?: number): Promise<void> {
+	return new Promise((resolve) => {
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const finish = () => {
+			if (timer) clearTimeout(timer);
+			if (wakeSignal === finish) wakeSignal = null;
+			resolve();
+		};
+		wakeSignal = finish;
+		if (typeof timeoutMs === 'number') {
+			timer = setTimeout(finish, timeoutMs);
+		}
+	});
+}
+
+async function encryptPayload(
+	key: CryptoKey,
+	chunkIndex: number,
+	plainBuffer: ArrayBuffer,
+	shouldCompress: boolean
+): Promise<ArrayBuffer> {
+	const rawBytes = new Uint8Array(plainBuffer);
+	let payload: Uint8Array;
+
+	if (shouldCompress && rawBytes.byteLength > 64) {
+		const deflated = deflateSync(rawBytes, { level: 1 });
+		if (deflated.byteLength + 1 < rawBytes.byteLength) {
+			payload = new Uint8Array(1 + deflated.byteLength);
+			payload[0] = FLAG_DEFLATE;
+			payload.set(deflated, 1);
+		} else {
+			payload = new Uint8Array(1 + rawBytes.byteLength);
+			payload[0] = FLAG_RAW;
+			payload.set(rawBytes, 1);
+		}
+	} else {
+		payload = new Uint8Array(1 + rawBytes.byteLength);
+		payload[0] = FLAG_RAW;
+		payload.set(rawBytes, 1);
+	}
+
+	const iv = new Uint8Array(IV_LENGTH);
+	new DataView(iv.buffer).setUint32(0, chunkIndex >>> 0, false);
+	iv.set(crypto.getRandomValues(new Uint8Array(SALT_LENGTH)), HEADER_LENGTH);
+
+	const aad = iv.subarray(0, HEADER_LENGTH);
+	const encrypted = await crypto.subtle.encrypt(
+		{ name: 'AES-GCM', iv, additionalData: aad },
+		key,
+		payload as BufferSource
+	);
+
+	const out = new Uint8Array(IV_LENGTH + encrypted.byteLength);
+	out.set(iv, 0);
+	out.set(new Uint8Array(encrypted), IV_LENGTH);
+	return out.buffer;
+}
+
+async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'start' }>): Promise<void> {
+	aborted = false;
+	paused = false;
+	transportOpen = true;
+	bufferedAmount = msg.bufferedAmount;
+	activeRoute = msg.activeRoute;
+	speedCapMBps = msg.speedCapMBps;
+
+	const key = await crypto.subtle.importKey(
+		'raw',
+		msg.rawKeyBytes,
+		{ name: 'AES-GCM', length: 256 },
+		false,
+		['encrypt']
+	);
+	const shouldCompress = isCompressibleFile(msg.file.name, msg.file.type);
+	const hasher: IHasher = await createBLAKE3(256);
+	hasher.init();
+
+	let chunkSize = INITIAL_CHUNK_SIZE;
+	let chunkIndex = msg.startChunkIndex;
+	let offset = msg.startOffset;
+	let highestHashed = msg.highestHashedChunk;
+
+	// If resuming mid-file, quickly stream prior bytes through BLAKE3 in 4 MB slabs
+	// so the final EOF digest covers the complete file deterministically.
+	if (offset > 0) {
+		const PREHASH_SLAB = 4 * 1024 * 1024;
+		let prePos = 0;
+		while (prePos < offset && !aborted) {
+			const sliceEnd = Math.min(prePos + PREHASH_SLAB, offset);
+			const buf = await msg.file.slice(prePos, sliceEnd).arrayBuffer();
+			hasher.update(new Uint8Array(buf));
+			prePos = sliceEnd;
+		}
+		highestHashed = Math.max(highestHashed, chunkIndex - 1);
+	}
+
+	let windowStart = performance.now();
+	let windowBytes = 0;
+
+	// Token-bucket bandwidth limiter state inside unthrottled worker thread
+	let bucketBytes = 0;
+	let lastBucketRefill = performance.now();
+
+	while (offset < msg.file.size) {
+		if (aborted) {
+			workerSelf.postMessage({ type: 'aborted' });
+			return;
+		}
+		if (!transportOpen) {
+			throw new Error('Transport closed before transfer completed.');
+		}
+
+		while (paused && !aborted) {
+			await waitForWake(200);
+			lastBucketRefill = performance.now();
+			bucketBytes = 0;
+		}
+		if (aborted) {
+			workerSelf.postMessage({ type: 'aborted' });
+			return;
+		}
+
+		while (bufferedAmount > LOW_WATER_MARK && bufferedAmount > 0 && transportOpen && !aborted) {
+			await waitForWake(8);
+		}
+		if (!transportOpen) {
+			throw new Error('Transport closed while draining send buffer.');
+		}
+		if (aborted) {
+			workerSelf.postMessage({ type: 'aborted' });
+			return;
+		}
+
+		// Re-check buffer against HIGH_WATER_MARK cleanly
+		if (bufferedAmount > HIGH_WATER_MARK) {
+			await waitForWake(10);
+			continue;
+		}
+
+		const now = performance.now();
+		const windowElapsedMs = now - windowStart;
+		if (windowElapsedMs >= 1000) {
+			const bps = (windowBytes / windowElapsedMs) * 1000;
+			const maxForRoute =
+				activeRoute === 'LOCAL LAN' ? LAN_MAX_CHUNK_SIZE : P2P_MAX_CHUNK_SIZE;
+			if (
+				bps > THROUGHPUT_SCALE_THRESHOLD_BPS &&
+				bufferedAmount < LOW_WATER_MARK &&
+				chunkSize < maxForRoute
+			) {
+				chunkSize = Math.min(chunkSize * 2, maxForRoute);
+			}
+			windowStart = now;
+			windowBytes = 0;
+		}
+
+		const end = Math.min(offset + chunkSize, msg.file.size);
+		const plainBuffer = await msg.file.slice(offset, end).arrayBuffer();
+		const plainLen = plainBuffer.byteLength;
+
+		// Token-bucket rate limit check (unthrottled inside Worker thread)
+		if (speedCapMBps > 0) {
+			const limitBps = speedCapMBps * 1024 * 1024;
+			const bucketMax = Math.max(limitBps * 0.5, P2P_MAX_CHUNK_SIZE);
+			while (!aborted && !paused && speedCapMBps > 0) {
+				const t = performance.now();
+				const elapsedSec = Math.max(0, (t - lastBucketRefill) / 1000);
+				lastBucketRefill = t;
+				bucketBytes = Math.min(bucketMax, bucketBytes + elapsedSec * (speedCapMBps * 1024 * 1024));
+				if (bucketBytes >= plainLen) {
+					bucketBytes -= plainLen;
+					break;
+				}
+				const deficit = plainLen - bucketBytes;
+				const waitMs = Math.max(4, Math.min(100, Math.ceil((deficit / (speedCapMBps * 1024 * 1024)) * 1000)));
+				await waitForWake(waitMs);
+			}
+		}
+
+		let hashedNewChunk = false;
+		if (chunkIndex > highestHashed) {
+			hasher.update(new Uint8Array(plainBuffer));
+			highestHashed = chunkIndex;
+			hashedNewChunk = true;
+		}
+
+		const encryptedBuffer = await encryptPayload(key, chunkIndex, plainBuffer, shouldCompress);
+
+		if (aborted) {
+			workerSelf.postMessage({ type: 'aborted' });
+			return;
+		}
+		if (!transportOpen) {
+			throw new Error('Transport closed during encryption.');
+		}
+
+		offset = end;
+		windowBytes += plainLen;
+		bufferedAmount += encryptedBuffer.byteLength;
+
+		workerSelf.postMessage(
+			{
+				type: 'chunk_ready',
+				chunkIndex,
+				plainBytesInChunk: plainLen,
+				totalPlainBytesSent: offset,
+				chunkSize,
+				hashedNewChunk,
+				buffer: encryptedBuffer
+			},
+			[encryptedBuffer]
+		);
+
+		chunkIndex++;
+	}
+
+	const digest = hasher.digest('hex');
+	workerSelf.postMessage({
+		type: 'completed',
+		totalChunks: chunkIndex,
+		blake3Hash: digest
+	});
+}
+
+workerSelf.onmessage = (event: MessageEvent<TransferWorkerInbound>) => {
+	const msg = event.data;
+
+	if (msg.type === 'transport_state') {
+		bufferedAmount = msg.bufferedAmount;
+		activeRoute = msg.activeRoute;
+		transportOpen = msg.open;
+		wakeLoop();
+		return;
+	}
+
+	if (msg.type === 'pause') {
+		paused = true;
+		wakeLoop();
+		return;
+	}
+
+	if (msg.type === 'resume') {
+		paused = false;
+		wakeLoop();
+		return;
+	}
+
+	if (msg.type === 'set_speed_cap') {
+		speedCapMBps = msg.mbps;
+		wakeLoop();
+		return;
+	}
+
+	if (msg.type === 'abort') {
+		aborted = true;
+		paused = false;
+		wakeLoop();
+		return;
+	}
+
+	if (msg.type === 'start') {
+		void runTransferLoop(msg).catch((err) => {
+			workerSelf.postMessage({
+				type: 'error',
+				message: err instanceof Error ? err.message : 'Background transfer worker failed.'
+			});
+		});
+	}
+};

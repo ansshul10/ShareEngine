@@ -1,0 +1,140 @@
+import { getNearbyWsUrl } from '#lib/config.ts';
+
+export interface NearbyPeer {
+	peer_id: string;
+	device_name: string;
+}
+
+export interface IncomingInvite {
+	from_peer_id: string;
+	from_device_name: string;
+	pin: string;
+	hash_key: string;
+	file_name: string;
+	file_size: number;
+}
+
+type NearbyInbound =
+	| { type: 'welcome'; peer_id: string; device_name: string }
+	| { type: 'peers'; peers: NearbyPeer[] }
+	| {
+			type: 'incoming_invite';
+			from_peer_id: string;
+			from_device_name: string;
+			pin: string;
+			hash_key: string;
+			file_name: string;
+			file_size: number;
+	  };
+
+class NearbyStore {
+	connected = $state<boolean>(false);
+	myPeerId = $state<string>('');
+	myDeviceName = $state<string>('');
+	peers = $state<NearbyPeer[]>([]);
+	incomingInvite = $state<IncomingInvite | null>(null);
+
+	private ws: WebSocket | null = null;
+	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private active = false;
+
+	connect(): () => void {
+		if (typeof window === 'undefined') return () => {};
+		this.active = true;
+		this.openSocket();
+
+		return () => {
+			this.active = false;
+			if (this.reconnectTimer) {
+				clearTimeout(this.reconnectTimer);
+				this.reconnectTimer = null;
+			}
+			if (this.ws) {
+				this.ws.onclose = null;
+				this.ws.close(1000, 'unmount');
+				this.ws = null;
+			}
+			this.connected = false;
+		};
+	}
+
+	private openSocket(): void {
+		if (!this.active || this.ws) return;
+		const ws = new WebSocket(getNearbyWsUrl());
+		this.ws = ws;
+
+		ws.onopen = () => {
+			if (this.ws !== ws) return;
+			this.connected = true;
+		};
+
+		ws.onmessage = (event) => {
+			if (this.ws !== ws || typeof event.data !== 'string') return;
+			let msg: NearbyInbound;
+			try {
+				msg = JSON.parse(event.data) as NearbyInbound;
+			} catch {
+				return;
+			}
+
+			if (msg.type === 'welcome') {
+				this.myPeerId = msg.peer_id;
+				this.myDeviceName = msg.device_name;
+			} else if (msg.type === 'peers') {
+				this.peers = msg.peers;
+			} else if (msg.type === 'incoming_invite') {
+				this.incomingInvite = {
+					from_peer_id: msg.from_peer_id,
+					from_device_name: msg.from_device_name,
+					pin: msg.pin,
+					hash_key: msg.hash_key,
+					file_name: msg.file_name,
+					file_size: msg.file_size
+				};
+			}
+		};
+
+		ws.onerror = () => {
+			if (this.ws !== ws) return;
+			this.connected = false;
+		};
+
+		ws.onclose = () => {
+			if (this.ws !== ws) return;
+			this.ws = null;
+			this.connected = false;
+			this.peers = [];
+			if (this.active) {
+				this.reconnectTimer = setTimeout(() => {
+					this.reconnectTimer = null;
+					this.openSocket();
+				}, 3000);
+			}
+		};
+	}
+
+	sendInvite(
+		targetPeerId: string,
+		payload: { pin: string; hashKey: string; fileName: string; fileSize: number }
+	): boolean {
+		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+		this.ws.send(
+			JSON.stringify({
+				type: 'invite',
+				target_peer_id: targetPeerId,
+				pin: payload.pin,
+				hash_key: payload.hashKey,
+				file_name: payload.fileName,
+				file_size: payload.fileSize
+			})
+		);
+		return true;
+	}
+
+	dismissInvite(): void {
+		this.incomingInvite = null;
+	}
+}
+
+export const nearbyStore = new NearbyStore();
+

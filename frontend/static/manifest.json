@@ -1,0 +1,35 @@
+{
+	"name": "ShareEngine",
+	"short_name": "ShareEngine",
+	"description": "Zero-storage, end-to-end encrypted P2P and Stealth-Relay file streaming.",
+	"start_url": "/",
+	"scope": "/",
+	"display": "standalone",
+	"theme_color": "#111111",
+	"background_color": "#ffffff",
+	"icons": [
+		{
+			"src": "/icon.svg",
+			"sizes": "any",
+			"type": "image/svg+xml",
+			"purpose": "any maskable"
+		}
+	],
+	"share_target": {
+		"action": "/share-target",
+		"method": "POST",
+		"enctype": "multipart/form-data",
+		"params": {
+			"title": "title",
+			"text": "text",
+			"url": "url",
+			"files": [
+				{
+					"name": "files",
+					"accept": ["*/*"]
+				}
+			]
+		}
+	}
+}
+
