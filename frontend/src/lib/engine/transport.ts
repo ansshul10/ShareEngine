@@ -311,6 +311,10 @@ export class RelayWireSocket implements ChunkTransport {
 		return this._isWebTransport ? 'WEBTRANSPORT QUIC' : 'STEALTH RELAY';
 	}
 
+	getMaxPlainChunkBytes(): number {
+		return 512 * 1024;
+	}
+
 	close(code = 1000, reason = 'session ended'): void {
 		this._closed = true;
 		this._open = false;

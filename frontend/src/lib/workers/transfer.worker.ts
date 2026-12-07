@@ -1,12 +1,12 @@
 import { deflateSync } from 'fflate';
 import { createBLAKE3, type IHasher } from 'hash-wasm';
 
-const INITIAL_CHUNK_SIZE = 64 * 1024;
-const P2P_MAX_CHUNK_SIZE = 256 * 1024;
+const INITIAL_CHUNK_SIZE = 60 * 1024;
+const P2P_MAX_CHUNK_SIZE = 240 * 1024;
 const LAN_MAX_CHUNK_SIZE = 512 * 1024;
 const HIGH_WATER_MARK = 2 * 1024 * 1024;
 const LOW_WATER_MARK = 512 * 1024;
-const THROUGHPUT_SCALE_THRESHOLD_BPS = 10 * 1024 * 1024;
+const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024;
 
 const IV_LENGTH = 12;
 const HEADER_LENGTH = 4;
@@ -82,12 +82,14 @@ type TransferWorkerInbound =
 			speedCapMBps: number;
 			activeRoute: ActiveRoute;
 			bufferedAmount: number;
+			maxPlainChunkBytes?: number;
 	  }
 	| {
 			type: 'transport_state';
 			bufferedAmount: number;
 			activeRoute: ActiveRoute;
 			open: boolean;
+			maxPlainChunkBytes?: number;
 	  }
 	| { type: 'pause' }
 	| { type: 'resume' }
@@ -106,6 +108,7 @@ let paused = false;
 let transportOpen = true;
 let bufferedAmount = 0;
 let activeRoute: ActiveRoute = 'P2P DIRECT';
+let maxPlainChunkBytes = P2P_MAX_CHUNK_SIZE;
 let speedCapMBps = 0;
 let wakeSignal: (() => void) | null = null;
 
@@ -181,6 +184,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 	transportOpen = true;
 	bufferedAmount = msg.bufferedAmount;
 	activeRoute = msg.activeRoute;
+	maxPlainChunkBytes = Math.max(16 * 1024, msg.maxPlainChunkBytes ?? P2P_MAX_CHUNK_SIZE);
 	speedCapMBps = msg.speedCapMBps;
 
 	const key = await crypto.subtle.importKey(
@@ -194,7 +198,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 	const hasher: IHasher = await createBLAKE3(256);
 	hasher.init();
 
-	let chunkSize = INITIAL_CHUNK_SIZE;
+	let chunkSize = Math.min(INITIAL_CHUNK_SIZE, maxPlainChunkBytes);
 	let chunkIndex = msg.startChunkIndex;
 	let offset = msg.startOffset;
 	let highestHashed = msg.highestHashedChunk;
@@ -239,35 +243,36 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			return;
 		}
 
-		while (bufferedAmount > LOW_WATER_MARK && bufferedAmount > 0 && transportOpen && !aborted) {
-			await waitForWake(8);
-		}
-		if (!transportOpen) {
-			throw new Error('Transport closed while draining send buffer.');
-		}
-		if (aborted) {
-			workerSelf.postMessage({ type: 'aborted' });
-			return;
+		if (bufferedAmount > HIGH_WATER_MARK) {
+			while (bufferedAmount > LOW_WATER_MARK && transportOpen && !aborted) {
+				await waitForWake(8);
+			}
+			if (!transportOpen) {
+				throw new Error('Transport closed while draining send buffer.');
+			}
+			if (aborted) {
+				workerSelf.postMessage({ type: 'aborted' });
+				return;
+			}
 		}
 
-		// Re-check buffer against HIGH_WATER_MARK cleanly
-		if (bufferedAmount > HIGH_WATER_MARK) {
-			await waitForWake(10);
-			continue;
+		const routeCeiling =
+			activeRoute === 'LOCAL LAN' ? LAN_MAX_CHUNK_SIZE : P2P_MAX_CHUNK_SIZE;
+		const effectiveCeiling = Math.max(16 * 1024, Math.min(routeCeiling, maxPlainChunkBytes));
+		if (chunkSize > effectiveCeiling) {
+			chunkSize = effectiveCeiling;
 		}
 
 		const now = performance.now();
 		const windowElapsedMs = now - windowStart;
 		if (windowElapsedMs >= 1000) {
 			const bps = (windowBytes / windowElapsedMs) * 1000;
-			const maxForRoute =
-				activeRoute === 'LOCAL LAN' ? LAN_MAX_CHUNK_SIZE : P2P_MAX_CHUNK_SIZE;
 			if (
 				bps > THROUGHPUT_SCALE_THRESHOLD_BPS &&
-				bufferedAmount < LOW_WATER_MARK &&
-				chunkSize < maxForRoute
+				bufferedAmount <= HIGH_WATER_MARK &&
+				chunkSize < effectiveCeiling
 			) {
-				chunkSize = Math.min(chunkSize * 2, maxForRoute);
+				chunkSize = Math.min(chunkSize * 2, effectiveCeiling);
 			}
 			windowStart = now;
 			windowBytes = 0;
@@ -348,6 +353,9 @@ workerSelf.onmessage = (event: MessageEvent<TransferWorkerInbound>) => {
 		bufferedAmount = msg.bufferedAmount;
 		activeRoute = msg.activeRoute;
 		transportOpen = msg.open;
+		if (typeof msg.maxPlainChunkBytes === 'number' && msg.maxPlainChunkBytes >= 16_384) {
+			maxPlainChunkBytes = msg.maxPlainChunkBytes;
+		}
 		wakeLoop();
 		return;
 	}

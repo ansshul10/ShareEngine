@@ -2,18 +2,26 @@ import type { CryptoWorkerPool } from '#lib/engine/crypto.ts';
 import type { ZipInputEntry } from '#lib/workers/zip.worker.ts';
 import type { ActiveRoute } from '#lib/stores/room.svelte.ts';
 
-export const INITIAL_CHUNK_SIZE = 64 * 1024; // 64 KB start
-export const P2P_MAX_CHUNK_SIZE = 256 * 1024; // 256 KB on WAN P2P / Relay
-export const LAN_MAX_CHUNK_SIZE = 512 * 1024; // 512 KB on Local LAN
+export const INITIAL_CHUNK_SIZE = 60 * 1024; // 60 KB start (safe even for 64 KB SCTP maxMessageSize)
+export const P2P_MAX_CHUNK_SIZE = 240 * 1024; // 240 KB max plaintext (fits <256 KB SCTP after AES-GCM overhead)
+export const LAN_MAX_CHUNK_SIZE = 512 * 1024; // 512 KB max over non-SCTP sockets
 const HIGH_WATER_MARK = 2 * 1024 * 1024; // 2 MB
 const LOW_WATER_MARK = 512 * 1024; // 512 KB
-const THROUGHPUT_SCALE_THRESHOLD_BPS = 10 * 1024 * 1024; // 10 MB/s
+const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024; // 1 MB/s
 
 export interface ChunkTransport {
 	send(buffer: ArrayBuffer): void;
 	getBufferedAmount(): number;
 	isOpen(): boolean;
 	getActiveRoute(): ActiveRoute;
+	getMaxPlainChunkBytes?: () => number;
+}
+
+function getTransportMaxPlainChunkBytes(transport: ChunkTransport): number {
+	const routeCap =
+		transport.getActiveRoute() === 'LOCAL LAN' ? LAN_MAX_CHUNK_SIZE : P2P_MAX_CHUNK_SIZE;
+	const peerCap = transport.getMaxPlainChunkBytes?.() ?? P2P_MAX_CHUNK_SIZE;
+	return Math.max(16 * 1024, Math.min(routeCap, peerCap));
 }
 
 export class TransferController {
@@ -125,6 +133,7 @@ export interface StreamChunksOptions {
 	startChunkIndex?: number;
 	startOffset?: number;
 	highestHashedChunk?: number;
+	needsEncryptedCopy?: boolean;
 	signal?: AbortSignal;
 	onChunkSent: (info: {
 		chunkIndex: number;
@@ -307,7 +316,7 @@ export async function streamFileEncrypted(options: StreamChunksOptions): Promise
 		return 0;
 	}
 
-	let chunkSize = INITIAL_CHUNK_SIZE;
+	let chunkSize = Math.min(INITIAL_CHUNK_SIZE, getTransportMaxPlainChunkBytes(transport));
 	let chunkIndex = startChunkIndex;
 	if (
 		startChunkIndex > 0 &&
@@ -342,18 +351,18 @@ export async function streamFileEncrypted(options: StreamChunksOptions): Promise
 			await waitForBufferDrain(transport, signal);
 		}
 
+		const maxForRoute = getTransportMaxPlainChunkBytes(transport);
+		if (chunkSize > maxForRoute) {
+			chunkSize = maxForRoute;
+		}
 		const now = performance.now();
 		const windowElapsedMs = now - windowStartTime;
 		if (windowElapsedMs >= 1000) {
 			const bps = (windowBytes / windowElapsedMs) * 1000;
-			const maxForRoute =
-				transport.getActiveRoute() === 'LOCAL LAN'
-					? LAN_MAX_CHUNK_SIZE
-					: P2P_MAX_CHUNK_SIZE;
 
 			if (
 				bps > THROUGHPUT_SCALE_THRESHOLD_BPS &&
-				transport.getBufferedAmount() < LOW_WATER_MARK &&
+				transport.getBufferedAmount() <= HIGH_WATER_MARK &&
 				chunkSize < maxForRoute
 			) {
 				chunkSize = Math.min(chunkSize * 2, maxForRoute);
@@ -386,7 +395,7 @@ export async function streamFileEncrypted(options: StreamChunksOptions): Promise
 			throw new Error('Transport closed during encryption.');
 		}
 
-		const encryptedCopy = encryptedBuffer.slice(0);
+		const encryptedCopy = options.needsEncryptedCopy ? encryptedBuffer.slice(0) : undefined;
 		transport.send(encryptedBuffer);
 
 		offset = end;
@@ -484,14 +493,15 @@ export async function streamFileEncryptedViaWorker(
 			}
 		}
 
-		// Sync live DataChannel/WebSocket buffer level into the worker
+		// Sync live DataChannel/WebSocket buffer level and peer maxMessageSize into the worker
 		pollTimer = setInterval(() => {
 			if (settled) return;
 			worker.postMessage({
 				type: 'transport_state',
 				bufferedAmount: transport.getBufferedAmount(),
 				activeRoute: transport.getActiveRoute(),
-				open: transport.isOpen()
+				open: transport.isOpen(),
+				maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport)
 			});
 		}, 16);
 
@@ -519,13 +529,21 @@ export async function streamFileEncryptedViaWorker(
 					reject(new Error('Transport closed while sending encrypted chunk.'));
 					return;
 				}
-				const encryptedCopy = msg.buffer.slice(0);
-				transport.send(msg.buffer);
+				const encryptedCopy = options.needsEncryptedCopy ? msg.buffer.slice(0) : undefined;
+				try {
+					transport.send(msg.buffer);
+				} catch (err) {
+					settled = true;
+					cleanup();
+					reject(err instanceof Error ? err : new Error('Transport send failed.'));
+					return;
+				}
 				worker.postMessage({
 					type: 'transport_state',
 					bufferedAmount: transport.getBufferedAmount(),
 					activeRoute: transport.getActiveRoute(),
-					open: transport.isOpen()
+					open: transport.isOpen(),
+					maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport)
 				});
 				onChunkSent({
 					chunkIndex: msg.chunkIndex ?? 0,
@@ -580,7 +598,8 @@ export async function streamFileEncryptedViaWorker(
 				highestHashedChunk,
 				speedCapMBps: controller?.speedCapMBps ?? 0,
 				activeRoute: transport.getActiveRoute(),
-				bufferedAmount: transport.getBufferedAmount()
+				bufferedAmount: transport.getBufferedAmount(),
+				maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport)
 			},
 			[keyCopy]
 		);
@@ -694,7 +713,8 @@ export async function streamZipEncrypted(
 					await waitForBufferDrain(transport, signal);
 				}
 
-				const sliceEnd = Math.min(pos + P2P_MAX_CHUNK_SIZE, rawZipBuf.byteLength);
+				const zipSliceCap = getTransportMaxPlainChunkBytes(transport);
+				const sliceEnd = Math.min(pos + zipSliceCap, rawZipBuf.byteLength);
 				const part = rawZipBuf.slice(pos, sliceEnd);
 				const partLen = part.byteLength;
 

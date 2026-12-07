@@ -305,6 +305,15 @@ export class SwarmManager {
 					if (rtc.isOpen()) return rtc.getActiveRoute();
 				}
 				return relayFallback.getActiveRoute();
+			},
+			getMaxPlainChunkBytes: (): number => {
+				let minMax = relayFallback.getMaxPlainChunkBytes();
+				for (const rtc of this.peers.values()) {
+					if (rtc.isOpen()) {
+						minMax = Math.min(minMax, rtc.getMaxPlainChunkBytes());
+					}
+				}
+				return minMax;
 			}
 		};
 	}

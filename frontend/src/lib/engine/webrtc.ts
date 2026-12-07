@@ -282,9 +282,26 @@ export class WebRtcTransport implements ChunkTransport {
 		if (open.length === 0) {
 			throw new Error('No open WebRTC DataChannels.');
 		}
-		const dc = open[this.cursor % open.length];
+		// Pick the least-congested open channel starting at round-robin cursor
+		let chosen = open[this.cursor % open.length];
+		for (let i = 1; i < open.length; i++) {
+			const candidate = open[(this.cursor + i) % open.length];
+			if (candidate.bufferedAmount < chosen.bufferedAmount) {
+				chosen = candidate;
+			}
+		}
 		this.cursor++;
-		dc.send(buffer);
+		chosen.send(buffer);
+	}
+
+	getMaxPlainChunkBytes(): number {
+		const rawMax = this.pc.sctp?.maxMessageSize;
+		const sctpMax =
+			typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 16_384
+				? rawMax
+				: 262_144;
+		// Reserve >=128B headroom for AES-GCM IV (12B), auth tag (16B), and compression byte (1B)
+		return Math.max(16 * 1024, Math.min(sctpMax - 128, 240 * 1024));
 	}
 
 	getBufferedAmount(): number {
