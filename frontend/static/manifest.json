@@ -95,7 +95,7 @@
 			"files": [
 				{
 					"name": "files",
-					"accept": ["*/*"]
+					"accept": ["image/*", "video/*", "audio/*", "text/*", "application/*"]
 				}
 			]
 		}
@@ -104,7 +104,13 @@
 		{
 			"action": "/",
 			"accept": {
-				"*/*": [".*"]
+				"application/octet-stream": [".bin", ".exe", ".dmg", ".iso"],
+				"application/zip": [".zip", ".7z", ".tar", ".gz"],
+				"application/pdf": [".pdf"],
+				"image/*": [".png", ".jpg", ".jpeg", ".webp", ".gif"],
+				"video/*": [".mp4", ".webm", ".mkv", ".mov"],
+				"audio/*": [".mp3", ".wav", ".ogg", ".flac", ".m4a"],
+				"text/plain": [".txt", ".md", ".json", ".csv", ".log"]
 			}
 		}
 	]

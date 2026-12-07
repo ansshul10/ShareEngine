@@ -100,6 +100,8 @@
 </script>
 
 <input
+	id="nearby-file-input"
+	name="nearbyFile"
 	bind:this={nearbyFileInput}
 	type="file"
 	class="sr-only"
@@ -132,6 +134,8 @@
 				<span class="type-caption-sm muted">6-DIGIT ROOM CODE OR FULL LINK</span>
 				<h2 class="type-heading-lg">RECEIVE STREAM</h2>
 				<input
+					id="mobile-pin-input"
+					name="pinOrLink"
 					type="text"
 					placeholder="482910 or paste link"
 					class="pill-input tabular-nums pin-field"
@@ -258,6 +262,8 @@
 						{#if ui.passwordEnabled}
 							<div class="pw-row hairline-bottom">
 								<input
+									id="mobile-text-password"
+									name="textPassword"
 									type="password"
 									placeholder="Room password"
 									class="pill-input"
@@ -335,6 +341,8 @@
 						</p>
 						<div class="pin-row">
 							<input
+								id="desktop-pin-input"
+								name="pinOrLink"
 								type="text"
 								placeholder="482910 or paste full share link"
 								class="pill-input tabular-nums pin-field-lg"
@@ -497,6 +505,8 @@
 							{#if ui.passwordEnabled}
 								<div class="pw-row hairline-bottom">
 									<input
+										id="desktop-text-password"
+										name="textPassword"
 										type="password"
 										placeholder="Custom room password"
 										class="pill-input"

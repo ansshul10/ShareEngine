@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { getApiBaseUrl } from '#lib/config.ts';
 	import StatusDot from '#lib/components/shared/StatusDot.svelte';
 	import { getShareUiContext } from '#lib/components/shared/ui-context.ts';
 	import { nearbyStore } from '#lib/stores/nearby.svelte.ts';
@@ -14,6 +15,13 @@
 
 	const ui = getShareUiContext();
 	const isHome = $derived(page.url.pathname === '/');
+	const devBackendPort = $derived.by(() => {
+		try {
+			return new URL(getApiBaseUrl()).port || '8080';
+		} catch {
+			return '8080';
+		}
+	});
 
 	function toggleStealth() {
 		ui.stealthMode = !ui.stealthMode;
@@ -39,7 +47,7 @@
 						{ui.backendOnline
 							? 'SIGNALING ONLINE'
 							: import.meta.env.DEV
-								? 'BACKEND OFFLINE (PORT 8080)'
+								? `BACKEND OFFLINE (PORT ${devBackendPort})`
 								: 'BACKEND OFFLINE'}
 					</span>
 				</span>

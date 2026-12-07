@@ -146,6 +146,8 @@
 	<!-- Top: Thumb-friendly Primary Send Stage -->
 	<section class="mobile-drop-sheet soft-stage hairline-border" aria-label="Mobile File and Folder Selector">
 		<input
+			id="mobile-file-input"
+			name="files"
 			bind:this={fileInput}
 			type="file"
 			multiple
@@ -153,6 +155,8 @@
 			onchange={(e) => handleSelect(e.currentTarget.files)}
 		/>
 		<input
+			id="mobile-folder-input"
+			name="folderFiles"
 			bind:this={folderInput}
 			type="file"
 			webkitdirectory
@@ -221,6 +225,8 @@
 			{#if ui.passwordEnabled}
 				<div class="password-drawer hairline-bottom">
 					<input
+						id="mobile-room-password"
+						name="roomPassword"
 						type="password"
 						placeholder="Enter room password"
 						class="pill-input"
@@ -332,6 +338,8 @@
 		<span class="type-caption-sm muted-kicker">RECEIVE BY PIN</span>
 		<h2 class="type-heading-lg">OPEN ROOM</h2>
 		<input
+			id="mobile-receive-pin"
+			name="receivePin"
 			type="text"
 			placeholder="482910 or paste full link"
 			class="pill-input tabular-nums pin-field"

@@ -151,6 +151,7 @@ function mapServerError(code?: string, reason?: string): string {
 
 class SpeedTracker {
 	private startTime = 0;
+	private initialBytes = 0;
 	private lastSampleTime = 0;
 	private lastSampleBytes = 0;
 	private smoothedBytesPerSec = 0;
@@ -158,6 +159,7 @@ class SpeedTracker {
 	start(initialBytes = 0): void {
 		const now = performance.now();
 		this.startTime = now;
+		this.initialBytes = initialBytes;
 		this.lastSampleTime = now;
 		this.lastSampleBytes = initialBytes;
 		this.smoothedBytesPerSec = 0;
@@ -169,9 +171,15 @@ class SpeedTracker {
 		transferStore.elapsedSeconds = Math.floor(elapsedSec);
 
 		const deltaMs = now - this.lastSampleTime;
-		if (deltaMs >= 200 || totalBytes >= fileSize) {
+		const isComplete = fileSize > 0 && totalBytes >= fileSize;
+
+		// Ignore sub-150ms final slivers so a tiny tail tick never spikes speed into fake GB/s
+		if (deltaMs >= 200 || (isComplete && this.smoothedBytesPerSec === 0)) {
 			const deltaBytes = Math.max(0, totalBytes - this.lastSampleBytes);
-			const instantBps = deltaMs > 0 ? (deltaBytes / deltaMs) * 1000 : 0;
+			const instantBps =
+				deltaMs >= 150
+					? (deltaBytes / deltaMs) * 1000
+					: Math.max(0, totalBytes - this.initialBytes) / elapsedSec;
 			this.smoothedBytesPerSec =
 				this.smoothedBytesPerSec === 0
 					? instantBps
@@ -182,14 +190,14 @@ class SpeedTracker {
 
 			transferStore.speedMBps =
 				Math.round((this.smoothedBytesPerSec / (1024 * 1024)) * 10) / 10;
+		}
 
-			if (this.smoothedBytesPerSec > 0 && fileSize > totalBytes) {
-				transferStore.etaSeconds = Math.ceil(
-					(fileSize - totalBytes) / this.smoothedBytesPerSec
-				);
-			} else if (totalBytes >= fileSize) {
-				transferStore.etaSeconds = 0;
-			}
+		if (isComplete) {
+			transferStore.etaSeconds = 0;
+		} else if (this.smoothedBytesPerSec > 0 && fileSize > totalBytes) {
+			transferStore.etaSeconds = Math.ceil(
+				(fileSize - totalBytes) / this.smoothedBytesPerSec
+			);
 		}
 	}
 }

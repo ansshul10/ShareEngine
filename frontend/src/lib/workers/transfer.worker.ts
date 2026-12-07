@@ -454,8 +454,11 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 	}
 
 	const getEffectiveCeiling = (): number => {
-		const routeCeiling =
-			activeRoute === 'LOCAL LAN' ? LAN_MAX_CHUNK_SIZE : P2P_MAX_CHUNK_SIZE;
+		const isHighThroughputRoute =
+			activeRoute === 'LOCAL LAN' ||
+			activeRoute === 'STEALTH RELAY' ||
+			activeRoute === 'WEBTRANSPORT QUIC';
+		const routeCeiling = isHighThroughputRoute ? LAN_MAX_CHUNK_SIZE : P2P_MAX_CHUNK_SIZE;
 		return Math.max(16 * 1024, Math.min(routeCeiling, maxPlainChunkBytes));
 	};
 
@@ -463,8 +466,12 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		workerRelay?.isActive ? workerRelay.getBufferedAmount() : mainBufferedAmount;
 
 	const startCeiling = getEffectiveCeiling();
+	const isInstantMaxRoute =
+		activeRoute === 'LOCAL LAN' ||
+		activeRoute === 'STEALTH RELAY' ||
+		activeRoute === 'WEBTRANSPORT QUIC';
 	let chunkSize =
-		activeRoute === 'LOCAL LAN'
+		isInstantMaxRoute && speedCapMBps === 0
 			? startCeiling
 			: Math.min(INITIAL_CHUNK_SIZE, startCeiling);
 	let chunkIndex = msg.startChunkIndex;
@@ -679,7 +686,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				}
 
 				const effectiveCeiling = getEffectiveCeiling();
-				if (activeRoute === 'LOCAL LAN' || chunkSize > effectiveCeiling) {
+				if ((isInstantMaxRoute && speedCapMBps === 0) || chunkSize > effectiveCeiling) {
 					chunkSize = effectiveCeiling;
 				}
 
@@ -853,7 +860,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		}
 
 		const effectiveCeiling = getEffectiveCeiling();
-		if (activeRoute === 'LOCAL LAN' || chunkSize > effectiveCeiling) {
+		if ((isInstantMaxRoute && speedCapMBps === 0) || chunkSize > effectiveCeiling) {
 			chunkSize = effectiveCeiling;
 		}
 

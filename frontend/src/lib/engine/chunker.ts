@@ -21,8 +21,10 @@ export interface ChunkTransport {
 }
 
 function getTransportMaxPlainChunkBytes(transport: ChunkTransport): number {
-	const routeCap =
-		transport.getActiveRoute() === 'LOCAL LAN' ? LAN_MAX_CHUNK_SIZE : P2P_MAX_CHUNK_SIZE;
+	const route = transport.getActiveRoute();
+	const isHighThroughputRoute =
+		route === 'LOCAL LAN' || route === 'STEALTH RELAY' || route === 'WEBTRANSPORT QUIC';
+	const routeCap = isHighThroughputRoute ? LAN_MAX_CHUNK_SIZE : P2P_MAX_CHUNK_SIZE;
 	const peerCap = transport.getMaxPlainChunkBytes?.() ?? P2P_MAX_CHUNK_SIZE;
 	return Math.max(16 * 1024, Math.min(routeCap, peerCap));
 }

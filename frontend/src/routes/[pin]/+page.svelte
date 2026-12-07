@@ -270,6 +270,8 @@
 				from the sender to unlock room <strong class="tabular-nums">{formattedPin}</strong>.
 			</p>
 			<input
+				id="manual-hash-input"
+				name="manualKeyOrUrl"
 				type="text"
 				placeholder="Paste share URL or #key"
 				class="pill-input"
@@ -303,6 +305,8 @@
 				This {roomStore.roomType === 'text' ? 'encrypted note' : 'file transfer'} requires the sender's custom password in addition to the URL #hash key.
 			</p>
 			<input
+				id="unlock-room-password"
+				name="unlockPassword"
 				type="password"
 				placeholder="Enter password to unlock"
 				class="pill-input"
@@ -470,6 +474,8 @@
 							<label class="queue-row flat-panel hairline-border">
 								<span class="queue-check-wrap">
 									<input
+										id={`mobile-queue-file-${fileItem.id}`}
+										name={`queueFile-${fileItem.id}`}
 										type="checkbox"
 										checked={roomStore.selectedFileIds.includes(fileItem.id)}
 										disabled={roomStore.status !== 'connected'}
@@ -691,6 +697,8 @@
 									<label class="queue-row flat-panel hairline-border">
 										<span class="queue-check-wrap">
 											<input
+												id={`desktop-queue-file-${fileItem.id}`}
+												name={`queueFile-${fileItem.id}`}
 												type="checkbox"
 												checked={roomStore.selectedFileIds.includes(fileItem.id)}
 												disabled={roomStore.status !== 'connected'}

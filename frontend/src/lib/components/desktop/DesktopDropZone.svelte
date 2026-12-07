@@ -180,6 +180,8 @@
 			ondrop={(e) => void handleDrop(e)}
 		>
 			<input
+				id="desktop-file-input"
+				name="files"
 				bind:this={fileInput}
 				type="file"
 				multiple
@@ -187,6 +189,8 @@
 				onchange={(e) => handleFileList(e.currentTarget.files)}
 			/>
 			<input
+				id="desktop-folder-input"
+				name="folderFiles"
 				bind:this={folderInput}
 				type="file"
 				webkitdirectory
@@ -195,6 +199,8 @@
 				onchange={(e) => handleFolderList(e.currentTarget.files)}
 			/>
 			<input
+				id="desktop-nearby-input"
+				name="nearbyFile"
 				bind:this={nearbyFileInput}
 				type="file"
 				class="sr-only"
@@ -250,6 +256,8 @@
 				</div>
 
 				<input
+					id="desktop-receive-pin"
+					name="receivePin"
 					type="text"
 					placeholder="482910 or paste full link"
 					class="pill-input tabular-nums pin-input"
@@ -291,6 +299,8 @@
 				{#if ui.passwordEnabled}
 					<div class="password-drawer hairline-bottom">
 						<input
+							id="desktop-room-password"
+							name="roomPassword"
 							type="password"
 							placeholder="Enter custom room password"
 							class="pill-input"
