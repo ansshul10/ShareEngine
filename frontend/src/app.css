@@ -125,6 +125,18 @@ body {
 	text-rendering: optimizeLegibility;
 }
 
+@media (display-mode: standalone) {
+	html,
+	body {
+		overscroll-behavior-y: none;
+	}
+}
+
+html[data-standalone='true'],
+html[data-standalone='true'] body {
+	overscroll-behavior-y: none;
+}
+
 button,
 input,
 textarea,

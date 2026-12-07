@@ -3,7 +3,9 @@
 	import MobileBottomBar from '#lib/components/mobile/MobileBottomBar.svelte';
 	import MobileFooter from '#lib/components/mobile/MobileFooter.svelte';
 	import MobileHeader from '#lib/components/mobile/MobileHeader.svelte';
+	import MobileInstallStrip from '#lib/components/mobile/MobileInstallStrip.svelte';
 	import NearbyInviteBanner from '#lib/components/shared/NearbyInviteBanner.svelte';
+	import PwaUpdateBanner from '#lib/components/shared/PwaUpdateBanner.svelte';
 
 	interface Props {
 		children: Snippet;
@@ -13,10 +15,12 @@
 </script>
 
 <div class="mobile-shell">
-	<NearbyInviteBanner />
 	<MobileHeader />
+	<PwaUpdateBanner />
+	<NearbyInviteBanner />
 
 	<main class="mobile-main">
+		<MobileInstallStrip />
 		{@render children()}
 		<MobileFooter />
 	</main>
@@ -32,6 +36,16 @@
 		display: flex;
 		flex-direction: column;
 		background-color: var(--bg-canvas);
+	}
+
+	@media (display-mode: standalone) {
+		.mobile-shell {
+			overscroll-behavior-y: none;
+		}
+	}
+
+	:global(html[data-standalone='true']) .mobile-shell {
+		overscroll-behavior-y: none;
 	}
 
 	.mobile-main {

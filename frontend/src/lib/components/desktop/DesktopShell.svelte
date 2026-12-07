@@ -3,6 +3,7 @@
 	import DesktopFooter from '#lib/components/desktop/DesktopFooter.svelte';
 	import DesktopNav from '#lib/components/desktop/DesktopNav.svelte';
 	import NearbyInviteBanner from '#lib/components/shared/NearbyInviteBanner.svelte';
+	import PwaUpdateBanner from '#lib/components/shared/PwaUpdateBanner.svelte';
 
 	interface Props {
 		children: Snippet;
@@ -12,6 +13,7 @@
 </script>
 
 <div class="desktop-shell">
+	<PwaUpdateBanner />
 	<NearbyInviteBanner />
 	<DesktopNav />
 

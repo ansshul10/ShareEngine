@@ -6,6 +6,7 @@
 	import UtilityBar from '#lib/components/shared/UtilityBar.svelte';
 	import { getShareUiContext } from '#lib/components/shared/ui-context.ts';
 	import { historyStore } from '#lib/stores/history.svelte.ts';
+	import { pwaStore } from '#lib/stores/pwa.svelte.ts';
 	import { roomStore } from '#lib/stores/room.svelte.ts';
 
 	const ui = getShareUiContext();
@@ -17,6 +18,11 @@
 		if (page.url.pathname !== '/') {
 			void goto('/');
 		}
+	}
+
+	function handleMobileInstall() {
+		menuOpen = false;
+		void pwaStore.promptInstall();
 	}
 
 	const infoLinks = [
@@ -93,6 +99,19 @@
 			</div>
 
 			<div class="drawer-list">
+				{#if !pwaStore.isStandalone && (pwaStore.canInstall || pwaStore.isIosSafari)}
+					<button
+						type="button"
+						class="drawer-row drawer-row-btn hairline-bottom"
+						onclick={handleMobileInstall}
+					>
+						<span class="drawer-row-main">
+							<span class="drawer-tag">APP</span>
+							<span class="drawer-label">Install App</span>
+						</span>
+						<span class="drawer-arrow" aria-hidden="true">→</span>
+					</button>
+				{/if}
 				<button
 					type="button"
 					class="drawer-row drawer-row-btn hairline-bottom"
@@ -150,6 +169,16 @@
 		z-index: 35;
 		width: 100%;
 		background-color: var(--bg-canvas);
+	}
+
+	@media (display-mode: standalone) {
+		.mobile-chrome {
+			padding-top: env(safe-area-inset-top, 0px);
+		}
+	}
+
+	:global(html[data-standalone='true']) .mobile-chrome {
+		padding-top: env(safe-area-inset-top, 0px);
 	}
 
 	.mobile-header {
@@ -263,7 +292,7 @@
 		top: 100%;
 		left: 0;
 		right: 0;
-		max-height: calc(100dvh - 104px - env(safe-area-inset-bottom, 0px));
+		max-height: calc(100dvh - 104px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
 		z-index: 35;
 		background-color: var(--bg-canvas);
 		border-bottom: 2px solid var(--accent-orange);

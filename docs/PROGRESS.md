@@ -19,6 +19,9 @@
 - [x] **Phase 4: Power & Viral Capabilities (1-to-Many Swarm, Text Sync, Live Media Preview, PWA Share Target)**
 - [x] **Phase 4 (Infrastructure) & Phase 5: Production Deployment, Hardening & Release Builds (`deploy/`, `docs/DEPLOYMENT.md`)**
 - [x] **Phase 4.5: Pre-Launch Hardening (`v1.0.0-rc1` → `v1.0.0` Ready)**
+- [x] **Version 2.0.0: Ultimate Global Engine Upgrade**
+- [x] **Version 2.0.0 Production Hardening**
+- [x] **Enterprise PWA Support (iOS, Android & Desktop)**
 
 ---
 
@@ -122,9 +125,17 @@
 - [x] `frontend/src/lib/engine/relay.ts`: Serialized Multi-File Queue transitions via `rxWriteChain` + `{ type: 'file_ready' }` ACK + mid-queue `resume_from` state recovery, eliminated the PQ handshake timeout race with deterministic `pq_active` confirmation, capped `pendingRxChunks` at `256` chunks with `PAUSE/RESUME` backpressure & 3s Swarm gap retries, wrapped `isStreaming` inside `try/finally`, sent 55s idle heartbeats while paused/active, and preserved pre-transfer mobile Keep-Alive across `startSenderSession`
 - [x] `frontend/src/lib/components/**`: Normalized `.seg-pill`/`.cap-pill`/`.qr-close-btn`/`.accent-kicker` to `font-weight: 500`, masked `(PORT 8080)` outside dev mode in `UtilityBar.svelte`, and enabled backdrop click-to-close on `MobileQrScanner.svelte`
 
+## Enterprise PWA Support (iOS, Android & Desktop) — `[x] Complete`
+- [x] `frontend/scripts/generate-icons.mjs` & `frontend/static/`: Generated exact ShareEngine logo PNG suite via `@resvg/resvg-js` (`icon-192.png`, `icon-512.png`, `icon-maskable-192.png` & `icon-maskable-512.png` with 80% safe-zone `#111111` padding, `apple-touch-icon.png` `180x180`, `favicon-32x32.png`) while preserving `icon.svg`
+- [x] `frontend/static/manifest.json` & `frontend/_headers`: Upgraded manifest (`id`, `start_url: "/?source=pwa"`, `display_override`, separated `"any"` vs `"maskable"` icons, `shortcuts` for Send/Receive/Text Sync, `share_target`, `file_handlers`) and ensured `/sw.js` `no-store` + `/manifest.json` `no-cache` headers
+- [x] `frontend/src/app.html`, `app.css`, `MobileShell.svelte`, `MobileHeader.svelte`, `MobileBottomBar.svelte` & `MobileFooter.svelte`: Added iOS/Android PWA meta tags, `viewport-fit=cover`, standalone `overscroll-behavior-y: none`, and `env(safe-area-inset-top/bottom)` padding
+- [x] `frontend/static/sw.js` & `offline.html`: Added versioned App Shell cache (`shareengine-app-v2.0.0`) with Network-First navigation fallback to Nike Monochrome `offline.html`, Cache-First `/_app/immutable/*`, Stale-While-Revalidate icons/manifest, excluded `/api/*`, `/ws/*`, `/wt/*`, `/__shareengine_stream/*`, graceful `SKIP_WAITING` update lifecycle, and preserved `REGISTER_STREAM` + `POST /share-target`
+- [x] `frontend/src/lib/stores/pwa.svelte.ts`, `PwaUpdateBanner.svelte`, `MobileInstallStrip.svelte`, `DesktopNav.svelte`, `DesktopShell.svelte`, `MobileHeader.svelte`, `MobileShell.svelte` & `+layout.svelte`: Added reactive PWA store, non-intrusive `NEW VERSION READY` update banner (suppressed mid-transfer), Desktop `INSTALL APP` nav pill, Mobile drawer `"Install App"` + dismissible strip + iOS Safari instruction sheet, `?tab=` shortcut handling, and `launchQueue` OS file-handler support
+
 ---
 
 ## Changelog
+- **2026-12-07 (Enterprise PWA Support):** Added complete iOS, Android & Desktop PWA support: exact logo icon pipeline (`@resvg/resvg-js`), upgraded `manifest.json` (`shortcuts`, `file_handlers`, `share_target`, separate maskable icons), safe-area/standalone iOS styling, `shareengine-app-v2.0.0` Service Worker with `offline.html` & `SKIP_WAITING` update lifecycle preserving stream downloads and Share Target, reactive `pwaStore`, `PwaUpdateBanner`, and platform-native install prompts/guides.
 - **2026-12-07 (`v2.0.0` Production Hardening):** Applied all pre-launch P0/P1/P2 audit fixes across `.gitignore`, systemd/Oracle deploy scripts, WebTransport rate limiting & origin/flush hardening, active-transfer heartbeat/TTL protection, deterministic Multi-File Queue & PQ handshakes, bounded `pendingRxChunks` & Swarm retries, Keep-Alive preservation, and UI polish (`14/14 cargo test`, `cargo build --release` zero warnings, `npm run check` & `npm run build` clean).
 - **2026-12-07 (`v2.0.0` Global Engine Upgrade):** Shipped HTTP/3 WebTransport QUIC relay (`webtransport.rs`), `/api/ice` Smart TURN fallback, Dead-Man's Switch room TTL & max downloads, background `transfer.worker.ts` + Web Locks + opt-in Mobile Keep-Alive, 4-tier OPFS zero-RAM `DiskSaver` (`opfs.worker.ts`), Post-Quantum Hybrid ML-KEM-768 + AES-256 encryption, true receiver-to-receiver Swarm P2P Mesh, live Pause/Resume & token-bucket bandwidth throttler, Multi-File Queue w/ selective download checkboxes, live 2-way E2EE Clipboard, device-only Transfer Receipts (`history.svelte.ts`), and native/jsQR Mobile QR Scanner (`camera=(self)`). Bumped versions to `2.0.0`.
 - **2026-12-06 (Phase 4 Production Deployment):** Hardened Rust backend (`usage.json` 60s + `SIGTERM`/`SIGINT` persistence, `ALLOWED_ORIGIN` strict CORS gating, `GET /api/stats` with optional `ADMIN_TOKEN`, Caddy `X-Forwarded-For` IP extraction), centralized frontend `VITE_API_URL`/`VITE_WS_URL` in `config.ts`, added `.env.example` and Cloudflare `_headers`, created `deploy/` infrastructure (`Caddyfile`, `shareengine.service`, `setup-oracle.sh`, `.env.production.example`), and wrote `docs/DEPLOYMENT.md`. Verified `cargo test` (7/7), `cargo build --release` (0 warnings), `npm run check`, and `npm run build`.

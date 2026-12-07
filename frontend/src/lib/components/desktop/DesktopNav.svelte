@@ -5,6 +5,7 @@
 	import ThemeToggle from '#lib/components/shared/ThemeToggle.svelte';
 	import UtilityBar from '#lib/components/shared/UtilityBar.svelte';
 	import { getShareUiContext, type WorkspaceTab } from '#lib/components/shared/ui-context.ts';
+	import { pwaStore } from '#lib/stores/pwa.svelte.ts';
 	import { roomStore } from '#lib/stores/room.svelte.ts';
 
 	const ui = getShareUiContext();
@@ -60,6 +61,15 @@
 			</div>
 
 			<div class="nav-status">
+				{#if !pwaStore.isStandalone && pwaStore.canInstall}
+					<button
+						type="button"
+						class="install-app-pill type-caption-sm"
+						onclick={() => void pwaStore.promptInstall()}
+					>
+						INSTALL APP
+					</button>
+				{/if}
 				<RouteBadge route={roomStore.activeRoute} showIpTag={ui.stealthMode} />
 				<ThemeToggle />
 			</div>
@@ -165,6 +175,28 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
+	}
+
+	.install-app-pill {
+		height: 34px;
+		padding: 0 14px;
+		border-radius: var(--rounded-full);
+		background-color: var(--bg-canvas);
+		color: var(--text-primary);
+		border: 1px solid var(--border-hairline);
+		letter-spacing: 0.03em;
+		white-space: nowrap;
+		cursor: pointer;
+		box-shadow: none;
+		transition: transform 100ms cubic-bezier(0.2, 0, 0, 1), background-color 100ms ease;
+	}
+
+	.install-app-pill:hover {
+		background-color: var(--bg-surface);
+	}
+
+	.install-app-pill:active {
+		transform: scale(0.97);
 	}
 
 	@media (max-width: 1024px) {

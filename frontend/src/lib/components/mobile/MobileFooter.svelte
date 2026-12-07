@@ -58,6 +58,7 @@
 		width: 100%;
 		background-color: var(--bg-canvas);
 		padding-top: var(--space-md);
+		padding-bottom: env(safe-area-inset-bottom, 0px);
 		display: flex;
 		flex-direction: column;
 	}

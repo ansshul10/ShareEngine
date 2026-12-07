@@ -71,7 +71,7 @@
 		background-color: var(--bg-canvas);
 		display: grid;
 		grid-template-columns: repeat(4, 1fr);
-		min-height: var(--mobile-bottom-height);
+		min-height: calc(var(--mobile-bottom-height) + env(safe-area-inset-bottom, 0px));
 		padding-bottom: env(safe-area-inset-bottom, 0px);
 		border-radius: var(--rounded-none);
 	}
