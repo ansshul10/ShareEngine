@@ -421,7 +421,7 @@ export class CryptoWorkerPool {
 
 		const count =
 			typeof navigator !== 'undefined' && navigator.hardwareConcurrency
-				? Math.min(Math.max(navigator.hardwareConcurrency, 2), 4)
+				? Math.min(Math.max(navigator.hardwareConcurrency, 2), 6)
 				: 2;
 
 		const initPromises: Promise<void>[] = [];

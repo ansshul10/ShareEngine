@@ -7,7 +7,8 @@ const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
 	{ urls: 'stun:stun.cloudflare.com:3478' }
 ];
 
-const PARALLEL_CHANNELS = 4;
+const PARALLEL_CHANNELS = 6;
+const CHANNEL_BUFFER_LOW_THRESHOLD = 256 * 1024;
 
 let cachedIceServers: RTCIceServer[] | null = null;
 let cachedIceExpiresAt = 0;
@@ -61,6 +62,7 @@ export class WebRtcTransport implements ChunkTransport {
 	private remoteDescSet = false;
 	private closed = false;
 	private openWaiters: (() => void)[] = [];
+	private bufferLowListener: (() => void) | null = null;
 	private callbacks: WebRtcCallbacks;
 	private role: 'sender' | 'receiver';
 
@@ -101,7 +103,8 @@ export class WebRtcTransport implements ChunkTransport {
 
 		if (role === 'sender') {
 			for (let i = 0; i < PARALLEL_CHANNELS; i++) {
-				const dc = this.pc.createDataChannel(`shareengine-${i}`, { ordered: true });
+				// Unordered reliable SCTP streams prevent Head-of-Line blocking; receiver reorders by chunkIndex
+				const dc = this.pc.createDataChannel(`shareengine-${i}`, { ordered: false });
 				this.bindDataChannel(dc);
 			}
 		} else {
@@ -113,6 +116,16 @@ export class WebRtcTransport implements ChunkTransport {
 
 	private bindDataChannel(dc: RTCDataChannel): void {
 		dc.binaryType = 'arraybuffer';
+		try {
+			dc.bufferedAmountLowThreshold = CHANNEL_BUFFER_LOW_THRESHOLD;
+		} catch {
+			// Ignore on environments with read-only threshold
+		}
+		dc.onbufferedamountlow = () => {
+			if (!this.closed) {
+				this.bufferLowListener?.();
+			}
+		};
 		this.channels.push(dc);
 
 		dc.onopen = () => {
@@ -304,15 +317,17 @@ export class WebRtcTransport implements ChunkTransport {
 		return Math.max(16 * 1024, Math.min(sctpMax - 128, 240 * 1024));
 	}
 
+	setBufferLowListener(cb: (() => void) | null): void {
+		this.bufferLowListener = cb;
+	}
+
 	getBufferedAmount(): number {
 		const open = this.getOpenChannels();
-		let maxBuffered = 0;
+		let totalBuffered = 0;
 		for (const dc of open) {
-			if (dc.bufferedAmount > maxBuffered) {
-				maxBuffered = dc.bufferedAmount;
-			}
+			totalBuffered += dc.bufferedAmount;
 		}
-		return maxBuffered;
+		return totalBuffered;
 	}
 
 	isOpen(): boolean {
@@ -325,12 +340,14 @@ export class WebRtcTransport implements ChunkTransport {
 
 	close(): void {
 		this.closed = true;
+		this.bufferLowListener = null;
 		for (const resolve of this.openWaiters.splice(0)) {
 			resolve();
 		}
 		for (const dc of this.channels) {
 			dc.onopen = null;
 			dc.onmessage = null;
+			dc.onbufferedamountlow = null;
 			dc.onclose = null;
 			try {
 				dc.close();

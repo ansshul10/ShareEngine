@@ -4,9 +4,11 @@ import { createBLAKE3, type IHasher } from 'hash-wasm';
 const INITIAL_CHUNK_SIZE = 60 * 1024;
 const P2P_MAX_CHUNK_SIZE = 240 * 1024;
 const LAN_MAX_CHUNK_SIZE = 512 * 1024;
-const HIGH_WATER_MARK = 2 * 1024 * 1024;
-const LOW_WATER_MARK = 512 * 1024;
+const HIGH_WATER_MARK = 6 * 1024 * 1024;
+const LOW_WATER_MARK = 2 * 1024 * 1024;
 const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024;
+const THROUGHPUT_SCALE_WINDOW_MS = 400;
+const ENCRYPT_PIPELINE_DEPTH = 4;
 
 const IV_LENGTH = 12;
 const HEADER_LENGTH = 4;
@@ -265,7 +267,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 
 		const now = performance.now();
 		const windowElapsedMs = now - windowStart;
-		if (windowElapsedMs >= 1000) {
+		if (windowElapsedMs >= THROUGHPUT_SCALE_WINDOW_MS) {
 			const bps = (windowBytes / windowElapsedMs) * 1000;
 			if (
 				bps > THROUGHPUT_SCALE_THRESHOLD_BPS &&
@@ -278,12 +280,34 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			windowBytes = 0;
 		}
 
-		const end = Math.min(offset + chunkSize, msg.file.size);
-		const plainBuffer = await msg.file.slice(offset, end).arrayBuffer();
-		const plainLen = plainBuffer.byteLength;
+		const batchTarget = speedCapMBps > 0 ? 1 : ENCRYPT_PIPELINE_DEPTH;
+		const slices: {
+			chunkIndex: number;
+			end: number;
+			readPromise: Promise<ArrayBuffer>;
+		}[] = [];
+		let batchOffset = offset;
+		let batchChunkIdx = chunkIndex;
+		while (slices.length < batchTarget && batchOffset < msg.file.size) {
+			const end = Math.min(batchOffset + chunkSize, msg.file.size);
+			slices.push({
+				chunkIndex: batchChunkIdx,
+				end,
+				readPromise: msg.file.slice(batchOffset, end).arrayBuffer()
+			});
+			batchOffset = end;
+			batchChunkIdx++;
+		}
 
-		// Token-bucket rate limit check (unthrottled inside Worker thread)
-		if (speedCapMBps > 0) {
+		const plainBuffers = await Promise.all(slices.map((s) => s.readPromise));
+		if (aborted) {
+			workerSelf.postMessage({ type: 'aborted' });
+			return;
+		}
+
+		// Apply token-bucket pacing on single-slice batches when speed limit is active
+		if (speedCapMBps > 0 && plainBuffers.length > 0) {
+			const pacedBytes = plainBuffers[0].byteLength;
 			const limitBps = speedCapMBps * 1024 * 1024;
 			const bucketMax = Math.max(limitBps * 0.5, P2P_MAX_CHUNK_SIZE);
 			while (!aborted && !paused && speedCapMBps > 0) {
@@ -291,25 +315,34 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				const elapsedSec = Math.max(0, (t - lastBucketRefill) / 1000);
 				lastBucketRefill = t;
 				bucketBytes = Math.min(bucketMax, bucketBytes + elapsedSec * (speedCapMBps * 1024 * 1024));
-				if (bucketBytes >= plainLen) {
-					bucketBytes -= plainLen;
+				if (bucketBytes >= pacedBytes) {
+					bucketBytes -= pacedBytes;
 					break;
 				}
-				const deficit = plainLen - bucketBytes;
+				const deficit = pacedBytes - bucketBytes;
 				const waitMs = Math.max(4, Math.min(100, Math.ceil((deficit / (speedCapMBps * 1024 * 1024)) * 1000)));
 				await waitForWake(waitMs);
 			}
+			if (aborted) {
+				workerSelf.postMessage({ type: 'aborted' });
+				return;
+			}
 		}
 
-		let hashedNewChunk = false;
-		if (chunkIndex > highestHashed) {
-			hasher.update(new Uint8Array(plainBuffer));
-			highestHashed = chunkIndex;
-			hashedNewChunk = true;
+		const hashedFlags: boolean[] = new Array(slices.length).fill(false);
+		const encryptJobs: Promise<ArrayBuffer>[] = new Array(slices.length);
+		for (let i = 0; i < slices.length; i++) {
+			const slice = slices[i];
+			const plainBuf = plainBuffers[i];
+			if (slice.chunkIndex > highestHashed) {
+				hasher.update(new Uint8Array(plainBuf));
+				highestHashed = slice.chunkIndex;
+				hashedFlags[i] = true;
+			}
+			encryptJobs[i] = encryptPayload(key, slice.chunkIndex, plainBuf, shouldCompress);
 		}
 
-		const encryptedBuffer = await encryptPayload(key, chunkIndex, plainBuffer, shouldCompress);
-
+		const encryptedBuffers = await Promise.all(encryptJobs);
 		if (aborted) {
 			workerSelf.postMessage({ type: 'aborted' });
 			return;
@@ -318,24 +351,28 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			throw new Error('Transport closed during encryption.');
 		}
 
-		offset = end;
-		windowBytes += plainLen;
-		bufferedAmount += encryptedBuffer.byteLength;
+		for (let i = 0; i < slices.length; i++) {
+			const slice = slices[i];
+			const plainLen = plainBuffers[i].byteLength;
+			const encryptedBuffer = encryptedBuffers[i];
+			offset = slice.end;
+			windowBytes += plainLen;
+			bufferedAmount += encryptedBuffer.byteLength;
 
-		workerSelf.postMessage(
-			{
-				type: 'chunk_ready',
-				chunkIndex,
-				plainBytesInChunk: plainLen,
-				totalPlainBytesSent: offset,
-				chunkSize,
-				hashedNewChunk,
-				buffer: encryptedBuffer
-			},
-			[encryptedBuffer]
-		);
-
-		chunkIndex++;
+			workerSelf.postMessage(
+				{
+					type: 'chunk_ready',
+					chunkIndex: slice.chunkIndex,
+					plainBytesInChunk: plainLen,
+					totalPlainBytesSent: offset,
+					chunkSize,
+					hashedNewChunk: hashedFlags[i],
+					buffer: encryptedBuffer
+				},
+				[encryptedBuffer]
+			);
+		}
+		chunkIndex = batchChunkIdx;
 	}
 
 	const digest = hasher.digest('hex');

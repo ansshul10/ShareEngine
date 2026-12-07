@@ -215,7 +215,9 @@ let pqResolveWaiters: (() => void)[] = [];
 let activeTextKeyRaw: ArrayBuffer | null = null;
 
 // Receiver ordered assembly state
-const MAX_PENDING_RX_CHUNKS = 256;
+const MAX_PENDING_RX_CHUNKS = 512;
+const RX_PAUSE_RESUME_WATERMARK = 128;
+const RX_WRITE_COALESCE_BYTES = 2 * 1024 * 1024; // 2 MB coalesced disk + BLAKE3 batching
 let nextWriteIndex = 0;
 let pendingRxChunks = new Map<number, ArrayBuffer>();
 let rxWriteChain: Promise<void> = Promise.resolve();
@@ -1939,29 +1941,53 @@ function openReceiverSocket(
 				}
 
 				while (pendingRxChunks.has(nextWriteIndex)) {
-					const orderedBuf = pendingRxChunks.get(nextWriteIndex)!;
-					pendingRxChunks.delete(nextWriteIndex);
-					if (pendingGapChunkRequested === nextWriteIndex) {
-						pendingGapChunkRequested = -1;
-						lastGapRequestedAt = 0;
+					const readyBatch: ArrayBuffer[] = [];
+					let batchBytes = 0;
+
+					while (pendingRxChunks.has(nextWriteIndex)) {
+						const orderedBuf = pendingRxChunks.get(nextWriteIndex)!;
+						pendingRxChunks.delete(nextWriteIndex);
+						if (pendingGapChunkRequested === nextWriteIndex) {
+							pendingGapChunkRequested = -1;
+							lastGapRequestedAt = 0;
+						}
+						readyBatch.push(orderedBuf);
+						batchBytes += orderedBuf.byteLength;
+						nextWriteIndex++;
+						if (batchBytes >= RX_WRITE_COALESCE_BYTES) {
+							break;
+						}
 					}
 
-					const plainBytes = orderedBuf.byteLength;
+					let mergedBuf: ArrayBuffer;
+					if (readyBatch.length === 1) {
+						mergedBuf = readyBatch[0];
+					} else {
+						const merged = new Uint8Array(batchBytes);
+						let pos = 0;
+						for (const chunk of readyBatch) {
+							merged.set(new Uint8Array(chunk), pos);
+							pos += chunk.byteLength;
+						}
+						mergedBuf = merged.buffer;
+					}
 
-					await activeCryptoPool.updateHash(orderedBuf.slice(0));
 					if (activePreviewer) {
-						activePreviewer.appendChunk(orderedBuf);
+						activePreviewer.appendChunk(mergedBuf);
 						transferStore.previewUnsupported = activePreviewer.isUnsupported;
 					}
 
-					await activeSaver.writeChunk(orderedBuf);
+					const hashCopy = mergedBuf.slice(0);
+					await Promise.all([
+						activeCryptoPool.updateHash(hashCopy),
+						activeSaver.writeChunk(mergedBuf)
+					]);
 
-					transferStore.lastContiguousChunkIndex = nextWriteIndex;
-					nextWriteIndex++;
-					transferStore.chunksTransferred++;
-					transferStore.bytesTransferred += plainBytes;
+					transferStore.lastContiguousChunkIndex = nextWriteIndex - 1;
+					transferStore.chunksTransferred += readyBatch.length;
+					transferStore.bytesTransferred += batchBytes;
 					if (rxQueueActive) {
-						transferStore.queueBytesCompleted += plainBytes;
+						transferStore.queueBytesCompleted += batchBytes;
 						speed.update(
 							transferStore.queueBytesCompleted,
 							Math.max(transferStore.queueTotalBytes, transferStore.queueBytesCompleted)
@@ -1974,7 +2000,7 @@ function openReceiverSocket(
 					}
 				}
 
-				if (rxPausedByBackpressure && pendingRxChunks.size <= 64) {
+				if (rxPausedByBackpressure && pendingRxChunks.size <= RX_PAUSE_RESUME_WATERMARK) {
 					rxPausedByBackpressure = false;
 					if (!transferStore.isPaused) {
 						sendSignal({ type: 'resume' });
