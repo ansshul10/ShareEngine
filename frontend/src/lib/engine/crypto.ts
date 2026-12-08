@@ -159,6 +159,146 @@ export async function unwrapSessionKeyWithPq(
 	return crypto.subtle.decrypt({ name: 'AES-GCM', iv }, wrappingKey, ciphertext);
 }
 
+/**
+ * Derives an AES-256-GCM key exclusively for authenticating & encrypting WebRTC
+ * signaling payloads (SDP offers/answers & ICE candidates) before they touch
+ * the Rust signaling relay.
+ */
+export async function deriveSignalingKey(
+	urlRawKey: ArrayBuffer,
+	roomPin: string
+): Promise<CryptoKey> {
+	const hkdfKey = await crypto.subtle.importKey('raw', urlRawKey, 'HKDF', false, ['deriveKey']);
+	const salt = new TextEncoder().encode(`shareengine-v3-sig:${roomPin}`);
+	const info = new TextEncoder().encode('webrtc-signaling-aead-v3');
+	return crypto.subtle.deriveKey(
+		{
+			name: 'HKDF',
+			hash: 'SHA-256',
+			salt: salt as BufferSource,
+			info: info as BufferSource
+		},
+		hkdfKey,
+		{ name: 'AES-GCM', length: 256 },
+		false,
+		['encrypt', 'decrypt']
+	);
+}
+
+export async function sealSignalingPayload(
+	sigKey: CryptoKey,
+	aadText: string,
+	payload: unknown
+): Promise<string> {
+	const iv = crypto.getRandomValues(new Uint8Array(IV_LENGTH));
+	const encoded = new TextEncoder().encode(JSON.stringify(payload));
+	const aad = new TextEncoder().encode(aadText);
+	const cipher = await crypto.subtle.encrypt(
+		{ name: 'AES-GCM', iv, additionalData: aad as BufferSource },
+		sigKey,
+		encoded
+	);
+	const out = new Uint8Array(IV_LENGTH + cipher.byteLength);
+	out.set(iv, 0);
+	out.set(new Uint8Array(cipher), IV_LENGTH);
+	return toBase64Url(out);
+}
+
+export async function unsealSignalingPayload<T>(
+	sigKey: CryptoKey,
+	aadText: string,
+	sealedB64: string
+): Promise<T> {
+	const combined = fromBase64Url(sealedB64);
+	if (combined.byteLength < IV_LENGTH + GCM_TAG_LENGTH) {
+		throw new Error('Malformed sealed WebRTC signaling envelope.');
+	}
+	const iv = combined.subarray(0, IV_LENGTH);
+	const ciphertext = combined.subarray(IV_LENGTH);
+	const aad = new TextEncoder().encode(aadText);
+	const plainBuf = await crypto.subtle.decrypt(
+		{ name: 'AES-GCM', iv, additionalData: aad as BufferSource },
+		sigKey,
+		ciphertext
+	);
+	return JSON.parse(new TextDecoder().decode(plainBuf)) as T;
+}
+
+/**
+ * Derives an HMAC-SHA256 authentication key mixing the classical session key
+ * with the ML-KEM-768 shared secret for DTLS fingerprint binding over PeerSlots.
+ */
+export async function deriveDtlsBindAuthKey(
+	classicalKeyRaw: ArrayBuffer,
+	pqSharedSecret: Uint8Array,
+	roomPin: string
+): Promise<CryptoKey> {
+	const classicalBytes = new Uint8Array(classicalKeyRaw);
+	const ikm = new Uint8Array(classicalBytes.byteLength + pqSharedSecret.byteLength);
+	ikm.set(classicalBytes, 0);
+	ikm.set(pqSharedSecret, classicalBytes.byteLength);
+
+	const hkdfKey = await crypto.subtle.importKey('raw', ikm as BufferSource, 'HKDF', false, [
+		'deriveKey'
+	]);
+	const salt = new TextEncoder().encode(`shareengine-v3-dtls-bind:${roomPin}`);
+	const info = new TextEncoder().encode('dtls-fingerprint-bind-v3');
+	return crypto.subtle.deriveKey(
+		{
+			name: 'HKDF',
+			hash: 'SHA-256',
+			salt: salt as BufferSource,
+			info: info as BufferSource
+		},
+		hkdfKey,
+		{ name: 'HMAC', hash: 'SHA-256', length: 256 },
+		false,
+		['sign', 'verify']
+	);
+}
+
+/**
+ * Extracts normalized uppercase SDP DTLS fingerprints sorted canonically so
+ * multi-media or bundled m-lines produce identical peer digests.
+ */
+export function extractDtlsFingerprint(sdp: string): string {
+	const matches: string[] = [];
+	const re = /^a=fingerprint:([^\r\n]+)/gim;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(sdp)) !== null) {
+		matches.push(m[1].trim().toUpperCase());
+	}
+	if (matches.length === 0) return '';
+	return Array.from(new Set(matches)).sort().join('|');
+}
+
+export async function signDtlsBindProof(
+	authKey: CryptoKey,
+	pcIndex: number,
+	fpSender: string,
+	fpReceiver: string
+): Promise<string> {
+	const msg = new TextEncoder().encode(`dtls-bind|${pcIndex}|${fpSender}|${fpReceiver}`);
+	const sig = await crypto.subtle.sign('HMAC', authKey, msg as BufferSource);
+	return toBase64Url(new Uint8Array(sig));
+}
+
+export async function verifyDtlsBindProof(
+	authKey: CryptoKey,
+	pcIndex: number,
+	fpSender: string,
+	fpReceiver: string,
+	proofB64: string
+): Promise<boolean> {
+	try {
+		const sig = fromBase64Url(proofB64);
+		const msg = new TextEncoder().encode(`dtls-bind|${pcIndex}|${fpSender}|${fpReceiver}`);
+		return await crypto.subtle.verify('HMAC', authKey, sig as BufferSource, msg as BufferSource);
+	} catch {
+		return false;
+	}
+}
+
 export function decodeHashKeyBytes(hashStr: string): Uint8Array<ArrayBuffer> {
 	const bytes = fromBase64Url(hashStr);
 	if (bytes.byteLength !== 32) {

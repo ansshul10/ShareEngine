@@ -9,9 +9,11 @@ export const AAD_LENGTH = CHUNK_INDEX_BYTES + BYTE_OFFSET_BYTES + FLAG_BYTES; //
 export const WIRE_HEADER_LENGTH = AAD_LENGTH + SALT_LENGTH; // 21 bytes
 export const GCM_TAG_LENGTH = 16;
 export const WIRE_MIN_FRAME_BYTES = WIRE_HEADER_LENGTH + GCM_TAG_LENGTH; // 37 bytes
+export const RAW_LAN_HEADER_LENGTH = AAD_LENGTH; // 13 bytes: [chunkIndex(4B) | byteOffset(8B) | flags(1B)]
 
 export const FLAG_RAW = 0x00;
 export const FLAG_DEFLATE = 0x01;
+export const FLAG_DTLS_NATIVE = 0x04;
 
 const SKIP_COMPRESSION_EXTENSIONS = new Set([
 	'mp4',
@@ -169,5 +171,56 @@ export async function decryptWireFrame(
 	const exact = new Uint8Array(inflated.byteLength);
 	exact.set(inflated);
 	return { chunkIndex, byteOffset, data: exact.buffer };
+}
+
+/**
+ * Encodes a v3.0 DTLS-Native 13-byte frame header directly into `targetView` with
+ * ZERO heap allocation or payload memcpy:
+ *   [0..4]  Uint32BE chunkIndex
+ *   [4..12] BigUint64BE exact byteOffset
+ *   [12]    flags (0x04 = FLAG_DTLS_NATIVE)
+ */
+export function encodeRawLanFrameHeader(
+	targetView: Uint8Array,
+	chunkIndex: number,
+	byteOffset: number,
+	flags = FLAG_DTLS_NATIVE
+): void {
+	if (targetView.byteLength < RAW_LAN_HEADER_LENGTH) {
+		throw new Error('Target view too small for v3.0 13-byte LAN header.');
+	}
+	const view = new DataView(targetView.buffer, targetView.byteOffset, RAW_LAN_HEADER_LENGTH);
+	view.setUint32(0, chunkIndex >>> 0, false);
+	view.setBigUint64(4, BigInt(Math.max(0, Math.trunc(byteOffset))), false);
+	targetView[12] = flags;
+}
+
+/**
+ * Decodes a v3.0 DTLS-Native frame returning `{ chunkIndex, byteOffset, flags, payloadView }`
+ * as a zero-copy Uint8Array subarray over `buffer`.
+ */
+export function decodeRawLanFrame(buffer: ArrayBuffer): {
+	chunkIndex: number;
+	byteOffset: number;
+	flags: number;
+	payloadView: Uint8Array;
+} {
+	if (buffer.byteLength < RAW_LAN_HEADER_LENGTH) {
+		throw new Error('Corrupted v3.0 LAN frame: shorter than 13-byte header.');
+	}
+	const bytes = new Uint8Array(buffer);
+	const view = new DataView(buffer);
+	const chunkIndex = view.getUint32(0, false);
+	const byteOffset = Number(view.getBigUint64(4, false));
+	const flags = bytes[12];
+	if (flags !== FLAG_DTLS_NATIVE) {
+		throw new Error(`Invalid v3.0 DTLS-Native flag: ${flags}`);
+	}
+	return {
+		chunkIndex,
+		byteOffset,
+		flags,
+		payloadView: bytes.subarray(RAW_LAN_HEADER_LENGTH)
+	};
 }
 

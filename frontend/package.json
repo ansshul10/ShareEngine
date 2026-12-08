@@ -1,6 +1,6 @@
 {
 	"name": "frontend",
-	"version": "2.3.3",
+	"version": "3.0.0",
 	"private": true,
 	"type": "module",
 	"imports": {
@@ -13,6 +13,7 @@
 		"preview": "wrangler dev --port 4173",
 		"prepare": "svelte-kit sync || echo ''",
 		"generate:icons": "node scripts/generate-icons.mjs",
+		"test": "node --test src/lib/engine/__tests__/hyperlan.v3.test.ts",
 		"check": "wrangler types --check --include-main-module=false && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"gen": "wrangler types --include-main-module=false"

@@ -39,6 +39,9 @@ class RoomStore {
 	swarmMode = $state<boolean>(false);
 	swarmPeerCount = $state<number>(0);
 	pqProtected = $state<boolean>(false);
+	pqDoubleLock = $state<boolean>(false);
+	dtlsNativeActive = $state<boolean>(false);
+	sabActive = $state<boolean>(false);
 	ttlSecs = $state<number>(900);
 	maxDownloads = $state<number | null>(null);
 	keepAliveEnabled = $state<boolean>(false);
@@ -72,6 +75,8 @@ class RoomStore {
 		this.swarmMode = false;
 		this.swarmPeerCount = 0;
 		this.pqProtected = false;
+		this.dtlsNativeActive = false;
+		this.sabActive = false;
 		this.multiFileMode = 'queue';
 		this.queueFiles = [];
 		this.selectedFileIds = [];

@@ -17,6 +17,7 @@
 		activeTab: 'send',
 		stealthMode: false,
 		swarmMode: false,
+		pqDoubleLock: false,
 		passwordEnabled: false,
 		roomPassword: '',
 		burnAfterRead: false,
@@ -56,6 +57,7 @@
 						burnAfterRead: ui.burnAfterRead,
 						stealthMode: ui.stealthMode,
 						swarmMode: ui.swarmMode,
+						pqDoubleLock: ui.pqDoubleLock,
 						password: ui.passwordEnabled ? ui.roomPassword : '',
 						ttlSecs: ui.ttlSecs,
 						maxDownloads: ui.maxDownloads
@@ -79,6 +81,7 @@
 							burnAfterRead: ui.burnAfterRead,
 							stealthMode: ui.stealthMode,
 							swarmMode: ui.swarmMode,
+							pqDoubleLock: ui.pqDoubleLock,
 							password: ui.passwordEnabled ? ui.roomPassword : '',
 							ttlSecs: ui.ttlSecs,
 							maxDownloads: ui.maxDownloads
@@ -99,6 +102,7 @@
 							burnAfterRead: ui.burnAfterRead,
 							stealthMode: ui.stealthMode,
 							swarmMode: ui.swarmMode,
+							pqDoubleLock: ui.pqDoubleLock,
 							password: ui.passwordEnabled ? ui.roomPassword : '',
 							ttlSecs: ui.ttlSecs,
 							maxDownloads: ui.maxDownloads

@@ -6,6 +6,7 @@ export interface ShareUiState {
 	activeTab: WorkspaceTab;
 	stealthMode: boolean;
 	swarmMode: boolean;
+	pqDoubleLock: boolean;
 	passwordEnabled: boolean;
 	roomPassword: string;
 	burnAfterRead: boolean;

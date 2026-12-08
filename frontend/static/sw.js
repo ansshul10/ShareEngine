@@ -1,11 +1,11 @@
 /* ShareEngine Enterprise Service Worker
- * - Versioned App Shell Cache (shareengine-app-v2.3.3)
+ * - Versioned App Shell Cache (shareengine-app-v3.0.0)
  * - Virtual Streaming Downloads (/__shareengine_stream/* + REGISTER_STREAM ACK)
  * - OS Share Target Interception (POST /share-target + CLAIM_SHARED_PAYLOAD)
- * - Graceful SKIP_WAITING update lifecycle (zero mid-transfer interruptions)
+ * - Graceful SKIP_WAITING update lifecycle & COOP/COEP header parity
  */
 
-const CACHE_NAME = 'shareengine-app-v2.3.3';
+const CACHE_NAME = 'shareengine-app-v3.0.0';
 const PRECACHE_URLS = [
 	'/offline.html',
 	'/manifest.json',
@@ -13,7 +13,12 @@ const PRECACHE_URLS = [
 	'/favicon-32x32.png',
 	'/icon-192.png',
 	'/icon-512.png',
-	'/apple-touch-icon.png'
+	'/apple-touch-icon.png',
+	'/fonts/bebas-neue-latin-400.woff2',
+	'/fonts/inter-latin-400.woff2',
+	'/fonts/inter-latin-500.woff2',
+	'/fonts/inter-latin-600.woff2',
+	'/fonts/inter-latin-700.woff2'
 ];
 
 const STATIC_SHELL_PATHS = new Set([
@@ -25,8 +30,20 @@ const STATIC_SHELL_PATHS = new Set([
 	'/icon-maskable-192.png',
 	'/icon-maskable-512.png',
 	'/apple-touch-icon.png',
-	'/offline.html'
+	'/offline.html',
+	'/fonts/bebas-neue-latin-400.woff2',
+	'/fonts/inter-latin-400.woff2',
+	'/fonts/inter-latin-500.woff2',
+	'/fonts/inter-latin-600.woff2',
+	'/fonts/inter-latin-700.woff2'
 ]);
+
+function withCoepHeaders(baseHeaders) {
+	const headers = new Headers(baseHeaders || undefined);
+	headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
+	headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+	return headers;
+}
 
 const streamRegistry = new Map();
 let pendingSharedPayload = null;
@@ -37,7 +54,7 @@ async function cacheCleanEntry(cache, url) {
 		if (!response || !response.ok) return;
 		if (response.redirected) {
 			const body = await response.arrayBuffer();
-			const headers = new Headers(response.headers);
+			const headers = withCoepHeaders(response.headers);
 			await cache.put(
 				url,
 				new Response(body, {
@@ -124,7 +141,7 @@ self.addEventListener('message', (event) => {
 
 	const safeName = String(data.fileName || 'download.bin').replace(/["\\\r\n]/g, '_');
 	const encodedName = encodeURIComponent(data.fileName || 'download.bin');
-	const headers = new Headers({
+	const headers = withCoepHeaders({
 		'Content-Type': data.mimeType || 'application/octet-stream',
 		'Content-Disposition': `attachment; filename="${safeName}"; filename*=UTF-8''${encodedName}`,
 		'Cache-Control': 'no-store'
@@ -189,7 +206,10 @@ self.addEventListener('fetch', (event) => {
 				} catch {
 					// Ignore malformed share target form payloads
 				}
-				return Response.redirect('/?shared=1', 303);
+				return new Response(null, {
+					status: 303,
+					headers: withCoepHeaders({ Location: '/?shared=1' })
+				});
 			})()
 		);
 		return;
@@ -229,18 +249,18 @@ self.addEventListener('fetch', (event) => {
 				} catch {
 					const cachedOffline = await caches.match('/offline.html');
 					if (cachedOffline) {
-						if (cachedOffline.redirected) {
+						if (cachedOffline.redirected || !cachedOffline.headers.get('Cross-Origin-Embedder-Policy')) {
 							return new Response(cachedOffline.body, {
 								status: cachedOffline.status,
 								statusText: cachedOffline.statusText,
-								headers: cachedOffline.headers
+								headers: withCoepHeaders(cachedOffline.headers)
 							});
 						}
 						return cachedOffline;
 					}
 					return new Response('Offline — reconnect to transfer.', {
 						status: 503,
-						headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+						headers: withCoepHeaders({ 'Content-Type': 'text/plain; charset=utf-8' })
 					});
 				}
 			})()

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import EngineTelemetryDrawer from '#lib/components/shared/EngineTelemetryDrawer.svelte';
 	import HairlineRow from '#lib/components/shared/HairlineRow.svelte';
 	import PillButton from '#lib/components/shared/PillButton.svelte';
 	import PinDisplay from '#lib/components/shared/PinDisplay.svelte';
@@ -271,7 +272,15 @@
 		<HairlineRow
 			compact
 			label="Encryption"
-			value={roomStore.pqProtected ? 'PQ ML-KEM-768' : roomStore.passwordProtected ? 'AES-GCM + PBKDF2' : 'AES-GCM 256'}
+			value={roomStore.dtlsNativeActive
+				? 'DTLS-NATIVE E2EE (PQ-BOUND)'
+				: roomStore.pqDoubleLock && roomStore.activeRoute === 'LOCAL LAN'
+					? 'PQ DOUBLE-LOCK (2x AES-GCM)'
+					: roomStore.pqProtected
+						? 'PQ ML-KEM-768'
+						: roomStore.passwordProtected
+							? 'AES-GCM + PBKDF2'
+							: 'AES-GCM 256'}
 			valueTone="signal"
 		/>
 		<HairlineRow
@@ -294,6 +303,10 @@
 			valueTone={roomStore.burnAfterRead ? 'alert' : 'mute'}
 		/>
 	</div>
+
+	{#if roomStore.roomType === 'file'}
+		<EngineTelemetryDrawer />
+	{/if}
 
 	{#if roomStore.status === 'done' || roomStore.status === 'error'}
 		<PillButton variant="primary" fullWidth onclick={() => void resetAllState()}>

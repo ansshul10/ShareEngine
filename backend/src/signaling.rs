@@ -211,21 +211,30 @@ pub enum ControlMessage {
     Heartbeat,
     TransferComplete,
     WebrtcOffer {
-        sdp: String,
+        #[serde(default)]
+        sdp: Option<String>,
+        #[serde(default)]
+        sdp_enc: Option<String>,
         #[serde(default)]
         target_peer_id: Option<String>,
         #[serde(default)]
         from_peer_id: Option<String>,
     },
     WebrtcAnswer {
-        sdp: String,
+        #[serde(default)]
+        sdp: Option<String>,
+        #[serde(default)]
+        sdp_enc: Option<String>,
         #[serde(default)]
         target_peer_id: Option<String>,
         #[serde(default)]
         from_peer_id: Option<String>,
     },
     IceCandidate {
-        candidate: serde_json::Value,
+        #[serde(default)]
+        candidate: Option<serde_json::Value>,
+        #[serde(default)]
+        cand_enc: Option<String>,
         #[serde(default)]
         target_peer_id: Option<String>,
         #[serde(default)]

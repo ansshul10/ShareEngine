@@ -12,17 +12,22 @@ import {
 	decapsulatePqSecret,
 	decodeHashKeyBytes,
 	decryptTextPayload,
+	deriveDtlsBindAuthKey,
 	derivePqHybridSessionKey,
+	deriveSignalingKey,
 	encapsulatePqSecret,
 	encryptTextPayload,
 	generateKey,
 	generatePqKeyPair,
+	sealSignalingPayload,
+	unsealSignalingPayload,
 	unwrapMasterKeyWithPassword,
 	unwrapSessionKeyWithPq,
 	wrapMasterKeyWithPassword,
 	wrapSessionKeyWithPq,
 	type PqKeyPair
 } from '#lib/engine/crypto.ts';
+import { FLAG_DTLS_NATIVE, RAW_LAN_HEADER_LENGTH } from '#lib/engine/wireFrame.ts';
 import {
 	isMobileKeepAliveActive,
 	startMobileKeepAlive,
@@ -43,8 +48,11 @@ import { RelayWireSocket, supportsWebTransport } from '#lib/engine/transport.ts'
 import { acquireWakeLock, releaseWakeLock } from '#lib/engine/wakelock.ts';
 import {
 	fetchIceServers,
+	getLocalDeviceCapabilities,
 	getRecommendedWebRtcPoolSize,
-	WebRtcTransport
+	WebRtcTransport,
+	type LanStatsTelemetry,
+	type PeerCapabilities
 } from '#lib/engine/webrtc.ts';
 import type { ZipInputEntry } from '#lib/workers/zip.worker.ts';
 import { historyStore } from '#lib/stores/history.svelte.ts';
@@ -101,7 +109,9 @@ interface ControlEnvelope {
 	byte_offset?: number;
 	chunks?: number[];
 	sdp?: string;
+	sdp_enc?: string;
 	candidate?: RTCIceCandidateInit;
+	cand_enc?: string;
 	pcIndex?: number;
 	pc_index?: number;
 	route?: ActiveRoute;
@@ -110,6 +120,9 @@ interface ControlEnvelope {
 	pq_ciphertext?: string;
 	pq_active?: boolean;
 	wrapped_session_key?: string;
+	caps?: PeerCapabilities;
+	dtls_double_lock?: boolean;
+	active?: boolean;
 	seq?: number;
 	paused?: boolean;
 	maxMbps?: number | null;
@@ -225,9 +238,94 @@ let onReceiverDownloadActivated: (() => void) | null = null;
 let classicalSessionKeyRaw: ArrayBuffer | null = null;
 let pqCandidateKeyRaw: ArrayBuffer | null = null;
 let activeTransferKeyRaw: ArrayBuffer | null = null;
+let activeSignalingKey: CryptoKey | null = null;
+let activeDtlsAuthKey: CryptoKey | null = null;
 let rxPqKeyPair: PqKeyPair | null = null;
 let pqHandshakeDone = false;
 let pqResolveWaiters: (() => void)[] = [];
+
+// v3.0 capability negotiation & DTLS-Native state
+let remoteCaps: PeerCapabilities = { proto: 2, dtlsNative: false, maxPcs: 3, sab: false };
+let remotePqDoubleLock = false;
+let peerCapsKnown = false;
+let peerCapsWaiters: (() => void)[] = [];
+let outRtcSigSeq = 0;
+let lastInRtcSigSeq = 0;
+let rtcSigSendChain: Promise<void> = Promise.resolve();
+let receiverDtlsNativeArmed = false;
+
+function resolvePeerCapsWaiters(): void {
+	while (peerCapsWaiters.length > 0) {
+		peerCapsWaiters.shift()?.();
+	}
+}
+
+function waitForPeerCaps(timeoutMs = 200): Promise<void> {
+	if (peerCapsKnown) return Promise.resolve();
+	return new Promise((resolve) => {
+		let done = false;
+		const timer = setTimeout(() => {
+			if (!done) {
+				done = true;
+				resolve();
+			}
+		}, timeoutMs);
+		peerCapsWaiters.push(() => {
+			if (!done) {
+				done = true;
+				clearTimeout(timer);
+				resolve();
+			}
+		});
+	});
+}
+
+function applyStatsTelemetry(stats: LanStatsTelemetry): void {
+	const t = transferStore.telemetry;
+	t.dtlsCipher = stats.dtlsCipher;
+	t.networkType = stats.networkType;
+	t.activePcs = stats.activePcs;
+	t.chunkBytes = stats.chunkBytes;
+	t.rttMs = stats.rttMs;
+	t.packetsDiscarded = stats.packetsDiscarded;
+	t.activeMode = roomStore.dtlsNativeActive
+		? 'DTLS-NATIVE E2EE'
+		: roomStore.pqDoubleLock && roomStore.activeRoute === 'LOCAL LAN'
+			? 'PQ DOUBLE-LOCK'
+			: 'AES-GCM 256';
+	t.allocMode = roomStore.sabActive ? 'SAB RING' : 'POOL ZERO-GC';
+
+	if (directOpfsPaused || t.ringQueuedBytes >= 24 * 1024 * 1024) {
+		t.bottleneck = 'RECEIVER DISK';
+	} else if (
+		t.rttMs > 30 ||
+		t.packetsDiscarded > 5 ||
+		(stats.maxSlotBufferedBytes > 1024 * 1024 &&
+			stats.maxSlotBufferedBytes > Math.max(512 * 1024, stats.minSlotBufferedBytes) * 3)
+	) {
+		t.bottleneck = 'SCTP CWND';
+	} else if (
+		t.backpressureStallMs >= 250 &&
+		stats.totalBufferedBytes >= stats.totalHeadroomBytes * 0.55 &&
+		t.rttMs < 15 &&
+		t.packetsDiscarded === 0
+	) {
+		t.bottleneck = 'PHY LINK';
+	} else if (t.cryptoMs >= 200 && stats.totalBufferedBytes < 1024 * 1024) {
+		t.bottleneck = 'CRYPTO CPU';
+	} else if (t.diskReadMs >= 200 && stats.totalBufferedBytes < 1024 * 1024) {
+		t.bottleneck = 'SENDER DISK';
+	} else {
+		t.bottleneck = 'OPTIMAL';
+	}
+}
+
+export function setPqDoubleLock(enabled: boolean): void {
+	roomStore.pqDoubleLock = enabled;
+	if (activeWire?.isOpen()) {
+		activeWire.sendJson({ type: 'dtls_double_lock_pref', dtls_double_lock: enabled });
+	}
+}
 
 // Live Text room key state
 let activeTextKeyRaw: ArrayBuffer | null = null;
@@ -510,6 +608,8 @@ export async function stopRelaySession(): Promise<void> {
 	stopRelayRxWorker();
 	if (activeSaver) {
 		activeSaver.setWriteAckHandler(null);
+		activeSaver.setDirectIngestAckHandler(null);
+		activeSaver.setWorkerErrorHandler(null);
 		await activeSaver.abort();
 		activeSaver = null;
 	}
@@ -531,10 +631,20 @@ export async function stopRelaySession(): Promise<void> {
 	classicalSessionKeyRaw = null;
 	pqCandidateKeyRaw = null;
 	activeTransferKeyRaw = null;
+	activeSignalingKey = null;
+	activeDtlsAuthKey = null;
 	activeTextKeyRaw = null;
 	rxPqKeyPair = null;
 	pqHandshakeDone = false;
 	resolvePqWaiters();
+	remoteCaps = { proto: 2, dtlsNative: false, maxPcs: 3, sab: false };
+	remotePqDoubleLock = false;
+	peerCapsKnown = false;
+	resolvePeerCapsWaiters();
+	outRtcSigSeq = 0;
+	lastInRtcSigSeq = 0;
+	rtcSigSendChain = Promise.resolve();
+	receiverDtlsNativeArmed = false;
 	rxFileGeneration++;
 	opfsFileGeneration++;
 	rxDirectOpfsMode = false;
@@ -576,6 +686,7 @@ export async function startSenderSession(
 		burnAfterRead: boolean;
 		stealthMode: boolean;
 		swarmMode?: boolean;
+		pqDoubleLock?: boolean;
 		password?: string;
 		ttlSecs?: number;
 		maxDownloads?: number | null;
@@ -642,6 +753,9 @@ export async function startSenderSession(
 	roomStore.roomType = 'file';
 	roomStore.stealthMode = options.stealthMode;
 	roomStore.swarmMode = swarmMode;
+	roomStore.pqDoubleLock = Boolean(options.pqDoubleLock);
+	roomStore.dtlsNativeActive = false;
+	roomStore.sabActive = getLocalDeviceCapabilities().sab;
 	roomStore.passwordProtected = passwordProtected;
 	roomStore.isFolderZip = isFolderZip;
 	roomStore.ttlSecs = ttlSecs;
@@ -715,6 +829,9 @@ export async function startSenderSession(
 			throw new Error(mapServerError(body.error));
 		}
 
+		activeSignalingKey = await deriveSignalingKey(urlRawKey, body.pin);
+		if (sessionId !== activeSessionId) return;
+
 		monthlyCapReachedOnServer = Boolean(body.monthly_cap_reached);
 		if (options.stealthMode && monthlyCapReachedOnServer) {
 			throw new Error(mapServerError('MONTHLY_CAP_REACHED'));
@@ -732,7 +849,9 @@ export async function startSenderSession(
 			password_protected: passwordProtected,
 			password_salt: passwordSalt,
 			wrapped_key: wrappedKey,
-			is_folder_zip: isFolderZip
+			is_folder_zip: isFolderZip,
+			caps: getLocalDeviceCapabilities(),
+			dtls_double_lock: roomStore.pqDoubleLock
 		};
 
 		roomStore.pin = body.pin;
@@ -940,6 +1059,48 @@ function openSenderSocket(
 		}
 	};
 
+	const sealAndSendSenderRtcSignal = (msg: Record<string, unknown>) => {
+		const msgType = String(msg.type || '');
+		const sigKey = activeSignalingKey;
+		if (
+			sigKey &&
+			remoteCaps.proto >= 3 &&
+			!roomStore.swarmMode &&
+			(msgType === 'webrtc_offer' || msgType === 'webrtc_answer' || msgType === 'ice_candidate')
+		) {
+			const pcIdx = Number(msg.pcIndex ?? 0);
+			const seq = ++outRtcSigSeq;
+			const aad = `${msgType}|sender|${pcIdx}|${seq}`;
+			rtcSigSendChain = rtcSigSendChain
+				.then(async () => {
+					if (sessionId !== activeSessionId || !wire.isOpen()) return;
+					if (msgType === 'ice_candidate') {
+						const candEnc = await sealSignalingPayload(sigKey, aad, {
+							candidate: msg.candidate
+						});
+						sendSignal({
+							type: 'ice_candidate',
+							pcIndex: pcIdx,
+							seq,
+							cand_enc: candEnc
+						});
+					} else {
+						const sdpEnc = await sealSignalingPayload(sigKey, aad, { sdp: msg.sdp });
+						sendSignal({
+							type: msgType,
+							pcIndex: pcIdx,
+							seq,
+							sdp: 'e2ee-v3',
+							sdp_enc: sdpEnc
+						});
+					}
+				})
+				.catch(() => {});
+			return;
+		}
+		sendSignal(msg);
+	};
+
 	triggerVisibilityReconnect = () => {
 		if (sessionId !== activeSessionId || wire.isOpen()) return;
 		clearReconnectTimer();
@@ -999,7 +1160,10 @@ function openSenderSocket(
 
 	const initWebRtcOfferIfNeeded = async (targetPeerId?: string) => {
 		if (roomStore.stealthMode) return;
-		const iceServers = await fetchIceServers();
+		const [iceServers] = await Promise.all([
+			fetchIceServers(),
+			roomStore.swarmMode ? Promise.resolve() : waitForPeerCaps(200)
+		]);
 		if (sessionId !== activeSessionId || !wire.isOpen()) return;
 
 		if (roomStore.swarmMode && activeSwarm && targetPeerId) {
@@ -1012,10 +1176,12 @@ function openSenderSocket(
 			activeRtc.close();
 			activeRtc = null;
 		}
+		const localCaps = getLocalDeviceCapabilities();
+		const maxLanPool = Math.min(localCaps.maxPcs, remoteCaps.maxPcs || localCaps.maxPcs);
 		const rtc = new WebRtcTransport(
 			'sender',
 			{
-				sendSignal,
+				sendSignal: sealAndSendSenderRtcSignal,
 				onControlText: (rawText) => {
 					if (sessionId !== activeSessionId) return;
 					try {
@@ -1033,6 +1199,10 @@ function openSenderSocket(
 					activeCryptoPool?.setActiveRoute(route);
 					sendSignal({ type: 'route_selected', route });
 				},
+				onStatsTelemetry: (stats) => {
+					if (sessionId !== activeSessionId) return;
+					applyStatsTelemetry(stats);
+				},
 				onDisconnect: () => {
 					if (sessionId !== activeSessionId || roomStore.swarmMode || roomStore.stealthMode) {
 						return;
@@ -1045,6 +1215,7 @@ function openSenderSocket(
 						return;
 					}
 					roomStore.stealthMode = true;
+					roomStore.dtlsNativeActive = false;
 					roomStore.activeRoute = wire.getActiveRoute();
 					if (isStreaming && activeAbort) {
 						activeAbort.abort();
@@ -1061,8 +1232,12 @@ function openSenderSocket(
 				}
 			},
 			iceServers,
-			getRecommendedWebRtcPoolSize()
+			getRecommendedWebRtcPoolSize(),
+			maxLanPool
 		);
+		if (activeDtlsAuthKey) {
+			rtc.setDtlsBindAuthKey(activeDtlsAuthKey);
+		}
 		activeRtc = rtc;
 		void rtc.startOffer();
 	};
@@ -1079,6 +1254,7 @@ function openSenderSocket(
 				return null;
 			}
 			const relayRoute = wire.getActiveRoute();
+			roomStore.dtlsNativeActive = false;
 			roomStore.activeRoute = relayRoute;
 			activeCryptoPool?.setActiveRoute(relayRoute);
 			sendSignal({ type: 'route_selected', route: relayRoute });
@@ -1092,6 +1268,7 @@ function openSenderSocket(
 				return null;
 			}
 			const transport = activeSwarm.createFanoutTransport(wire);
+			roomStore.dtlsNativeActive = false;
 			roomStore.activeRoute = transport.getActiveRoute();
 			activeCryptoPool?.setActiveRoute(roomStore.activeRoute);
 			return transport;
@@ -1106,9 +1283,40 @@ function openSenderSocket(
 			return null;
 		}
 		if (rtcOpen && activeRtc) {
-			roomStore.activeRoute = activeRtc.getActiveRoute();
-			activeCryptoPool?.setActiveRoute(roomStore.activeRoute);
-			sendSignal({ type: 'route_selected', route: roomStore.activeRoute });
+			const detectedRoute = activeRtc.getActiveRoute();
+			roomStore.activeRoute = detectedRoute;
+			activeCryptoPool?.setActiveRoute(detectedRoute);
+			sendSignal({ type: 'route_selected', route: detectedRoute });
+
+			const canTryDtlsNative =
+				detectedRoute === 'LOCAL LAN' &&
+				!roomStore.swarmMode &&
+				roomStore.pqProtected &&
+				remoteCaps.dtlsNative &&
+				!roomStore.pqDoubleLock &&
+				!remotePqDoubleLock;
+			if (canTryDtlsNative) {
+				const bound = await activeRtc.waitForDtlsBinding(1200);
+				if (bound) {
+					activeRtc.setRequireDtlsBound(true);
+					roomStore.dtlsNativeActive = true;
+					const armedMsg = JSON.stringify({ type: 'dtls_native_armed', active: true });
+					activeRtc.sendControlText(armedMsg);
+					sendSignal({ type: 'dtls_native_armed', active: true });
+				} else {
+					activeRtc.setRequireDtlsBound(false);
+					roomStore.dtlsNativeActive = false;
+				}
+			} else {
+				activeRtc.setRequireDtlsBound(false);
+				roomStore.dtlsNativeActive = false;
+			}
+			transferStore.telemetry.activeMode = roomStore.dtlsNativeActive
+				? 'DTLS-NATIVE E2EE'
+				: roomStore.pqDoubleLock && detectedRoute === 'LOCAL LAN'
+					? 'PQ DOUBLE-LOCK'
+					: 'AES-GCM 256';
+			transferStore.telemetry.allocMode = roomStore.sabActive ? 'SAB RING' : 'POOL ZERO-GC';
 			return activeRtc;
 		}
 
@@ -1277,8 +1485,15 @@ function openSenderSocket(
 							startChunkIndex: fileStartChunk,
 							startOffset: fileStartOffset,
 							highestHashedChunk: fileStartChunk - 1,
+							dtlsNative: roomStore.dtlsNativeActive,
 							relayConfig: senderRelayConfig,
 							signal: abortController.signal,
+							onWorkerTelemetry: (tel) => {
+								transferStore.telemetry.diskReadMs = tel.diskReadMs;
+								transferStore.telemetry.cryptoMs = tel.cryptoMs;
+								transferStore.telemetry.backpressureStallMs = tel.backpressureStallMs;
+								transferStore.telemetry.allocMode = tel.allocMode;
+							},
 							onStatsProgress: ({ chunksDelta, totalPlainBytesSent, chunkSize }) => {
 								if (!notifiedQueueStreaming) {
 									notifiedQueueStreaming = true;
@@ -1376,8 +1591,15 @@ function openSenderSocket(
 						startChunkIndex,
 						startOffset,
 						highestHashedChunk: highestHashedSenderChunk,
+						dtlsNative: roomStore.dtlsNativeActive,
 						relayConfig: senderRelayConfig,
 						signal: abortController.signal,
+						onWorkerTelemetry: (tel) => {
+							transferStore.telemetry.diskReadMs = tel.diskReadMs;
+							transferStore.telemetry.cryptoMs = tel.cryptoMs;
+							transferStore.telemetry.backpressureStallMs = tel.backpressureStallMs;
+							transferStore.telemetry.allocMode = tel.allocMode;
+						},
 						onStatsProgress: ({ chunksDelta, totalPlainBytesSent, chunkSize }) => {
 							if (!notifiedStreaming) {
 								notifiedStreaming = true;
@@ -1531,7 +1753,24 @@ function openSenderSocket(
 			roomStore.swarmPeerCount = msg.peer_count ?? swarmConnectedPeers.size;
 			activeSwarm?.removePeer(msg.peer_id);
 			await maybeFinalizeSwarmSender();
+		} else if (msg.type === 'peer_caps' && msg.caps) {
+			remoteCaps = msg.caps;
+			if (typeof msg.dtls_double_lock === 'boolean') {
+				remotePqDoubleLock = msg.dtls_double_lock;
+			}
+			peerCapsKnown = true;
+			resolvePeerCapsWaiters();
+			activeRtc?.setMaxLanPoolSize(
+				Math.min(getLocalDeviceCapabilities().maxPcs, remoteCaps.maxPcs || 3)
+			);
+		} else if (msg.type === 'dtls_double_lock_pref' && typeof msg.dtls_double_lock === 'boolean') {
+			remotePqDoubleLock = msg.dtls_double_lock;
 		} else if (msg.type === 'pq_public_key' && msg.pq_public_key && classicalSessionKeyRaw) {
+			if (msg.caps) {
+				remoteCaps = msg.caps;
+				peerCapsKnown = true;
+				resolvePeerCapsWaiters();
+			}
 			try {
 				const { ciphertextB64, sharedSecret } = await encapsulatePqSecret(msg.pq_public_key);
 				if (roomStore.swarmMode && activeTransferKeyRaw) {
@@ -1555,6 +1794,12 @@ function openSenderSocket(
 						pin
 					);
 					pqCandidateKeyRaw = hybridKey;
+					activeDtlsAuthKey = await deriveDtlsBindAuthKey(
+						classicalSessionKeyRaw,
+						sharedSecret,
+						pin
+					);
+					activeRtc?.setDtlsBindAuthKey(activeDtlsAuthKey);
 					roomStore.pqProtected = true;
 					sendSignal({
 						type: 'pq_ciphertext',
@@ -1565,17 +1810,53 @@ function openSenderSocket(
 			} catch {
 				// Graceful classical fallback if KEM encapsulation fails
 			}
-		} else if (msg.type === 'webrtc_answer' && msg.sdp) {
-			if (roomStore.swarmMode && activeSwarm && msg.from_peer_id) {
-				await activeSwarm.handleAnswerFromPeer(msg.from_peer_id, msg.sdp);
-			} else if (activeRtc) {
-				await activeRtc.handleAnswer(msg.sdp, msg.pcIndex ?? msg.pc_index ?? 0);
+		} else if (msg.type === 'webrtc_answer') {
+			let answerSdp = msg.sdp;
+			const pcIdx = msg.pcIndex ?? msg.pc_index ?? 0;
+			if (msg.sdp_enc && activeSignalingKey && !roomStore.swarmMode) {
+				const seq = msg.seq ?? 0;
+				if (seq <= lastInRtcSigSeq) return;
+				try {
+					const plain = await unsealSignalingPayload<{ sdp?: string }>(
+						activeSignalingKey,
+						`webrtc_answer|receiver|${pcIdx}|${seq}`,
+						msg.sdp_enc
+					);
+					lastInRtcSigSeq = seq;
+					answerSdp = plain.sdp;
+				} catch {
+					return;
+				}
 			}
-		} else if (msg.type === 'ice_candidate' && msg.candidate) {
+			if (!answerSdp || answerSdp === 'e2ee-v3') return;
 			if (roomStore.swarmMode && activeSwarm && msg.from_peer_id) {
-				await activeSwarm.handleIceFromPeer(msg.from_peer_id, msg.candidate);
+				await activeSwarm.handleAnswerFromPeer(msg.from_peer_id, answerSdp);
 			} else if (activeRtc) {
-				await activeRtc.addIceCandidate(msg.candidate, msg.pcIndex ?? msg.pc_index ?? 0);
+				await activeRtc.handleAnswer(answerSdp, pcIdx);
+			}
+		} else if (msg.type === 'ice_candidate') {
+			let cand = msg.candidate;
+			const pcIdx = msg.pcIndex ?? msg.pc_index ?? 0;
+			if (msg.cand_enc && activeSignalingKey && !roomStore.swarmMode) {
+				const seq = msg.seq ?? 0;
+				if (seq <= lastInRtcSigSeq) return;
+				try {
+					const plain = await unsealSignalingPayload<{ candidate?: RTCIceCandidateInit }>(
+						activeSignalingKey,
+						`ice_candidate|receiver|${pcIdx}|${seq}`,
+						msg.cand_enc
+					);
+					lastInRtcSigSeq = seq;
+					cand = plain.candidate;
+				} catch {
+					return;
+				}
+			}
+			if (!cand) return;
+			if (roomStore.swarmMode && activeSwarm && msg.from_peer_id) {
+				await activeSwarm.handleIceFromPeer(msg.from_peer_id, cand);
+			} else if (activeRtc) {
+				await activeRtc.addIceCandidate(cand, pcIdx);
 			}
 		} else if (msg.type === 'request_chunk' && typeof msg.chunk_index === 'number' && msg.from_peer_id) {
 			activeSwarm?.handleChunkRequest(msg.from_peer_id, msg.chunk_index);
@@ -1840,7 +2121,8 @@ export async function connectReceiverSession(
 	}
 
 	try {
-		decodeHashKeyBytes(hashKey);
+		const rawUrlBytes = decodeHashKeyBytes(hashKey);
+		activeSignalingKey = await deriveSignalingKey(rawUrlBytes.buffer, pin);
 	} catch (err) {
 		roomStore.status = 'error';
 		roomStore.errorMessage =
@@ -1848,6 +2130,7 @@ export async function connectReceiverSession(
 		return;
 	}
 
+	roomStore.sabActive = getLocalDeviceCapabilities().sab;
 	void fetchIceServers();
 
 	activeSaver = new DiskSaver();
@@ -1898,7 +2181,9 @@ async function initiateReceiverPqHandshake(wire: RelayWireSocket, sessionId: num
 		wire.sendJson({
 			type: 'pq_public_key',
 			target_peer_id: 'sender',
-			pq_public_key: rxPqKeyPair.publicKeyB64
+			pq_public_key: rxPqKeyPair.publicKeyB64,
+			caps: getLocalDeviceCapabilities(),
+			dtls_double_lock: roomStore.pqDoubleLock
 		});
 	} catch {
 		pqHandshakeDone = true;
@@ -1966,6 +2251,24 @@ function openReceiverSocket(
 	let rxHashTail: Promise<void> = Promise.resolve();
 	let rxPipelineInFlight: Promise<void>[] = [];
 	let pendingRtcPromise: Promise<WebRtcTransport | null> | null = null;
+	let rxRawMicroBatch: ArrayBuffer[] = [];
+	let rxRawBatchScheduled = false;
+	let rxFastPathVerifyPromise: Promise<boolean> | null = null;
+	let rxFastPathPendingQueue: ArrayBuffer[] = [];
+
+	const flushRxRawMicroBatch = () => {
+		rxRawBatchScheduled = false;
+		if (rxRawMicroBatch.length === 0) return;
+		const batch = rxRawMicroBatch.splice(0, rxRawMicroBatch.length);
+		if (rxFailed || sessionId !== activeSessionId || !activeSaver?.supportsDirectOpfs) {
+			return;
+		}
+		try {
+			activeSaver.ingestDirectLanBatch(batch, opfsFileGeneration);
+		} catch (err) {
+			void handleRxError(err);
+		}
+	};
 
 	const syncRxUiProgress = (force: boolean) => {
 		if (!force && rxPendingUiChunks === 0) return;
@@ -1999,6 +2302,48 @@ function openReceiverSocket(
 		if (wire.isOpen()) {
 			wire.sendJson(msg);
 		}
+	};
+
+	const sealAndSendSenderRtcSignal = (msg: Record<string, unknown>) => {
+		const msgType = String(msg.type || '');
+		const sigKey = activeSignalingKey;
+		if (
+			sigKey &&
+			remoteCaps.proto >= 3 &&
+			!roomStore.swarmMode &&
+			(msgType === 'webrtc_offer' || msgType === 'webrtc_answer' || msgType === 'ice_candidate')
+		) {
+			const pcIdx = Number(msg.pcIndex ?? 0);
+			const seq = ++outRtcSigSeq;
+			const aad = `${msgType}|sender|${pcIdx}|${seq}`;
+			rtcSigSendChain = rtcSigSendChain
+				.then(async () => {
+					if (sessionId !== activeSessionId || !wire.isOpen()) return;
+					if (msgType === 'ice_candidate') {
+						const candEnc = await sealSignalingPayload(sigKey, aad, {
+							candidate: msg.candidate
+						});
+						sendSignal({
+							type: 'ice_candidate',
+							pcIndex: pcIdx,
+							seq,
+							cand_enc: candEnc
+						});
+					} else {
+						const sdpEnc = await sealSignalingPayload(sigKey, aad, { sdp: msg.sdp });
+						sendSignal({
+							type: msgType,
+							pcIndex: pcIdx,
+							seq,
+							sdp: 'e2ee-v3',
+							sdp_enc: sdpEnc
+						});
+					}
+				})
+				.catch(() => {});
+			return;
+		}
+		sendSignal(msg);
 	};
 
 	let flowControlSeq = 0;
@@ -2100,12 +2445,17 @@ function openReceiverSocket(
 
 			let digest = '';
 			if (rxDirectOpfsMode && activeSaver?.supportsDirectOpfs) {
+				flushRxRawMicroBatch();
 				if (activeCryptoPool) {
 					await activeCryptoPool.flushOpfsPorts();
 				}
-				digest = await activeSaver.verifyOpfsBlake3(transferStore.fileSize);
+				const ver = await activeSaver.verifyOpfsBlake3(transferStore.fileSize);
+				digest = ver.digest;
+				transferStore.telemetry.hashMode = ver.hashMode;
 				await activeSaver.finish();
 				activeSaver.setWriteAckHandler(null);
+				activeSaver.setDirectIngestAckHandler(null);
+				activeSaver.setWorkerErrorHandler(null);
 				activeCryptoPool?.clearOpfsPorts();
 				activeCryptoPool?.setDirectRxAckHandler(null);
 				directOpfsUnflushedBytes = 0;
@@ -2180,8 +2530,14 @@ function openReceiverSocket(
 	const handleRxError = async (err: unknown) => {
 		if (rxFailed || sessionId !== activeSessionId) return;
 		rxFailed = true;
+		rxRawMicroBatch = [];
+		rxRawBatchScheduled = false;
+		rxFastPathPendingQueue = [];
+		rxFastPathVerifyPromise = null;
 		stopRelayRxWorker();
 		activeSaver?.setWriteAckHandler(null);
+		activeSaver?.setDirectIngestAckHandler(null);
+		activeSaver?.setWorkerErrorHandler(null);
 		activeCryptoPool?.clearOpfsPorts();
 		activeCryptoPool?.setDirectRxAckHandler(null);
 		directOpfsUnflushedBytes = 0;
@@ -2242,18 +2598,40 @@ function openReceiverSocket(
 			rxDirectOpfsMode = true;
 			directRxPendingLengths.clear();
 			directRxContiguousBytes = 0;
-			activeSaver.setWriteAckHandler((bytesWritten, ackGen) => {
+			activeSaver.setWorkerErrorHandler((errMsg) => {
+				void handleRxError(new Error(errMsg));
+			});
+			activeSaver.setWriteAckHandler((bytesWritten, ackGen, tel) => {
 				if (rxFailed || sessionId !== activeSessionId || ackGen !== opfsFileGeneration) {
 					return;
 				}
 				directOpfsUnflushedBytes = Math.max(0, directOpfsUnflushedBytes - bytesWritten);
+				if (tel) {
+					transferStore.telemetry.opfsWriteMs = tel.opfsWriteMs;
+					transferStore.telemetry.ringQueuedBytes = tel.ringQueuedBytes;
+					transferStore.telemetry.spilledCount = tel.spilledCount;
+					transferStore.telemetry.hashMode = tel.hashMode;
+				}
+				transferStore.telemetry.allocMode = activeSaver?.hasRxSab ? 'SAB RING' : 'POOL ZERO-GC';
+				transferStore.telemetry.activeMode = roomStore.dtlsNativeActive
+					? 'DTLS-NATIVE E2EE'
+					: roomStore.pqDoubleLock && roomStore.activeRoute === 'LOCAL LAN'
+						? 'PQ DOUBLE-LOCK'
+						: 'AES-GCM 256';
 				syncDirectOpfsFlowControl();
+			});
+			activeSaver.setDirectIngestAckHandler((items, ackGen) => {
+				for (const item of items) {
+					onDirectChunkWritten({ ...item, generation: ackGen });
+				}
 			});
 			activeCryptoPool.setDirectRxAckHandler(onDirectChunkWritten);
 			activeCryptoPool.bindOpfsPorts((port) => activeSaver!.attachDecryptPort(port));
 		} else {
 			rxDirectOpfsMode = false;
 			activeSaver?.setWriteAckHandler(null);
+			activeSaver?.setDirectIngestAckHandler(null);
+			activeSaver?.setWorkerErrorHandler(null);
 			activeCryptoPool?.clearOpfsPorts();
 			activeCryptoPool?.setDirectRxAckHandler(null);
 		}
@@ -2465,6 +2843,58 @@ function openReceiverSocket(
 			return;
 		}
 
+		// DTLS-Native 13-byte raw LAN fast-path (bypasses encrypt.worker.ts completely, 2 fewer worker hops)
+		const flagByte =
+			frameBuffer.byteLength >= RAW_LAN_HEADER_LENGTH ? new Uint8Array(frameBuffer)[12] : -1;
+		if (flagByte === FLAG_DTLS_NATIVE) {
+			const baseGate =
+				!roomStore.pqDoubleLock &&
+				!remotePqDoubleLock &&
+				!roomStore.swarmMode &&
+				!roomStore.stealthMode &&
+				roomStore.pqProtected &&
+				Boolean(activeRtc) &&
+				Boolean(activeSaver.supportsDirectOpfs);
+			if (!baseGate) {
+				void handleRxError(
+					new Error('Security check failed: rejected DTLS-Native frame outside verified PQ LAN session.')
+				);
+				return;
+			}
+			const readyNow =
+				roomStore.activeRoute === 'LOCAL LAN' && Boolean(activeRtc?.areOpenSlotsDtlsBound());
+			if (!readyNow) {
+				rxFastPathPendingQueue.push(frameBuffer);
+				if (!rxFastPathVerifyPromise) {
+					rxFastPathVerifyPromise = activeRtc!.verifyLanFastPathReady().then((ok) => {
+						rxFastPathVerifyPromise = null;
+						const queued = rxFastPathPendingQueue.splice(0, rxFastPathPendingQueue.length);
+						if (!ok || rxFailed || sessionId !== activeSessionId) {
+							void handleRxError(
+								new Error('Security check failed: could not verify DTLS fingerprint proof on LAN.')
+							);
+							return false;
+						}
+						roomStore.dtlsNativeActive = true;
+						transferStore.telemetry.activeMode = 'DTLS-NATIVE E2EE';
+						if (queued.length > 0 && activeSaver?.supportsDirectOpfs) {
+							activeSaver.ingestDirectLanBatch(queued, opfsFileGeneration);
+						}
+						return true;
+					});
+				}
+				return;
+			}
+			roomStore.dtlsNativeActive = true;
+			transferStore.telemetry.activeMode = 'DTLS-NATIVE E2EE';
+			rxRawMicroBatch.push(frameBuffer);
+			if (!rxRawBatchScheduled) {
+				rxRawBatchScheduled = true;
+				queueMicrotask(flushRxRawMicroBatch);
+			}
+			return;
+		}
+
 		if (rxDirectOpfsMode && !roomStore.swarmMode) {
 			const targetGen = opfsFileGeneration;
 			directRxInFlight++;
@@ -2575,6 +3005,48 @@ function openReceiverSocket(
 		}
 	};
 
+	const sealAndSendReceiverRtcSignal = (msg: Record<string, unknown>) => {
+		const msgType = String(msg.type || '');
+		const sigKey = activeSignalingKey;
+		if (
+			sigKey &&
+			remoteCaps.proto >= 3 &&
+			!roomStore.swarmMode &&
+			(msgType === 'webrtc_offer' || msgType === 'webrtc_answer' || msgType === 'ice_candidate')
+		) {
+			const pcIdx = Number(msg.pcIndex ?? 0);
+			const seq = ++outRtcSigSeq;
+			const aad = `${msgType}|receiver|${pcIdx}|${seq}`;
+			rtcSigSendChain = rtcSigSendChain
+				.then(async () => {
+					if (sessionId !== activeSessionId || !wire.isOpen()) return;
+					if (msgType === 'ice_candidate') {
+						const candEnc = await sealSignalingPayload(sigKey, aad, {
+							candidate: msg.candidate
+						});
+						sendSignal({
+							type: 'ice_candidate',
+							pcIndex: pcIdx,
+							seq,
+							cand_enc: candEnc
+						});
+					} else {
+						const sdpEnc = await sealSignalingPayload(sigKey, aad, { sdp: msg.sdp });
+						sendSignal({
+							type: msgType,
+							pcIndex: pcIdx,
+							seq,
+							sdp: 'e2ee-v3',
+							sdp_enc: sdpEnc
+						});
+					}
+				})
+				.catch(() => {});
+			return;
+		}
+		sendSignal(msg);
+	};
+
 	const ensureReceiverRtc = async (): Promise<WebRtcTransport | null> => {
 		if (roomStore.stealthMode) return null;
 		if (activeRtc) return activeRtc;
@@ -2585,10 +3057,34 @@ function openReceiverSocket(
 			if (sessionId !== activeSessionId || roomStore.stealthMode) return null;
 			if (activeRtc) return activeRtc;
 
+			const localCaps = getLocalDeviceCapabilities();
+			const maxLanPool = Math.min(localCaps.maxPcs, remoteCaps.maxPcs || localCaps.maxPcs);
 			const rtc = new WebRtcTransport(
 				'receiver',
 				{
-					sendSignal,
+					sendSignal: sealAndSendReceiverRtcSignal,
+					onControlText: (rawText) => {
+						if (sessionId !== activeSessionId) return;
+						try {
+							const parsed = JSON.parse(rawText) as ControlEnvelope;
+							if (parsed.type === 'dtls_native_armed' && parsed.active === true) {
+								if (
+									!roomStore.pqDoubleLock &&
+									!remotePqDoubleLock &&
+									!roomStore.swarmMode &&
+									!roomStore.stealthMode &&
+									roomStore.pqProtected &&
+									rtc.areOpenSlotsDtlsBound()
+								) {
+									receiverDtlsNativeArmed = true;
+									roomStore.dtlsNativeActive = true;
+									transferStore.telemetry.activeMode = 'DTLS-NATIVE E2EE';
+								}
+							}
+						} catch {
+							// Ignore malformed P2P control text
+						}
+					},
 					onRouteDetected: (route) => {
 						if (sessionId === activeSessionId && !roomStore.stealthMode) {
 							roomStore.activeRoute = route;
@@ -2614,13 +3110,21 @@ function openReceiverSocket(
 						}
 						enqueueIncomingFrame(buf);
 					},
+					onStatsTelemetry: (stats) => {
+						if (sessionId !== activeSessionId) return;
+						applyStatsTelemetry(stats);
+					},
 					onDisconnect: () => {
 						fallbackToRelayAndResume();
 					}
 				},
 				iceServers,
-				getRecommendedWebRtcPoolSize()
+				getRecommendedWebRtcPoolSize(),
+				maxLanPool
 			);
+			if (activeDtlsAuthKey) {
+				rtc.setDtlsBindAuthKey(activeDtlsAuthKey);
+			}
 			activeRtc = rtc;
 			return rtc;
 		})().finally(() => {
@@ -2681,6 +3185,11 @@ function openReceiverSocket(
 
 		if (msg.type === 'welcome' && msg.peer_id) {
 			myRxPeerId = msg.peer_id;
+			sendSignal({
+				type: 'peer_caps',
+				caps: getLocalDeviceCapabilities(),
+				dtls_double_lock: roomStore.pqDoubleLock
+			});
 			if (msg.swarm_mode) {
 				roomStore.swarmMode = true;
 				roomStore.swarmPeerCount = (msg.existing_peers?.length ?? 0) + 1;
@@ -2709,6 +3218,17 @@ function openReceiverSocket(
 				}
 			}
 		} else if (msg.type === 'metadata') {
+			if (msg.caps) {
+				remoteCaps = msg.caps;
+				peerCapsKnown = true;
+				resolvePeerCapsWaiters();
+				activeRtc?.setMaxLanPoolSize(
+					Math.min(getLocalDeviceCapabilities().maxPcs, remoteCaps.maxPcs || 3)
+				);
+			}
+			if (typeof msg.dtls_double_lock === 'boolean') {
+				remotePqDoubleLock = msg.dtls_double_lock;
+			}
 			const size = msg.file_size ?? 0;
 			const fileName = msg.file_name ?? 'download.bin';
 			const mimeType = msg.mime_type ?? 'application/octet-stream';
@@ -2805,6 +3325,10 @@ function openReceiverSocket(
 				rxPendingUiChunks = 0;
 				rxPendingUiBytes = 0;
 				rxPendingContiguousIdx = -1;
+				rxRawMicroBatch = [];
+				rxRawBatchScheduled = false;
+				rxFastPathPendingQueue = [];
+				rxFastPathVerifyPromise = null;
 				nextWriteIndex = 0;
 				pendingRxChunks.clear();
 				rxEofExpectedTotal = null;
@@ -2867,6 +3391,8 @@ function openReceiverSocket(
 						)
 					: await derivePqHybridSessionKey(classicalSessionKeyRaw, ss, pin);
 				activeTransferKeyRaw = sessionKeyRaw;
+				activeDtlsAuthKey = await deriveDtlsBindAuthKey(classicalSessionKeyRaw, ss, pin);
+				activeRtc?.setDtlsBindAuthKey(activeDtlsAuthKey);
 				await activeCryptoPool?.rekeyFromRawKey(sessionKeyRaw, {
 					fileName: transferStore.fileName,
 					mimeType: transferStore.mimeType
@@ -2931,23 +3457,73 @@ function openReceiverSocket(
 					file_id: roomStore.activeFileId ?? undefined
 				});
 			}
-		} else if (msg.type === 'webrtc_offer' && msg.sdp) {
-			if (roomStore.swarmMode && activeSwarm && msg.from_peer_id) {
-				await activeSwarm.handleOfferFromPeer(msg.from_peer_id, msg.sdp);
-			} else {
-				const pcIdx = msg.pcIndex ?? msg.pc_index ?? 0;
-				const rtc = await ensureReceiverRtc();
-				if (rtc) {
-					await rtc.handleOffer(msg.sdp, pcIdx);
+		} else if (msg.type === 'dtls_double_lock_pref' && typeof msg.dtls_double_lock === 'boolean') {
+			remotePqDoubleLock = msg.dtls_double_lock;
+		} else if (msg.type === 'dtls_native_armed' && msg.active === true) {
+			if (
+				!roomStore.pqDoubleLock &&
+				!remotePqDoubleLock &&
+				!roomStore.swarmMode &&
+				!roomStore.stealthMode &&
+				roomStore.pqProtected &&
+				activeRtc?.areOpenSlotsDtlsBound()
+			) {
+				receiverDtlsNativeArmed = true;
+				roomStore.dtlsNativeActive = true;
+				transferStore.telemetry.activeMode = 'DTLS-NATIVE E2EE';
+			}
+		} else if (msg.type === 'webrtc_offer') {
+			let offerSdp = msg.sdp;
+			const pcIdx = msg.pcIndex ?? msg.pc_index ?? 0;
+			if (msg.sdp_enc && activeSignalingKey && !roomStore.swarmMode) {
+				const seq = msg.seq ?? 0;
+				if (seq <= lastInRtcSigSeq) return;
+				try {
+					const plain = await unsealSignalingPayload<{ sdp?: string }>(
+						activeSignalingKey,
+						`webrtc_offer|sender|${pcIdx}|${seq}`,
+						msg.sdp_enc
+					);
+					lastInRtcSigSeq = seq;
+					offerSdp = plain.sdp;
+				} catch {
+					return;
 				}
 			}
-		} else if (msg.type === 'ice_candidate' && msg.candidate) {
+			if (!offerSdp || offerSdp === 'e2ee-v3') return;
 			if (roomStore.swarmMode && activeSwarm && msg.from_peer_id) {
-				await activeSwarm.handleIceFromPeer(msg.from_peer_id, msg.candidate);
+				await activeSwarm.handleOfferFromPeer(msg.from_peer_id, offerSdp);
+			} else {
+				const rtc = await ensureReceiverRtc();
+				if (rtc) {
+					await rtc.handleOffer(offerSdp, pcIdx);
+				}
+			}
+		} else if (msg.type === 'ice_candidate') {
+			let cand = msg.candidate;
+			const pcIdx = msg.pcIndex ?? msg.pc_index ?? 0;
+			if (msg.cand_enc && activeSignalingKey && !roomStore.swarmMode) {
+				const seq = msg.seq ?? 0;
+				if (seq <= lastInRtcSigSeq) return;
+				try {
+					const plain = await unsealSignalingPayload<{ candidate?: RTCIceCandidateInit }>(
+						activeSignalingKey,
+						`ice_candidate|sender|${pcIdx}|${seq}`,
+						msg.cand_enc
+					);
+					lastInRtcSigSeq = seq;
+					cand = plain.candidate;
+				} catch {
+					return;
+				}
+			}
+			if (!cand) return;
+			if (roomStore.swarmMode && activeSwarm && msg.from_peer_id) {
+				await activeSwarm.handleIceFromPeer(msg.from_peer_id, cand);
 			} else {
 				const rtc = activeRtc ?? (await ensureReceiverRtc());
 				if (rtc) {
-					await rtc.addIceCandidate(msg.candidate, msg.pcIndex ?? msg.pc_index ?? 0);
+					await rtc.addIceCandidate(cand, pcIdx);
 				}
 			}
 		} else if (msg.type === 'route_selected' && msg.route) {
@@ -3131,13 +3707,17 @@ export async function beginReceiverDownload(selectedIds?: string[]): Promise<voi
 			type: 'queue_select',
 			file_ids: chosenIds,
 			stealth: roomStore.stealthMode,
-			pq_active: roomStore.pqProtected
+			pq_active: roomStore.pqProtected,
+			caps: getLocalDeviceCapabilities(),
+			dtls_double_lock: roomStore.pqDoubleLock
 		});
 	} else {
 		activeWire.sendJson({
 			type: 'ready_to_receive',
 			stealth: roomStore.stealthMode,
-			pq_active: roomStore.pqProtected
+			pq_active: roomStore.pqProtected,
+			caps: getLocalDeviceCapabilities(),
+			dtls_double_lock: roomStore.pqDoubleLock
 		});
 	}
 }

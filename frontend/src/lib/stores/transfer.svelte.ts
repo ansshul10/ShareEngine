@@ -2,6 +2,56 @@ import type { SaverMode } from '#lib/engine/saver.ts';
 
 export type SpeedCapMBps = 0 | 25 | 10 | 5 | 2;
 
+export type BottleneckBadge =
+	| 'OPTIMAL'
+	| 'PHY LINK'
+	| 'RECEIVER DISK'
+	| 'SCTP CWND'
+	| 'CRYPTO CPU'
+	| 'SENDER DISK';
+
+export interface EngineTelemetrySnapshot {
+	bottleneck: BottleneckBadge;
+	activeMode: 'DTLS-NATIVE E2EE' | 'PQ DOUBLE-LOCK' | 'AES-GCM 256';
+	hashMode: 'IN-FLIGHT 0MS' | 'READBACK' | 'PARALLEL SLAB';
+	allocMode: 'SAB RING' | 'POOL ZERO-GC';
+	dtlsCipher: string;
+	networkType: string;
+	activePcs: number;
+	chunkBytes: number;
+	rttMs: number;
+	diskReadMs: number;
+	hashMs: number;
+	cryptoMs: number;
+	opfsWriteMs: number;
+	ringQueuedBytes: number;
+	backpressureStallMs: number;
+	spilledCount: number;
+	packetsDiscarded: number;
+}
+
+function defaultTelemetry(): EngineTelemetrySnapshot {
+	return {
+		bottleneck: 'OPTIMAL',
+		activeMode: 'AES-GCM 256',
+		hashMode: 'PARALLEL SLAB',
+		allocMode: 'POOL ZERO-GC',
+		dtlsCipher: '--',
+		networkType: '--',
+		activePcs: 0,
+		chunkBytes: 64 * 1024,
+		rttMs: 0,
+		diskReadMs: 0,
+		hashMs: 0,
+		cryptoMs: 0,
+		opfsWriteMs: 0,
+		ringQueuedBytes: 0,
+		backpressureStallMs: 0,
+		spilledCount: 0,
+		packetsDiscarded: 0
+	};
+}
+
 class TransferStore {
 	fileName = $state<string>('');
 	fileSize = $state<number>(0);
@@ -25,6 +75,7 @@ class TransferStore {
 	previewUrl = $state<string | null>(null);
 	previewKind = $state<'video' | 'audio' | null>(null);
 	previewUnsupported = $state<boolean>(false);
+	telemetry = $state<EngineTelemetrySnapshot>(defaultTelemetry());
 
 	get progressPercent(): number {
 		if (this.fileSize <= 0) {
@@ -55,6 +106,7 @@ class TransferStore {
 		this.previewUrl = null;
 		this.previewKind = null;
 		this.previewUnsupported = false;
+		this.telemetry = defaultTelemetry();
 	}
 }
 

@@ -84,6 +84,7 @@
 			burnAfterRead: ui.burnAfterRead,
 			stealthMode: ui.stealthMode,
 			swarmMode: ui.swarmMode,
+			pqDoubleLock: ui.pqDoubleLock,
 			password: ui.passwordEnabled ? ui.roomPassword : '',
 			ttlSecs: ui.ttlSecs,
 			maxDownloads: ui.maxDownloads

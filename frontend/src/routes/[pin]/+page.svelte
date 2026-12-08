@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import EngineTelemetryDrawer from '#lib/components/shared/EngineTelemetryDrawer.svelte';
 	import HairlineRow from '#lib/components/shared/HairlineRow.svelte';
 	import PillButton from '#lib/components/shared/PillButton.svelte';
 	import ProgressBar from '#lib/components/shared/ProgressBar.svelte';
@@ -18,6 +19,7 @@
 		connectReceiverSession,
 		resetAllState,
 		selectAllQueueFiles,
+		setPqDoubleLock,
 		stopRelaySession,
 		toggleMobileKeepAlive,
 		toggleQueueFileSelection,
@@ -112,6 +114,11 @@
 		ui.stealthMode = !ui.stealthMode;
 		roomStore.stealthMode = ui.stealthMode;
 		roomStore.activeRoute = ui.stealthMode ? 'STEALTH RELAY' : 'P2P DIRECT';
+	}
+
+	function toggleReceiverDoubleLock() {
+		ui.pqDoubleLock = !ui.pqDoubleLock;
+		setPqDoubleLock(ui.pqDoubleLock);
 	}
 
 	async function handleDownloadClick() {
@@ -455,6 +462,16 @@
 						/>
 					{/snippet}
 				</HairlineRow>
+				<HairlineRow compact label="PQ Double-Lock" sublabel={ui.pqDoubleLock ? '2x AES-GCM Active' : 'DTLS-NATIVE E2EE (PQ-BOUND)'}>
+					{#snippet right()}
+						<ToggleSwitch
+							checked={ui.pqDoubleLock}
+							label="PQ Double-Lock"
+							tone="signal"
+							ontoggle={toggleReceiverDoubleLock}
+						/>
+					{/snippet}
+				</HairlineRow>
 			{/if}
 
 			{#if roomStore.queueFiles.length > 0}
@@ -537,6 +554,7 @@
 					/>
 					<HairlineRow compact label="Disk Saver" value={saverLabel} />
 				</div>
+				<EngineTelemetryDrawer />
 			{/if}
 
 			{#if transferStore.previewUrl && !transferStore.previewUnsupported}
@@ -717,6 +735,18 @@
 
 					<div class="actions-row">
 						{#if roomStore.status === 'connected'}
+							<div style="width: 100%; margin-bottom: var(--space-sm);">
+								<HairlineRow compact label="PQ Double-Lock" sublabel={ui.pqDoubleLock ? 'PQ DOUBLE-LOCK (2x AES-GCM)' : 'Off · DTLS-NATIVE E2EE (PQ-BOUND) on LAN'}>
+									{#snippet right()}
+										<ToggleSwitch
+											checked={ui.pqDoubleLock}
+											label="PQ Double-Lock"
+											tone="signal"
+											ontoggle={toggleReceiverDoubleLock}
+										/>
+									{/snippet}
+								</HairlineRow>
+							</div>
 							<PillButton
 								variant="primary"
 								disabled={downloadBusy || (roomStore.queueFiles.length > 0 && roomStore.selectedFileIds.length === 0)}
@@ -791,13 +821,19 @@
 					<HairlineRow
 						compact
 						label="Encryption"
-						value={roomStore.pqProtected
+						value={roomStore.dtlsNativeActive
 							? roomStore.passwordProtected
-								? 'PQ ML-KEM-768 + PBKDF2'
-								: 'PQ-HYBRID · ML-KEM-768'
-							: roomStore.passwordProtected
-								? 'AES-GCM + PBKDF2'
-								: 'AES-GCM 256'}
+								? 'DTLS-NATIVE E2EE (PQ+PBKDF2)'
+								: 'DTLS-NATIVE E2EE (PQ-BOUND)'
+							: roomStore.pqDoubleLock && roomStore.activeRoute === 'LOCAL LAN'
+								? 'PQ DOUBLE-LOCK (2x AES-GCM)'
+								: roomStore.pqProtected
+									? roomStore.passwordProtected
+										? 'PQ ML-KEM-768 + PBKDF2'
+										: 'PQ-HYBRID · ML-KEM-768'
+									: roomStore.passwordProtected
+										? 'AES-GCM + PBKDF2'
+										: 'AES-GCM 256'}
 						valueTone="signal"
 					/>
 					<HairlineRow
@@ -816,6 +852,7 @@
 					/>
 					<HairlineRow compact label="Disk Saver" value={saverLabel} />
 				</div>
+				<EngineTelemetryDrawer />
 			</aside>
 		</div>
 	{/if}

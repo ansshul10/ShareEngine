@@ -1,4 +1,5 @@
 import { createBLAKE3, type IHasher } from 'hash-wasm';
+import { decodeRawLanFrame, FLAG_DTLS_NATIVE, RAW_LAN_HEADER_LENGTH } from '../engine/wireFrame.ts';
 
 interface SyncAccessHandleLike {
 	write(buffer: ArrayBufferView, options?: { at?: number }): number;
@@ -16,9 +17,26 @@ type OpfsWorkerMsg =
 			tempName: string;
 			generation?: number;
 			startOffset?: number;
+			expectedFileSize?: number;
 			flushTargetBytes?: number;
 	  }
+	| {
+			type: 'open_fs_access';
+			id: number;
+			fileHandle: FileSystemFileHandle;
+			generation?: number;
+			startOffset?: number;
+			expectedFileSize?: number;
+			flushTargetBytes?: number;
+	  }
+	| {
+			type: 'bind_rx_sab';
+			sab: SharedArrayBuffer;
+			slotCount: number;
+			generation?: number;
+	  }
 	| { type: 'write'; id: number; offset?: number; generation?: number; buffer: ArrayBuffer }
+	| { type: 'write_raw_batch'; buffers: ArrayBuffer[]; generation?: number }
 	| { type: 'bind_decrypt_port'; port: MessagePort }
 	| { type: 'set_start_offset'; startOffset: number; generation?: number }
 	| { type: 'verifyBlake3'; id: number; fileSize?: number }
@@ -43,21 +61,30 @@ interface WorkerScope {
 const workerSelf = self as unknown as WorkerScope;
 
 const VERIFY_SLAB_BYTES = 4 * 1024 * 1024;
-const MAX_RING_BYTES = 32 * 1024 * 1024;
 const STALE_GAP_FLUSH_MS = 300;
 const IS_MOBILE_WORKER =
 	typeof navigator !== 'undefined' &&
 	/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+const MAX_RING_BYTES = IS_MOBILE_WORKER ? 32 * 1024 * 1024 : 48 * 1024 * 1024;
+const MAX_SLAB_BYTES = IS_MOBILE_WORKER ? 8 * 1024 * 1024 : 16 * 1024 * 1024;
 const DEFAULT_FLUSH_TARGET_BYTES = IS_MOBILE_WORKER ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
-const MAX_SLAB_BYTES = 8 * 1024 * 1024;
+
+const RX_SAB_HEADER_BYTES = 16 * 1024;
+const RX_SAB_SLOT_STRIDE = 256 * 1024;
 
 interface ByteRange {
 	start: number;
 	end: number;
 }
 
+interface PendingRingEntry {
+	bytes: Uint8Array;
+	sabSlot: number; // >= 0 when backed directly by rxSab slot (zero copy until coalesced)
+}
+
 let activeTempName: string | null = null;
 let syncHandle: SyncAccessHandleLike | null = null;
+let activeFsHandle: FileSystemFileHandle | null = null;
 let writableStream: FileSystemWritableFileStream | null = null;
 let writableQueue: Promise<void> = Promise.resolve();
 let writeOffset = 0;
@@ -66,14 +93,40 @@ let activeGeneration = 0;
 let blake3Hasher: IHasher | null = null;
 const boundPorts: MessagePort[] = [];
 
-// Bounded out-of-order coalescing ring buffer (direct SyncAccessHandle writes only)
+// Coalescing ring buffer state
 let flushTargetBytes = DEFAULT_FLUSH_TARGET_BYTES;
 let nextContiguousOffset = 0;
 let ringQueuedBytes = 0;
-const pendingRingChunks = new Map<number, Uint8Array>();
+const pendingRingChunks = new Map<number, PendingRingEntry>();
 const spilledRanges: ByteRange[] = [];
-let scratchSlab: Uint8Array | null = null;
 let gapFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+// Zero-readback in-flight BLAKE3 tracking
+let hashedContiguousOffset = 0;
+let inFlightHashValid = true;
+let spilledCount = 0;
+
+// Reusable slabs (1 for sync OPFS, 2 ping-pong slabs for async FileSystemWritableFileStream)
+let scratchSlab: Uint8Array | null = null;
+let writablePingSlabs: [Uint8Array, Uint8Array] | null = null;
+let writableSlabPromises: [Promise<void>, Promise<void>] = [Promise.resolve(), Promise.resolve()];
+let writableSlabIdx = 0;
+
+// Rolling telemetry accumulators emitted alongside write_acked
+let opfsWriteMsAcc = 0;
+let ipcRxMsAcc = 0;
+
+// Decoupled rxSab ring reader state
+let rxSab: SharedArrayBuffer | null = null;
+let rxSabSlotCount = 0;
+let rxCtrl: Int32Array | null = null;
+let rxSlotState: Int32Array | null = null;
+let rxSlotOffsetLo: Uint32Array | null = null;
+let rxSlotOffsetHi: Uint32Array | null = null;
+let rxSlotLength: Int32Array | null = null;
+let rxSabU8: Uint8Array | null = null;
+let rxSabLoopRunning = false;
+let canWriteSharedDirect = false;
 
 function clearGapTimer(): void {
 	if (gapFlushTimer) {
@@ -83,38 +136,87 @@ function clearGapTimer(): void {
 }
 
 function getScratchSlab(): Uint8Array {
-	if (!scratchSlab) {
+	if (!scratchSlab || scratchSlab.byteLength !== MAX_SLAB_BYTES) {
 		scratchSlab = new Uint8Array(MAX_SLAB_BYTES);
 	}
 	return scratchSlab;
 }
 
+function getWritablePingSlabs(): [Uint8Array, Uint8Array] {
+	if (!writablePingSlabs) {
+		writablePingSlabs = [new Uint8Array(MAX_SLAB_BYTES), new Uint8Array(MAX_SLAB_BYTES)];
+	}
+	return writablePingSlabs;
+}
+
+function releaseSabSlot(slotIdx: number): void {
+	if (slotIdx < 0 || !rxSlotState || !rxCtrl) return;
+	Atomics.store(rxSlotState, slotIdx, 0);
+	Atomics.add(rxCtrl, 3, 1);
+	Atomics.notify(rxCtrl, 3, 1);
+}
+
 function resetRingState(startOffset = 0): void {
 	clearGapTimer();
+	for (const entry of pendingRingChunks.values()) {
+		if (entry.sabSlot >= 0) {
+			releaseSabSlot(entry.sabSlot);
+		}
+	}
 	pendingRingChunks.clear();
 	spilledRanges.length = 0;
 	nextContiguousOffset = Math.max(0, startOffset);
 	ringQueuedBytes = 0;
+	hashedContiguousOffset = 0;
+	inFlightHashValid = startOffset === 0;
+	spilledCount = 0;
+	opfsWriteMsAcc = 0;
+	ipcRxMsAcc = 0;
+}
+
+function updateInFlightBlake3(view: Uint8Array, batchStart: number, isSpill: boolean): void {
+	if (!blake3Hasher || !inFlightHashValid) return;
+	if (isSpill || batchStart !== hashedContiguousOffset) {
+		inFlightHashValid = false;
+		return;
+	}
+	blake3Hasher.update(view);
+	hashedContiguousOffset += view.byteLength;
+}
+
+function emitWriteAck(bytesLen: number): void {
+	if (bytesLen <= 0) return;
+	const writeMs = Math.round(opfsWriteMsAcc * 10) / 10;
+	opfsWriteMsAcc = 0;
+	workerSelf.postMessage({
+		type: 'write_acked',
+		bytesWritten: bytesLen,
+		generation: activeGeneration,
+		telemetry: {
+			opfsWriteMs: writeMs,
+			ringQueuedBytes,
+			spilledCount,
+			hashMode: inFlightHashValid ? 'IN-FLIGHT 0MS' : 'READBACK'
+		}
+	});
 }
 
 function writeSyncView(bytes: Uint8Array, atOffset: number, emitAck = true): void {
 	if (!syncHandle) {
 		throw new Error('OPFS sync handle not open.');
 	}
+	const t0 = performance.now();
 	let written = 0;
 	while (written < bytes.byteLength) {
 		written += syncHandle.write(bytes.subarray(written), { at: atOffset + written });
 	}
+	opfsWriteMsAcc += performance.now() - t0;
 	const endPos = atOffset + bytes.byteLength;
 	if (endPos > maxWrittenEnd) {
 		maxWrittenEnd = endPos;
 	}
 	if (emitAck && bytes.byteLength > 0) {
-		workerSelf.postMessage({
-			type: 'write_acked',
-			bytesWritten: bytes.byteLength,
-			generation: activeGeneration
-		});
+		emitWriteAck(bytes.byteLength);
 	}
 }
 
@@ -122,8 +224,36 @@ function writeSyncBuffer(buffer: ArrayBuffer, atOffset: number): void {
 	writeSyncView(new Uint8Array(buffer), atOffset, false);
 }
 
+function scheduleAsyncWritableWrite(
+	slabIndex: number,
+	len: number,
+	atOffset: number,
+	gen: number
+): Promise<void> {
+	const slabs = getWritablePingSlabs();
+	const view = slabs[slabIndex].subarray(0, len);
+	const writePromise = writableQueue.then(async () => {
+		if (!writableStream || gen !== activeGeneration) return;
+		const t0 = performance.now();
+		await writableStream.write({
+			type: 'write',
+			position: atOffset,
+			data: view as BufferSource
+		});
+		opfsWriteMsAcc += performance.now() - t0;
+		const endPos = atOffset + len;
+		if (endPos > maxWrittenEnd) maxWrittenEnd = endPos;
+		emitWriteAck(len);
+	});
+	writableQueue = writePromise.catch(() => {});
+	writableSlabPromises[slabIndex] = writePromise;
+	return writePromise;
+}
+
 function recordSpilledRange(start: number, end: number): void {
 	if (end <= start) return;
+	spilledCount++;
+	inFlightHashValid = false;
 	spilledRanges.push({ start, end });
 	spilledRanges.sort((a, b) => a.start - b.start);
 	let writeIdx = 0;
@@ -157,13 +287,44 @@ function measureContiguousFrom(startOffset: number): number {
 	while (true) {
 		const chunk = pendingRingChunks.get(cursor);
 		if (!chunk) break;
-		total += chunk.byteLength;
-		cursor += chunk.byteLength;
+		total += chunk.bytes.byteLength;
+		cursor += chunk.bytes.byteLength;
 	}
 	return total;
 }
 
-function flushRunFrom(startOffset: number, maxBytesToFlush: number, isSpill: boolean): number {
+function findLongestContiguousRun(): { start: number; bytes: number } | null {
+	if (pendingRingChunks.size === 0) return null;
+	const offsets = Array.from(pendingRingChunks.keys()).sort((a, b) => a - b);
+	let bestStart = offsets[0];
+	let bestBytes = 0;
+	let curStart = offsets[0];
+	let curExpectedEnd = offsets[0];
+	let curBytes = 0;
+
+	for (const off of offsets) {
+		const chunk = pendingRingChunks.get(off)!;
+		if (off === curExpectedEnd) {
+			curBytes += chunk.bytes.byteLength;
+			curExpectedEnd += chunk.bytes.byteLength;
+		} else {
+			if (curBytes > bestBytes) {
+				bestStart = curStart;
+				bestBytes = curBytes;
+			}
+			curStart = off;
+			curBytes = chunk.bytes.byteLength;
+			curExpectedEnd = off + chunk.bytes.byteLength;
+		}
+	}
+	if (curBytes > bestBytes) {
+		bestStart = curStart;
+		bestBytes = curBytes;
+	}
+	return bestBytes > 0 ? { start: bestStart, bytes: bestBytes } : null;
+}
+
+function flushRunSync(startOffset: number, maxBytesToFlush: number, isSpill: boolean): number {
 	let cursor = startOffset;
 	let flushedTotal = 0;
 	const slab = getScratchSlab();
@@ -174,29 +335,42 @@ function flushRunFrom(startOffset: number, maxBytesToFlush: number, isSpill: boo
 		const first = pendingRingChunks.get(cursor);
 		if (!first) break;
 
-		// Single chunk larger than reusable slab -> write directly
-		if (first.byteLength > slab.byteLength) {
+		// If incoming chunk is single contiguous SharedArrayBuffer view > slab OR AllowShared direct eligible single chunk
+		if (first.bytes.byteLength > slab.byteLength) {
 			pendingRingChunks.delete(cursor);
-			ringQueuedBytes = Math.max(0, ringQueuedBytes - first.byteLength);
-			writeSyncView(first, batchStart);
-			cursor += first.byteLength;
-			flushedTotal += first.byteLength;
+			ringQueuedBytes = Math.max(0, ringQueuedBytes - first.bytes.byteLength);
+			updateInFlightBlake3(first.bytes, batchStart, isSpill);
+			if (first.sabSlot >= 0 && !canWriteSharedDirect) {
+				const copy = first.bytes.slice();
+				releaseSabSlot(first.sabSlot);
+				writeSyncView(copy, batchStart);
+			} else {
+				writeSyncView(first.bytes, batchStart);
+				releaseSabSlot(first.sabSlot);
+			}
+			cursor += first.bytes.byteLength;
+			flushedTotal += first.bytes.byteLength;
 			continue;
 		}
 
+		// Coalesce into sequential contiguous aligned 4-16 MB slab
 		while (batchLen < slab.byteLength) {
 			const next = pendingRingChunks.get(cursor);
 			if (!next) break;
-			if (batchLen + next.byteLength > slab.byteLength) break;
+			if (batchLen + next.bytes.byteLength > slab.byteLength) break;
 			pendingRingChunks.delete(cursor);
-			slab.set(next, batchLen);
-			batchLen += next.byteLength;
-			cursor += next.byteLength;
-			ringQueuedBytes = Math.max(0, ringQueuedBytes - next.byteLength);
+			slab.set(next.bytes, batchLen);
+			batchLen += next.bytes.byteLength;
+			cursor += next.bytes.byteLength;
+			ringQueuedBytes = Math.max(0, ringQueuedBytes - next.bytes.byteLength);
+			// Release rxSab slot immediately after fast RAM copy, before potentially slow FTL pwrite
+			releaseSabSlot(next.sabSlot);
 		}
 
 		if (batchLen > 0) {
-			writeSyncView(slab.subarray(0, batchLen), batchStart);
+			const view = slab.subarray(0, batchLen);
+			updateInFlightBlake3(view, batchStart, isSpill);
+			writeSyncView(view, batchStart);
 			flushedTotal += batchLen;
 		} else {
 			break;
@@ -218,133 +392,324 @@ function flushRunFrom(startOffset: number, maxBytesToFlush: number, isSpill: boo
 	return flushedTotal;
 }
 
-function findLongestContiguousRun(): { start: number; bytes: number } | null {
-	if (pendingRingChunks.size === 0) return null;
-	const offsets = Array.from(pendingRingChunks.keys()).sort((a, b) => a - b);
-	let bestStart = offsets[0];
-	let bestBytes = 0;
-	let curStart = offsets[0];
-	let curExpectedEnd = offsets[0];
-	let curBytes = 0;
+async function flushRunAsyncWritable(
+	startOffset: number,
+	maxBytesToFlush: number,
+	isSpill: boolean
+): Promise<number> {
+	let cursor = startOffset;
+	let flushedTotal = 0;
+	const slabs = getWritablePingSlabs();
+	const gen = activeGeneration;
 
-	for (const off of offsets) {
-		const chunk = pendingRingChunks.get(off)!;
-		if (off === curExpectedEnd) {
-			curBytes += chunk.byteLength;
-			curExpectedEnd += chunk.byteLength;
-		} else {
-			if (curBytes > bestBytes) {
-				bestStart = curStart;
-				bestBytes = curBytes;
+	while (flushedTotal < maxBytesToFlush) {
+		const idx = writableSlabIdx;
+		writableSlabIdx ^= 1;
+		await writableSlabPromises[idx];
+		if (gen !== activeGeneration || !writableStream) break;
+
+		const slab = slabs[idx];
+		let batchLen = 0;
+		const batchStart = cursor;
+
+		while (batchLen < slab.byteLength) {
+			const next = pendingRingChunks.get(cursor);
+			if (!next) break;
+			if (batchLen + next.bytes.byteLength > slab.byteLength) {
+				if (batchLen === 0) {
+					// Single chunk oversized for slab -> copy exact buffer cleanly
+					pendingRingChunks.delete(cursor);
+					const copy = new Uint8Array(next.bytes.byteLength);
+					copy.set(next.bytes);
+					ringQueuedBytes = Math.max(0, ringQueuedBytes - next.bytes.byteLength);
+					releaseSabSlot(next.sabSlot);
+					updateInFlightBlake3(copy, batchStart, isSpill);
+					const wp = writableQueue.then(async () => {
+						if (!writableStream || gen !== activeGeneration) return;
+						const t0 = performance.now();
+						await writableStream.write({
+							type: 'write',
+							position: batchStart,
+							data: copy as BufferSource
+						});
+						opfsWriteMsAcc += performance.now() - t0;
+						const endPos = batchStart + copy.byteLength;
+						if (endPos > maxWrittenEnd) maxWrittenEnd = endPos;
+						emitWriteAck(copy.byteLength);
+					});
+					writableQueue = wp.catch(() => {});
+					cursor += copy.byteLength;
+					flushedTotal += copy.byteLength;
+				}
+				break;
 			}
-			curStart = off;
-			curBytes = chunk.byteLength;
-			curExpectedEnd = off + chunk.byteLength;
+			pendingRingChunks.delete(cursor);
+			slab.set(next.bytes, batchLen);
+			batchLen += next.bytes.byteLength;
+			cursor += next.bytes.byteLength;
+			ringQueuedBytes = Math.max(0, ringQueuedBytes - next.bytes.byteLength);
+			releaseSabSlot(next.sabSlot);
+		}
+
+		if (batchLen > 0) {
+			const view = slab.subarray(0, batchLen);
+			updateInFlightBlake3(view, batchStart, isSpill);
+			scheduleAsyncWritableWrite(idx, batchLen, batchStart, gen);
+			flushedTotal += batchLen;
+		} else {
+			break;
 		}
 	}
-	if (curBytes > bestBytes) {
-		bestStart = curStart;
-		bestBytes = curBytes;
+
+	if (!isSpill && startOffset === nextContiguousOffset) {
+		nextContiguousOffset = cursor;
+		fastForwardContiguousOffset();
+	} else if (isSpill && flushedTotal > 0) {
+		if (startOffset === nextContiguousOffset) {
+			nextContiguousOffset = cursor;
+			fastForwardContiguousOffset();
+		} else {
+			recordSpilledRange(startOffset, cursor);
+		}
 	}
-	return { start: bestStart, bytes: bestBytes };
+
+	return flushedTotal;
 }
 
 function scheduleGapFlush(resetTimer = false): void {
 	if (resetTimer) {
 		clearGapTimer();
 	}
-	if (gapFlushTimer || pendingRingChunks.size === 0 || !syncHandle) return;
+	if (gapFlushTimer || pendingRingChunks.size === 0 || (!syncHandle && !writableStream)) return;
 	const scheduledGen = activeGeneration;
 	gapFlushTimer = setTimeout(() => {
 		gapFlushTimer = null;
-		if (!syncHandle || scheduledGen !== activeGeneration || pendingRingChunks.size === 0) {
+		if ((!syncHandle && !writableStream) || scheduledGen !== activeGeneration || pendingRingChunks.size === 0) {
 			return;
 		}
-		try {
-			fastForwardContiguousOffset();
-			const headBytes = measureContiguousFrom(nextContiguousOffset);
-			if (headBytes > 0) {
-				flushRunFrom(nextContiguousOffset, MAX_SLAB_BYTES, false);
-			} else {
-				const longest = findLongestContiguousRun();
-				if (longest && longest.bytes > 0) {
-					flushRunFrom(longest.start, Math.min(longest.bytes, MAX_SLAB_BYTES), true);
+		void (async () => {
+			try {
+				fastForwardContiguousOffset();
+				const headBytes = measureContiguousFrom(nextContiguousOffset);
+				if (headBytes > 0) {
+					if (syncHandle) {
+						flushRunSync(nextContiguousOffset, MAX_SLAB_BYTES, false);
+					} else {
+						await flushRunAsyncWritable(nextContiguousOffset, MAX_SLAB_BYTES, false);
+					}
+				} else {
+					const longest = findLongestContiguousRun();
+					if (longest && longest.bytes > 0) {
+						if (syncHandle) {
+							flushRunSync(longest.start, Math.min(longest.bytes, MAX_SLAB_BYTES), true);
+						} else {
+							await flushRunAsyncWritable(
+								longest.start,
+								Math.min(longest.bytes, MAX_SLAB_BYTES),
+								true
+							);
+						}
+					}
 				}
+			} catch (err) {
+				workerSelf.postMessage({
+					type: 'error',
+					id: 0,
+					message: err instanceof Error ? err.message : 'OPFS gap flush failed.'
+				});
+				return;
 			}
-		} catch (err) {
-			workerSelf.postMessage({
-				type: 'error',
-				id: 0,
-				message: err instanceof Error ? err.message : 'OPFS gap flush failed.'
-			});
-			return;
-		}
-		if (pendingRingChunks.size > 0) {
-			scheduleGapFlush();
-		}
+			if (pendingRingChunks.size > 0) {
+				scheduleGapFlush();
+			}
+		})();
 	}, STALE_GAP_FLUSH_MS);
 }
 
-function enqueueRingChunk(offset: number, bytes: Uint8Array): void {
-	if (bytes.byteLength === 0) return;
+let ringDrainChain: Promise<void> = Promise.resolve();
 
+function enqueueRingChunkSync(offset: number, entry: PendingRingEntry): void {
+	if (entry.bytes.byteLength === 0) {
+		releaseSabSlot(entry.sabSlot);
+		return;
+	}
 	const existing = pendingRingChunks.get(offset);
 	if (existing) {
-		ringQueuedBytes = Math.max(0, ringQueuedBytes - existing.byteLength);
+		ringQueuedBytes = Math.max(0, ringQueuedBytes - existing.bytes.byteLength);
+		releaseSabSlot(existing.sabSlot);
 	}
-	pendingRingChunks.set(offset, bytes);
-	ringQueuedBytes += bytes.byteLength;
+	pendingRingChunks.set(offset, entry);
+	ringQueuedBytes += entry.bytes.byteLength;
 
 	fastForwardContiguousOffset();
 
-	let flushedAny = false;
-
-	// 1. Coalesce contiguous arrival stream starting at nextContiguousOffset into 4-8 MB sequential writes
-	while (measureContiguousFrom(nextContiguousOffset) >= flushTargetBytes) {
-		const flushed = flushRunFrom(nextContiguousOffset, flushTargetBytes, false);
-		if (flushed === 0) break;
-		flushedAny = true;
-	}
-
-	// 2. Bounded RAM spill safety: never let out-of-order gaps grow past MAX_RING_BYTES (32 MB)
-	while (ringQueuedBytes >= MAX_RING_BYTES) {
-		const headBytes = measureContiguousFrom(nextContiguousOffset);
-		if (headBytes > 0) {
-			const flushed = flushRunFrom(nextContiguousOffset, MAX_SLAB_BYTES, false);
-			if (flushed > 0) flushedAny = true;
-			continue;
+	if (syncHandle) {
+		let flushedAny = false;
+		while (measureContiguousFrom(nextContiguousOffset) >= flushTargetBytes) {
+			const flushed = flushRunSync(nextContiguousOffset, flushTargetBytes, false);
+			if (flushed === 0) break;
+			flushedAny = true;
 		}
-		const longest = findLongestContiguousRun();
-		if (!longest || longest.bytes <= 0) break;
-		const flushed = flushRunFrom(longest.start, Math.min(longest.bytes, MAX_SLAB_BYTES), true);
-		if (flushed > 0) flushedAny = true;
-		else break;
+		while (ringQueuedBytes >= MAX_RING_BYTES) {
+			const headBytes = measureContiguousFrom(nextContiguousOffset);
+			if (headBytes > 0) {
+				const flushed = flushRunSync(nextContiguousOffset, MAX_SLAB_BYTES, false);
+				if (flushed > 0) flushedAny = true;
+				continue;
+			}
+			const longest = findLongestContiguousRun();
+			if (!longest || longest.bytes <= 0) break;
+			const flushed = flushRunSync(
+				longest.start,
+				Math.min(longest.bytes, MAX_SLAB_BYTES),
+				true
+			);
+			if (flushed > 0) flushedAny = true;
+			else break;
+		}
+		if (pendingRingChunks.size > 0) {
+			scheduleGapFlush(flushedAny);
+		} else {
+			clearGapTimer();
+		}
+		return;
 	}
 
-	if (pendingRingChunks.size > 0) {
-		scheduleGapFlush(flushedAny);
-	} else {
-		clearGapTimer();
+	// Desktop worker-offloaded FileSystemWritableFileStream path (16 MB coalesced writes)
+	ringDrainChain = ringDrainChain.then(async () => {
+		let flushedAny = false;
+		while (measureContiguousFrom(nextContiguousOffset) >= flushTargetBytes) {
+			const flushed = await flushRunAsyncWritable(nextContiguousOffset, flushTargetBytes, false);
+			if (flushed === 0) break;
+			flushedAny = true;
+		}
+		while (ringQueuedBytes >= MAX_RING_BYTES) {
+			const headBytes = measureContiguousFrom(nextContiguousOffset);
+			if (headBytes > 0) {
+				const flushed = await flushRunAsyncWritable(nextContiguousOffset, MAX_SLAB_BYTES, false);
+				if (flushed > 0) flushedAny = true;
+				continue;
+			}
+			const longest = findLongestContiguousRun();
+			if (!longest || longest.bytes <= 0) break;
+			const flushed = await flushRunAsyncWritable(
+				longest.start,
+				Math.min(longest.bytes, MAX_SLAB_BYTES),
+				true
+			);
+			if (flushed > 0) flushedAny = true;
+			else break;
+		}
+		if (pendingRingChunks.size > 0) {
+			scheduleGapFlush(flushedAny);
+		} else {
+			clearGapTimer();
+		}
+	});
+}
+
+function drainSabSlotsPass(): number {
+	if (!rxSab || !rxSlotState || !rxSlotOffsetLo || !rxSlotOffsetHi || !rxSlotLength || !rxSabU8) {
+		return 0;
+	}
+	let drained = 0;
+	for (let s = 0; s < rxSabSlotCount; s++) {
+		if (Atomics.load(rxSlotState, s) === 1) {
+			const lo = rxSlotOffsetLo[s] >>> 0;
+			const hi = rxSlotOffsetHi[s];
+			const offset = hi * 0x100000000 + lo;
+			const len = rxSlotLength[s];
+			const dataStart = RX_SAB_HEADER_BYTES + s * RX_SAB_SLOT_STRIDE;
+			const view = rxSabU8.subarray(dataStart, dataStart + len);
+			if (syncHandle) {
+				enqueueRingChunkSync(offset, { bytes: view, sabSlot: s });
+			} else {
+				// Copy once if async writable needs non-SAB storage, or keep slot until async flush
+				enqueueRingChunkSync(offset, { bytes: view, sabSlot: s });
+			}
+			drained++;
+		}
+	}
+	return drained;
+}
+
+async function runRxSabConsumerLoop(): Promise<void> {
+	if (rxSabLoopRunning) return;
+	rxSabLoopRunning = true;
+	try {
+		while (rxSab && rxCtrl && Atomics.load(rxCtrl, 1) === 0) {
+			const drained = drainSabSlotsPass();
+			if (drained > 0) {
+				continue;
+			}
+			const seqBefore = Atomics.load(rxCtrl, 0);
+			if (drainSabSlotsPass() > 0) {
+				continue;
+			}
+			if (typeof (Atomics as { waitAsync?: unknown }).waitAsync === 'function') {
+				const res = (
+					Atomics as unknown as {
+						waitAsync(arr: Int32Array, idx: number, val: number, timeout?: number): {
+							async: boolean;
+							value: Promise<string>;
+						};
+					}
+				).waitAsync(rxCtrl, 0, seqBefore, 20);
+				if (res.async) {
+					await res.value;
+				}
+			} else {
+				Atomics.wait(rxCtrl, 0, seqBefore, 2);
+				await new Promise((r) => setTimeout(r, 0));
+			}
+		}
+	} finally {
+		rxSabLoopRunning = false;
 	}
 }
 
-function flushAllPendingRingWrites(): void {
+async function flushAllPendingRingWrites(): Promise<void> {
 	clearGapTimer();
-	if (!syncHandle || pendingRingChunks.size === 0) {
+	drainSabSlotsPass();
+	await ringDrainChain;
+	if ((!syncHandle && !writableStream) || pendingRingChunks.size === 0) {
 		fastForwardContiguousOffset();
+		await writableQueue;
 		return;
 	}
 	while (pendingRingChunks.size > 0) {
 		fastForwardContiguousOffset();
 		if (pendingRingChunks.has(nextContiguousOffset)) {
-			flushRunFrom(nextContiguousOffset, MAX_SLAB_BYTES, false);
+			if (syncHandle) {
+				flushRunSync(nextContiguousOffset, MAX_SLAB_BYTES, false);
+			} else {
+				await flushRunAsyncWritable(nextContiguousOffset, MAX_SLAB_BYTES, false);
+			}
 			continue;
 		}
 		const sorted = Array.from(pendingRingChunks.keys()).sort((a, b) => a - b);
 		if (sorted.length === 0) break;
-		flushRunFrom(sorted[0], MAX_SLAB_BYTES, true);
+		if (syncHandle) {
+			flushRunSync(sorted[0], MAX_SLAB_BYTES, true);
+		} else {
+			await flushRunAsyncWritable(sorted[0], MAX_SLAB_BYTES, true);
+		}
 	}
+	await writableQueue;
 	spilledRanges.length = 0;
+}
+
+function checkSyncAllowShared(sab: SharedArrayBuffer): void {
+	if (!syncHandle) {
+		canWriteSharedDirect = false;
+		return;
+	}
+	try {
+		syncHandle.write(new Uint8Array(sab, RX_SAB_HEADER_BYTES, 0), { at: 0 });
+		canWriteSharedDirect = true;
+	} catch {
+		canWriteSharedDirect = false;
+	}
 }
 
 function attachDecryptPort(port: MessagePort): void {
@@ -353,12 +718,8 @@ function attachDecryptPort(port: MessagePort): void {
 		const msg = event.data;
 		if (msg.type === 'barrier') {
 			try {
-				if (syncHandle) {
-					flushAllPendingRingWrites();
-					syncHandle.flush();
-				} else if (writableStream) {
-					await writableQueue;
-				}
+				await flushAllPendingRingWrites();
+				syncHandle?.flush();
 			} catch {
 				// ignore flush errors on teardown
 			}
@@ -376,27 +737,8 @@ function attachDecryptPort(port: MessagePort): void {
 				return;
 			}
 			try {
-				if (syncHandle) {
-					enqueueRingChunk(msg.offset, new Uint8Array(msg.buffer));
-				} else if (writableStream) {
-					const bytesLen = msg.buffer.byteLength;
-					const gen = activeGeneration;
-					writableQueue = writableQueue.then(async () => {
-						if (!writableStream || gen !== activeGeneration) return;
-						await writableStream.write({
-							type: 'write',
-							position: msg.offset,
-							data: new Uint8Array(msg.buffer)
-						});
-						const endPos = msg.offset + bytesLen;
-						if (endPos > maxWrittenEnd) maxWrittenEnd = endPos;
-						workerSelf.postMessage({
-							type: 'write_acked',
-							bytesWritten: bytesLen,
-							generation: gen
-						});
-					});
-					await writableQueue;
+				if (syncHandle || writableStream) {
+					enqueueRingChunkSync(msg.offset, { bytes: new Uint8Array(msg.buffer), sabSlot: -1 });
 				}
 			} catch (err) {
 				workerSelf.postMessage({
@@ -422,6 +764,15 @@ function closeBoundPorts(): void {
 	}
 }
 
+async function initInFlightBlake3(startOffset: number): Promise<void> {
+	if (!blake3Hasher) {
+		blake3Hasher = await createBLAKE3(256);
+	}
+	blake3Hasher.init();
+	hashedContiguousOffset = 0;
+	inFlightHashValid = startOffset === 0;
+}
+
 workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 	const msg = event.data;
 
@@ -431,13 +782,63 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 			return;
 		}
 
+		if (msg.type === 'bind_rx_sab') {
+			rxSab = msg.sab;
+			rxSabSlotCount = msg.slotCount;
+			rxCtrl = new Int32Array(msg.sab, 0, 16);
+			const base = 256;
+			rxSlotState = new Int32Array(msg.sab, base, msg.slotCount);
+			rxSlotOffsetLo = new Uint32Array(msg.sab, base + msg.slotCount * 4, msg.slotCount);
+			rxSlotOffsetHi = new Uint32Array(msg.sab, base + msg.slotCount * 8, msg.slotCount);
+			rxSlotLength = new Int32Array(msg.sab, base + msg.slotCount * 12, msg.slotCount);
+			rxSabU8 = new Uint8Array(msg.sab);
+			checkSyncAllowShared(msg.sab);
+			void runRxSabConsumerLoop();
+			return;
+		}
+
 		if (msg.type === 'set_start_offset') {
 			if (typeof msg.generation !== 'number' || msg.generation === activeGeneration) {
 				if (msg.startOffset > nextContiguousOffset) {
 					nextContiguousOffset = msg.startOffset;
 					fastForwardContiguousOffset();
 				}
+				if (msg.startOffset > 0) {
+					inFlightHashValid = false;
+				}
 			}
+			return;
+		}
+
+		if (msg.type === 'write_raw_batch') {
+			if (typeof msg.generation === 'number' && msg.generation !== activeGeneration) {
+				return;
+			}
+			const t0 = performance.now();
+			const acks: { chunkIndex: number; byteOffset: number; byteLength: number }[] = [];
+			for (const buf of msg.buffers) {
+				if (buf.byteLength < RAW_LAN_HEADER_LENGTH || new Uint8Array(buf)[12] !== FLAG_DTLS_NATIVE) {
+					throw new Error('Malformed DTLS-Native LAN frame in disk worker.');
+				}
+				const decoded = decodeRawLanFrame(buf);
+				enqueueRingChunkSync(decoded.byteOffset, {
+					bytes: decoded.payloadView,
+					sabSlot: -1
+				});
+				acks.push({
+					chunkIndex: decoded.chunkIndex,
+					byteOffset: decoded.byteOffset,
+					byteLength: decoded.payloadView.byteLength
+				});
+			}
+			ipcRxMsAcc += performance.now() - t0;
+			workerSelf.postMessage({
+				type: 'rx_ingested_batch',
+				generation: msg.generation ?? activeGeneration,
+				items: acks,
+				ipcRxMs: Math.round(ipcRxMsAcc * 10) / 10
+			});
+			ipcRxMsAcc = 0;
 			return;
 		}
 
@@ -457,6 +858,7 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 				}
 				syncHandle = null;
 			}
+			activeFsHandle = null;
 			writableStream = null;
 			writableQueue = Promise.resolve();
 			activeTempName = msg.tempName;
@@ -467,11 +869,33 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 				typeof msg.flushTargetBytes === 'number' && msg.flushTargetBytes >= 1024 * 1024
 					? Math.min(MAX_SLAB_BYTES, msg.flushTargetBytes)
 					: DEFAULT_FLUSH_TARGET_BYTES;
-			resetRingState(msg.startOffset ?? 0);
+			const startOff = msg.startOffset ?? 0;
+			resetRingState(startOff);
+			await initInFlightBlake3(startOff);
 
 			if (typeof handle.createSyncAccessHandle === 'function') {
 				syncHandle = await handle.createSyncAccessHandle();
-				syncHandle.truncate?.(0);
+				const expectedSize = typeof msg.expectedFileSize === 'number' ? msg.expectedFileSize : 0;
+				if (startOff === 0 && expectedSize > 0 && typeof syncHandle.truncate === 'function') {
+					try {
+						syncHandle.truncate(expectedSize);
+					} catch (truncErr) {
+						const name = (truncErr as { name?: string })?.name;
+						if (name === 'QuotaExceededError') {
+							throw new Error('Insufficient storage space available to allocate this file.');
+						}
+						try {
+							syncHandle.truncate(0);
+						} catch {
+							// ignore fallback truncate failure
+						}
+					}
+				} else if (startOff === 0) {
+					syncHandle.truncate?.(0);
+				}
+				if (rxSab) {
+					checkSyncAllowShared(rxSab);
+				}
 			} else if (typeof handle.createWritable === 'function') {
 				writableStream = await handle.createWritable();
 			} else {
@@ -482,6 +906,48 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 				type: 'ok',
 				id: msg.id,
 				supportsDirectSeek: Boolean(syncHandle)
+			});
+			return;
+		}
+
+		if (msg.type === 'open_fs_access') {
+			if (syncHandle) {
+				try {
+					syncHandle.close();
+				} catch {
+					// ignore
+				}
+				syncHandle = null;
+			}
+			if (writableStream) {
+				try {
+					await writableStream.abort();
+				} catch {
+					// ignore
+				}
+				writableStream = null;
+			}
+			activeTempName = null;
+			activeFsHandle = msg.fileHandle;
+			writableQueue = Promise.resolve();
+			writableSlabPromises = [Promise.resolve(), Promise.resolve()];
+			writableSlabIdx = 0;
+			activeGeneration = msg.generation ?? 0;
+			writeOffset = 0;
+			maxWrittenEnd = 0;
+			flushTargetBytes =
+				typeof msg.flushTargetBytes === 'number' && msg.flushTargetBytes >= 1024 * 1024
+					? Math.min(MAX_SLAB_BYTES, msg.flushTargetBytes)
+					: MAX_SLAB_BYTES;
+			const startOff = msg.startOffset ?? 0;
+			resetRingState(startOff);
+			await initInFlightBlake3(startOff);
+
+			writableStream = await msg.fileHandle.createWritable({ keepExistingData: startOff > 0 });
+			workerSelf.postMessage({
+				type: 'ok',
+				id: msg.id,
+				supportsDirectSeek: true
 			});
 			return;
 		}
@@ -500,44 +966,79 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 					writeOffset += msg.buffer.byteLength;
 				}
 			} else if (writableStream) {
-				if (hasExplicitOffset) {
-					await writableStream.write({
-						type: 'write',
-						position: targetOffset,
-						data: new Uint8Array(msg.buffer)
-					});
-				} else {
-					await writableStream.write(new Uint8Array(msg.buffer));
-					writeOffset += msg.buffer.byteLength;
-				}
-				const endPos = targetOffset + msg.buffer.byteLength;
-				if (endPos > maxWrittenEnd) maxWrittenEnd = endPos;
+				const buf = msg.buffer;
+				writableQueue = writableQueue.then(async () => {
+					if (!writableStream) return;
+					if (hasExplicitOffset) {
+						await writableStream.write({
+							type: 'write',
+							position: targetOffset,
+							data: new Uint8Array(buf)
+						});
+					} else {
+						await writableStream.write(new Uint8Array(buf));
+						writeOffset += buf.byteLength;
+					}
+					const endPos = targetOffset + buf.byteLength;
+					if (endPos > maxWrittenEnd) maxWrittenEnd = endPos;
+				});
+				await writableQueue;
 			} else {
-				throw new Error('OPFS stream not open.');
+				throw new Error('Disk stream not open.');
 			}
 			workerSelf.postMessage({ type: 'ok', id: msg.id });
 			return;
 		}
 
 		if (msg.type === 'verifyBlake3') {
-			if (!syncHandle) {
-				throw new Error('OPFS SyncAccessHandle unavailable for BLAKE3 read-back verification.');
+			await flushAllPendingRingWrites();
+			syncHandle?.flush();
+
+			let totalSize = 0;
+			if (syncHandle) {
+				const handleSize =
+					typeof syncHandle.getSize === 'function' ? syncHandle.getSize() : maxWrittenEnd;
+				totalSize =
+					typeof msg.fileSize === 'number' && msg.fileSize >= 0 ? msg.fileSize : handleSize;
+			} else if (activeFsHandle) {
+				if (writableStream) {
+					await writableQueue;
+					await writableStream.close();
+					writableStream = null;
+				}
+				totalSize =
+					typeof msg.fileSize === 'number' && msg.fileSize >= 0 ? msg.fileSize : maxWrittenEnd;
+			} else {
+				throw new Error('Worker disk handle unavailable for BLAKE3 verification.');
 			}
-			flushAllPendingRingWrites();
-			syncHandle.flush();
-			const handleSize =
-				typeof syncHandle.getSize === 'function' ? syncHandle.getSize() : maxWrittenEnd;
-			const totalSize =
-				typeof msg.fileSize === 'number' && msg.fileSize >= 0 ? msg.fileSize : handleSize;
 
 			if (!blake3Hasher) {
 				blake3Hasher = await createBLAKE3(256);
+				blake3Hasher.init();
+				hashedContiguousOffset = 0;
+				inFlightHashValid = false;
 			}
-			blake3Hasher.init();
 
-			if (totalSize > 0) {
-				const slab = new Uint8Array(Math.min(VERIFY_SLAB_BYTES, totalSize));
-				let pos = 0;
+			// Zero-Readback 0 ms fast path when 100% of sequential writes stayed contiguous!
+			if (inFlightHashValid && hashedContiguousOffset === totalSize) {
+				const digest = blake3Hasher.digest('hex');
+				workerSelf.postMessage({
+					type: 'blake3Result',
+					id: msg.id,
+					digest,
+					hashMode: 'IN-FLIGHT 0MS'
+				});
+				return;
+			}
+
+			// Fallback readback strictly from last contiguous in-flight boundary (or 0 on resume/early spill)
+			let pos = inFlightHashValid ? hashedContiguousOffset : 0;
+			if (!inFlightHashValid) {
+				blake3Hasher.init();
+			}
+
+			if (syncHandle && totalSize > pos) {
+				const slab = new Uint8Array(Math.min(VERIFY_SLAB_BYTES, totalSize - pos));
 				while (pos < totalSize) {
 					const want = Math.min(slab.byteLength, totalSize - pos);
 					let readTotal = 0;
@@ -552,17 +1053,36 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 					blake3Hasher.update(slab.subarray(0, readTotal));
 					pos += readTotal;
 				}
+			} else if (activeFsHandle && totalSize > pos) {
+				const file = await activeFsHandle.getFile();
+				while (pos < totalSize) {
+					const end = Math.min(pos + VERIFY_SLAB_BYTES, totalSize);
+					const sliceBuf = await file.slice(pos, end).arrayBuffer();
+					if (sliceBuf.byteLength === 0) break;
+					blake3Hasher.update(new Uint8Array(sliceBuf));
+					pos += sliceBuf.byteLength;
+				}
 			}
 
 			const digest = blake3Hasher.digest('hex');
-			workerSelf.postMessage({ type: 'blake3Result', id: msg.id, digest });
+			workerSelf.postMessage({
+				type: 'blake3Result',
+				id: msg.id,
+				digest,
+				hashMode: 'READBACK'
+			});
 			return;
 		}
 
 		if (msg.type === 'finish') {
+			await flushAllPendingRingWrites();
+			if (rxCtrl) {
+				Atomics.store(rxCtrl, 1, 1);
+				Atomics.add(rxCtrl, 0, 1);
+				Atomics.notify(rxCtrl, 0, 1);
+			}
 			closeBoundPorts();
 			if (syncHandle) {
-				flushAllPendingRingWrites();
 				syncHandle.flush();
 				syncHandle.close();
 				syncHandle = null;
@@ -572,16 +1092,26 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 				await writableStream.close();
 				writableStream = null;
 			}
+			activeFsHandle = null;
 			resetRingState(0);
 			scratchSlab = null;
+			writablePingSlabs = null;
+			rxSab = null;
 			workerSelf.postMessage({ type: 'ok', id: msg.id, tempName: activeTempName });
 			return;
 		}
 
 		if (msg.type === 'abort') {
+			if (rxCtrl) {
+				Atomics.store(rxCtrl, 1, 1);
+				Atomics.add(rxCtrl, 0, 1);
+				Atomics.notify(rxCtrl, 0, 1);
+			}
 			closeBoundPorts();
 			resetRingState(0);
 			scratchSlab = null;
+			writablePingSlabs = null;
+			rxSab = null;
 			try {
 				syncHandle?.close();
 			} catch {
@@ -596,6 +1126,7 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 				}
 				writableStream = null;
 			}
+			activeFsHandle = null;
 			if (activeTempName) {
 				try {
 					const root = await navigator.storage.getDirectory();

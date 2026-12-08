@@ -1,7 +1,10 @@
 import { createBLAKE3, type IHasher } from 'hash-wasm';
 import {
 	isCompressibleFile,
-	encryptWireFrame
+	encryptWireFrame,
+	encodeRawLanFrameHeader,
+	RAW_LAN_HEADER_LENGTH,
+	FLAG_DTLS_NATIVE
 } from '../engine/wireFrame.ts';
 
 const INITIAL_CHUNK_SIZE = 60 * 1024;
@@ -9,17 +12,22 @@ const P2P_MAX_CHUNK_SIZE = 240 * 1024;
 const LAN_MAX_CHUNK_SIZE = 512 * 1024;
 const HIGH_WATER_MARK = 8 * 1024 * 1024;
 const LOW_WATER_MARK = 4 * 1024 * 1024;
-const LAN_DESKTOP_HIGH_WATER_MARK = 15 * 1024 * 1024;
-const LAN_DESKTOP_LOW_WATER_MARK = 11 * 1024 * 1024;
-const LAN_MOBILE_HIGH_WATER_MARK = 10 * 1024 * 1024;
-const LAN_MOBILE_LOW_WATER_MARK = 7 * 1024 * 1024;
-const BATCH_FLUSH_TARGET_BYTES = Math.round(1.25 * 1024 * 1024);
-const BATCH_FLUSH_MAX_AGE_MS = 6;
+const LAN_DESKTOP_HIGH_WATER_MARK = 36 * 1024 * 1024;
+const LAN_DESKTOP_LOW_WATER_MARK = 24 * 1024 * 1024;
+const LAN_MOBILE_HIGH_WATER_MARK = 18 * 1024 * 1024;
+const LAN_MOBILE_LOW_WATER_MARK = 12 * 1024 * 1024;
+const BATCH_FLUSH_TARGET_BYTES = Math.round(1.5 * 1024 * 1024);
 const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024;
 const THROUGHPUT_SCALE_WINDOW_MS = 400;
 const READ_SLAB_BYTES = 4 * 1024 * 1024;
 const MAX_INFLIGHT_SLAB_BYTES = 16 * 1024 * 1024;
 const PRE_ENCRYPT_DEPTH = 16;
+
+const TX_SAB_SLOTS = 4;
+const TX_SAB_DATA_BASE = 4096;
+const TX_CHUNK_SLOTS = 128;
+const TX_CHUNK_SLOT_BYTES = 256 * 1024;
+const TX_CHUNK_DATA_BASE = 8192;
 
 const WT_FRAME_HELLO = 0x00;
 const WT_FRAME_BINARY = 0x02;
@@ -61,6 +69,7 @@ type TransferWorkerInbound =
 			encryptPorts?: MessagePort[];
 			relayConfig?: WorkerRelayConfig | null;
 			needsEncryptedCopy?: boolean;
+			dtlsNative?: boolean;
 	  }
 	| {
 			type: 'transport_state';
@@ -71,7 +80,10 @@ type TransferWorkerInbound =
 			availableHeadroomBytes?: number | null;
 			recommendedChunkBytes?: number | null;
 			poolCount?: number;
+			dtlsNative?: boolean;
 	  }
+	| { type: 'recycle_buffers'; buffers: ArrayBuffer[] }
+	| { type: 'sab_tx_consumed' }
 	| { type: 'pause' }
 	| { type: 'resume' }
 	| { type: 'set_speed_cap'; mbps: number }
@@ -113,6 +125,8 @@ let speedCapMBps = 0;
 let remoteMaxMbps: number | null = null;
 let wakeSignal: (() => void) | null = null;
 let encryptPortsCache: MessagePort[] = [];
+let dtlsNativeEnabled = false;
+const freeChunkPool: ArrayBuffer[] = [];
 
 function isEffectivelyPaused(): boolean {
 	return paused || remotePaused;
@@ -480,12 +494,13 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		typeof msg.remoteMaxMbps === 'number' && msg.remoteMaxMbps > 0 ? msg.remoteMaxMbps : null;
 
 	const needsEncryptedCopy = Boolean(msg.needsEncryptedCopy);
+	dtlsNativeEnabled = Boolean(msg.dtlsNative);
 	const hashPort = msg.hashPort ?? null;
 	const encryptPorts = msg.encryptPorts ?? [];
 	encryptPortsCache = encryptPorts;
 
 	const fileCompressible = isCompressibleFile(msg.file.name, msg.file.type);
-	const useMultiCorePool = encryptPorts.length > 0 && hashPort !== null;
+	const useMultiCorePool = hashPort !== null && (encryptPorts.length > 0 || dtlsNativeEnabled);
 
 	// Attempt in-worker Stealth Relay socket connection cleanly when on Stealth Relay / WebTransport
 	let workerRelay: WorkerRelayDataSender | null = null;
@@ -522,11 +537,10 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		}
 		const { high } = getActiveWatermarks();
 		if (activeRoute === 'LOCAL LAN' && availableHeadroomBytes !== null) {
-			const minPauseHeadroom = poolCount <= 2 ? 1.5 * 1024 * 1024 : 2 * 1024 * 1024;
-			if (availableHeadroomBytes < minPauseHeadroom) {
+			if (availableHeadroomBytes < Math.max(512 * 1024, chunkSize)) {
 				return 'headroom';
 			}
-			return mainBufferedAmount > high ? 'water' : 'none';
+			return 'none';
 		}
 		return mainBufferedAmount > high ? 'water' : 'none';
 	};
@@ -539,7 +553,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				drainMode = 'none';
 			}
 		} else if (drainMode === 'headroom') {
-			const resumeHeadroom = poolCount <= 2 ? 4 * 1024 * 1024 : 5 * 1024 * 1024;
+			const resumeHeadroom = poolCount <= 2 ? 2 * 1024 * 1024 : 3 * 1024 * 1024;
 			const { low } = getActiveWatermarks();
 			if (
 				activeRoute !== 'LOCAL LAN' ||
@@ -585,6 +599,40 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			hashRejectFn = reject;
 		});
 
+		const isSabCapable =
+			typeof self !== 'undefined' &&
+			Boolean((self as { crossOriginIsolated?: boolean }).crossOriginIsolated) &&
+			typeof SharedArrayBuffer !== 'undefined';
+
+		let txSab: SharedArrayBuffer | null = null;
+		let txCtrl: Int32Array | null = null;
+		let txDataU8: Uint8Array | null = null;
+		let txSlotCursor = 0;
+
+		let txChunkSab: SharedArrayBuffer | null = null;
+		let txChunkCtrl: Int32Array | null = null;
+		let txChunkU8: Uint8Array | null = null;
+		let txChunkWriteSlot = 0;
+
+		if (isSabCapable) {
+			txSab = new SharedArrayBuffer(TX_SAB_DATA_BASE + TX_SAB_SLOTS * READ_SLAB_BYTES);
+			txCtrl = new Int32Array(txSab, 0, 16);
+			txDataU8 = new Uint8Array(txSab);
+
+			if (!workerRelay?.isActive) {
+				txChunkSab = new SharedArrayBuffer(
+					TX_CHUNK_DATA_BASE + TX_CHUNK_SLOTS * TX_CHUNK_SLOT_BYTES
+				);
+				txChunkCtrl = new Int32Array(txChunkSab, 0, 1024);
+				txChunkU8 = new Uint8Array(txChunkSab);
+				workerSelf.postMessage({ type: 'sab_tx_init', txChunkSab });
+			}
+		} else {
+			while (freeChunkPool.length < 96) {
+				freeChunkPool.push(new ArrayBuffer(TX_CHUNK_SLOT_BYTES));
+			}
+		}
+
 		hashPort.onmessage = (
 			ev: MessageEvent<{ type: string; id?: number; digest?: string; message?: string }>
 		) => {
@@ -597,14 +645,40 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		hashPort.postMessage({
 			type: 'hash_stream_init',
 			prehashFile: msg.startOffset > 0 ? msg.file : undefined,
-			prehashBytes: msg.startOffset
+			prehashBytes: msg.startOffset,
+			txSab: txSab ?? undefined
 		});
 
 		let fileReadCursor = msg.startOffset;
 		let bufferedSlabBytes = 0;
-		const slabQueue: { bytes: Uint8Array; pos: number }[] = [];
+		const slabQueue: { bytes: Uint8Array; pos: number; sabSlot: number }[] = [];
 		let slabReaderActive = false;
 		let slabReadError: Error | null = null;
+		const slabInUseByQueue = [false, false, false, false];
+		let diskReadMsAcc = 0;
+		let cryptoMsAcc = 0;
+		let bpStallMsAcc = 0;
+		let bpStallStartAt = 0;
+
+		// Adaptive zero-alloc BYOB reader when starting from offset 0 (falls back seamlessly if browser ignores {min} and yields tiny reads)
+		let byobReader: ReadableStreamBYOBReader | null = null;
+		let byobReusableBuf: ArrayBuffer | null = null;
+		let byobSmallReads = 0;
+		if (msg.startOffset === 0 && typeof msg.file.stream === 'function') {
+			try {
+				byobReader = msg.file.stream().getReader({ mode: 'byob' });
+				byobReusableBuf = new ArrayBuffer(READ_SLAB_BYTES);
+			} catch {
+				byobReader = null;
+				byobReusableBuf = null;
+			}
+		}
+
+		const releaseSlabQueueHead = (head: { sabSlot: number }) => {
+			if (head.sabSlot >= 0) {
+				slabInUseByQueue[head.sabSlot] = false;
+			}
+		};
 
 		const kickSlabReader = () => {
 			if (slabReaderActive || aborted || slabReadError || fileReadCursor >= msg.file.size) {
@@ -628,18 +702,113 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 						if (slabQueue.length >= curMaxSlabs || bufferedSlabBytes >= curCapBytes) {
 							break;
 						}
+
+						let chosenSabSlot = -1;
+						if (txSab && txCtrl) {
+							const candidate = txSlotCursor % TX_SAB_SLOTS;
+							const hashState = Atomics.load(txCtrl, candidate);
+							if (hashState === 1 || slabInUseByQueue[candidate]) {
+								await new Promise((r) => setTimeout(r, 1));
+								continue;
+							}
+							chosenSabSlot = candidate;
+							txSlotCursor++;
+						}
+
+						const tRead0 = performance.now();
 						const nextEnd = Math.min(fileReadCursor + READ_SLAB_BYTES, msg.file.size);
-						const slabBuf = await msg.file.slice(fileReadCursor, nextEnd).arrayBuffer();
+						const wantLen = nextEnd - fileReadCursor;
+						let rawSlabView: Uint8Array | null = null;
+						let transferSlabBuf: ArrayBuffer | null = null;
+
+						if (byobReader && byobReusableBuf && byobReusableBuf.byteLength >= wantLen) {
+							try {
+								const res = await byobReader.read(
+									new Uint8Array(byobReusableBuf, 0, wantLen),
+									{ min: wantLen } as unknown as undefined
+								);
+								if (res.done || !res.value) {
+									byobReader = null;
+									byobReusableBuf = null;
+								} else {
+									rawSlabView = res.value;
+									if (rawSlabView.byteLength < Math.min(512 * 1024, wantLen)) {
+										byobSmallReads++;
+										// If browser ignores {min} and splits into tiny pipe chunks, switch to direct 4MB slice()
+										if (byobSmallReads >= 3) {
+											fileReadCursor += rawSlabView.byteLength;
+											if (txSab && txCtrl && txDataU8 && chosenSabSlot >= 0) {
+												const dstBase = TX_SAB_DATA_BASE + chosenSabSlot * READ_SLAB_BYTES;
+												txDataU8.set(rawSlabView, dstBase);
+												slabInUseByQueue[chosenSabSlot] = true;
+												Atomics.store(txCtrl, 4 + chosenSabSlot, rawSlabView.byteLength);
+												Atomics.store(txCtrl, chosenSabSlot, 1);
+												Atomics.add(txCtrl, 8, 1);
+												Atomics.notify(txCtrl, 8, 1);
+												slabQueue.push({
+													bytes: txDataU8.subarray(dstBase, dstBase + rawSlabView.byteLength),
+													pos: 0,
+													sabSlot: chosenSabSlot
+												});
+												bufferedSlabBytes += rawSlabView.byteLength;
+											}
+											byobReusableBuf = rawSlabView.buffer as ArrayBuffer;
+											try {
+												await byobReader.cancel();
+											} catch {
+												// ignore
+											}
+											byobReader = null;
+											byobReusableBuf = null;
+											diskReadMsAcc += performance.now() - tRead0;
+											wakeLoop();
+											continue;
+										}
+									}
+									byobReusableBuf = rawSlabView.buffer as ArrayBuffer;
+								}
+							} catch {
+								byobReader = null;
+								byobReusableBuf = null;
+							}
+						}
+
+						if (!rawSlabView) {
+							transferSlabBuf = await msg.file.slice(fileReadCursor, nextEnd).arrayBuffer();
+							rawSlabView = new Uint8Array(transferSlabBuf);
+						}
+						diskReadMsAcc += performance.now() - tRead0;
 						if (aborted) return;
-						const slabHashCopy = slabBuf.slice(0);
-						hashPort.postMessage(
-							{ type: 'hash_stream_slab', buffer: slabHashCopy },
-							[slabHashCopy]
-						);
-						const bytes = new Uint8Array(slabBuf);
-						slabQueue.push({ bytes, pos: 0 });
-						bufferedSlabBytes += bytes.byteLength;
-						fileReadCursor = nextEnd;
+
+						if (txSab && txCtrl && txDataU8 && chosenSabSlot >= 0) {
+							const dstBase = TX_SAB_DATA_BASE + chosenSabSlot * READ_SLAB_BYTES;
+							txDataU8.set(rawSlabView, dstBase);
+							slabInUseByQueue[chosenSabSlot] = true;
+							Atomics.store(txCtrl, 4 + chosenSabSlot, rawSlabView.byteLength);
+							Atomics.store(txCtrl, chosenSabSlot, 1);
+							Atomics.add(txCtrl, 8, 1);
+							Atomics.notify(txCtrl, 8, 1);
+
+							slabQueue.push({
+								bytes: txDataU8.subarray(dstBase, dstBase + rawSlabView.byteLength),
+								pos: 0,
+								sabSlot: chosenSabSlot
+							});
+							bufferedSlabBytes += rawSlabView.byteLength;
+							fileReadCursor += rawSlabView.byteLength;
+						} else {
+							const slabBuf =
+								transferSlabBuf ?? rawSlabView.slice().buffer;
+							const slabHashCopy = slabBuf.slice(0);
+							hashPort.postMessage(
+								{ type: 'hash_stream_slab', buffer: slabHashCopy },
+								[slabHashCopy]
+							);
+							const bytes = new Uint8Array(slabBuf);
+							slabQueue.push({ bytes, pos: 0, sabSlot: -1 });
+							bufferedSlabBytes += bytes.byteLength;
+							fileReadCursor += bytes.byteLength;
+						}
 						wakeLoop();
 					}
 				} catch (err) {
@@ -653,30 +822,36 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			})();
 		};
 
-		const consumeFromSlabs = (targetLen: number): ArrayBuffer | null => {
+		const copyFromSlabsInto = (dst: Uint8Array, targetLen: number): boolean => {
 			if (bufferedSlabBytes < targetLen) {
-				return null;
+				return false;
 			}
 			while (slabQueue.length > 0 && slabQueue[0].pos >= slabQueue[0].bytes.byteLength) {
-				slabQueue.shift();
+				releaseSlabQueueHead(slabQueue.shift()!);
 			}
-			if (slabQueue.length === 0) return null;
+			if (slabQueue.length === 0) return false;
 
-			const out = new Uint8Array(targetLen);
 			let written = 0;
 			while (written < targetLen && slabQueue.length > 0) {
 				const head = slabQueue[0];
 				const avail = head.bytes.byteLength - head.pos;
 				const take = Math.min(avail, targetLen - written);
-				out.set(head.bytes.subarray(head.pos, head.pos + take), written);
+				dst.set(head.bytes.subarray(head.pos, head.pos + take), written);
 				head.pos += take;
 				written += take;
 				bufferedSlabBytes -= take;
 				if (head.pos >= head.bytes.byteLength) {
-					slabQueue.shift();
+					releaseSlabQueueHead(slabQueue.shift()!);
 				}
 			}
 			kickSlabReader();
+			return true;
+		};
+
+		const consumeFromSlabs = (targetLen: number): ArrayBuffer | null => {
+			if (bufferedSlabBytes < targetLen) return null;
+			const out = new Uint8Array(targetLen);
+			if (!copyFromSlabsInto(out, targetLen)) return null;
 			return out.buffer;
 		};
 
@@ -707,50 +882,36 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			chunkSize: number;
 			hashedNewChunk: boolean;
 			buffer: ArrayBuffer;
+			byteLength?: number;
+			pooled?: boolean;
 		}[] = [];
 		let outBatchBytes = 0;
-		let outBatchFirstAt = 0;
-		let outBatchTimer: ReturnType<typeof setTimeout> | null = null;
+		let outBatchMicrotaskQueued = false;
 
 		let statsChunks = 0;
 		let statsLastUiAt = performance.now();
+		let telemetryLastAt = performance.now();
 		let windowStart = performance.now();
 		let windowBytes = 0;
 		let bucketBytes = 0;
 		let lastBucketRefill = performance.now();
 
 		const flushWebRtcBatch = (force: boolean) => {
-			if (outBatch.length === 0) {
-				if (outBatchTimer) {
-					clearTimeout(outBatchTimer);
-					outBatchTimer = null;
-				}
-				return;
-			}
+			if (outBatch.length === 0) return;
 			const cap = getEffectiveCapMBps();
 			const immediateOne = (cap > 0 && cap < 30) || needsEncryptedCopy;
-			const ageMs = outBatchFirstAt > 0 ? performance.now() - outBatchFirstAt : 0;
-			if (
-				!force &&
-				!immediateOne &&
-				outBatchBytes < BATCH_FLUSH_TARGET_BYTES &&
-				ageMs < BATCH_FLUSH_MAX_AGE_MS
-			) {
-				if (!outBatchTimer) {
-					outBatchTimer = setTimeout(() => {
-						outBatchTimer = null;
+			if (!force && !immediateOne && outBatchBytes < BATCH_FLUSH_TARGET_BYTES) {
+				if (!outBatchMicrotaskQueued) {
+					outBatchMicrotaskQueued = true;
+					queueMicrotask(() => {
+						outBatchMicrotaskQueued = false;
 						flushWebRtcBatch(true);
-					}, BATCH_FLUSH_MAX_AGE_MS);
+					});
 				}
 				return;
-			}
-			if (outBatchTimer) {
-				clearTimeout(outBatchTimer);
-				outBatchTimer = null;
 			}
 			const batch = outBatch.splice(0, outBatch.length);
 			outBatchBytes = 0;
-			outBatchFirstAt = 0;
 			const transfers = batch.map((b) => b.buffer);
 			workerSelf.postMessage(
 				{
@@ -827,9 +988,6 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				}
 
 				mainBufferedAmount += item.buffer.byteLength;
-				if (outBatch.length === 0) {
-					outBatchFirstAt = performance.now();
-				}
 				outBatchBytes += item.buffer.byteLength;
 				outBatch.push({
 					chunkIndex: item.chunkIndex,
@@ -840,6 +998,53 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 					buffer: item.buffer
 				});
 				flushWebRtcBatch(false);
+			}
+		};
+
+		const maybeEmitStats = (forceTelemetry = false) => {
+			const now = performance.now();
+			const emitTel = forceTelemetry || now - telemetryLastAt >= 500;
+			if (emitTel) {
+				telemetryLastAt = now;
+				const tel = {
+					diskReadMs: Math.round(diskReadMsAcc),
+					cryptoMs: Math.round(cryptoMsAcc),
+					backpressureStallMs: Math.round(bpStallMsAcc),
+					allocMode: (txSab ? 'SAB RING' : 'POOL ZERO-GC') as 'SAB RING' | 'POOL ZERO-GC'
+				};
+				diskReadMsAcc = 0;
+				cryptoMsAcc = 0;
+				bpStallMsAcc = 0;
+
+				if (statsChunks > 0) {
+					statsLastUiAt = now;
+					const c = statsChunks;
+					statsChunks = 0;
+					workerSelf.postMessage({
+						type: 'stats_progress',
+						chunksDelta: c,
+						totalPlainBytesSent,
+						chunkSize,
+						telemetry: tel
+					});
+				} else {
+					workerSelf.postMessage({
+						type: 'stats_telemetry',
+						telemetry: tel
+					});
+				}
+				return;
+			}
+			if (statsChunks > 0 && (now - statsLastUiAt >= 50 || totalPlainBytesSent >= msg.file.size)) {
+				statsLastUiAt = now;
+				const c = statsChunks;
+				statsChunks = 0;
+				workerSelf.postMessage({
+					type: 'stats_progress',
+					chunksDelta: c,
+					totalPlainBytesSent,
+					chunkSize
+				});
 			}
 		};
 
@@ -881,12 +1086,93 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			};
 		}
 
-		const maxPoolPipeline = Math.min(encryptPorts.length * 3, 24);
+		const emitDtlsNativeChunk = (
+			cIdx: number,
+			offsetPos: number,
+			plainLen: number
+		): 'sent' | 'cap' | 'ring_full' => {
+			const capWait = tryConsumeEmitCap(plainLen);
+			if (capWait > 0) {
+				capBlockedWaitMs = capWait;
+				return 'cap';
+			}
+
+			const frameLen = RAW_LAN_HEADER_LENGTH + plainLen;
+			if (txChunkSab && txChunkCtrl && txChunkU8) {
+				const slot = txChunkWriteSlot % TX_CHUNK_SLOTS;
+				if (Atomics.load(txChunkCtrl, slot) !== 0) {
+					return 'ring_full';
+				}
+				const dstOffset = TX_CHUNK_DATA_BASE + slot * TX_CHUNK_SLOT_BYTES;
+				if (!copyFromSlabsInto(txChunkU8.subarray(dstOffset + RAW_LAN_HEADER_LENGTH, dstOffset + frameLen), plainLen)) {
+					return 'ring_full';
+				}
+				encodeRawLanFrameHeader(
+					txChunkU8.subarray(dstOffset, dstOffset + RAW_LAN_HEADER_LENGTH),
+					cIdx,
+					offsetPos,
+					FLAG_DTLS_NATIVE
+				);
+				txChunkCtrl[128 + slot] = frameLen;
+				txChunkCtrl[256 + slot] = plainLen;
+				txChunkCtrl[384 + slot] = cIdx >>> 0;
+				txChunkCtrl[512 + slot] = chunkSize;
+				Atomics.store(txChunkCtrl, slot, 1);
+				Atomics.add(txChunkCtrl, 640, 1);
+				txChunkWriteSlot++;
+
+				totalPlainBytesSent = Math.max(totalPlainBytesSent, offsetPos + plainLen);
+				windowBytes += plainLen;
+				mainBufferedAmount += frameLen;
+				statsChunks++;
+				maybeEmitStats(false);
+				return 'sent';
+			}
+
+			// Fallback when crossOriginIsolated === false: zero-GC transferable ping-pong buffer pool
+			const buf =
+				freeChunkPool.pop() ?? new ArrayBuffer(Math.max(TX_CHUNK_SLOT_BYTES, frameLen));
+			const view = new Uint8Array(buf);
+			if (!copyFromSlabsInto(view.subarray(RAW_LAN_HEADER_LENGTH, frameLen), plainLen)) {
+				freeChunkPool.push(buf);
+				return 'ring_full';
+			}
+			encodeRawLanFrameHeader(
+				view.subarray(0, RAW_LAN_HEADER_LENGTH),
+				cIdx,
+				offsetPos,
+				FLAG_DTLS_NATIVE
+			);
+
+			totalPlainBytesSent = Math.max(totalPlainBytesSent, offsetPos + plainLen);
+			windowBytes += plainLen;
+			mainBufferedAmount += frameLen;
+			outBatchBytes += frameLen;
+			outBatch.push({
+				chunkIndex: cIdx,
+				plainBytesInChunk: plainLen,
+				totalPlainBytesSent,
+				chunkSize,
+				hashedNewChunk: true,
+				buffer: buf,
+				byteLength: frameLen,
+				pooled: true
+			});
+			return 'sent';
+		};
+
+		const maxPoolPipeline = Math.min(Math.max(1, encryptPorts.length) * 3, 24);
 		let portCursor = 0;
 		let backpressureWaitSent = false;
 
 		const syncBackpressureSignal = (active: boolean) => {
 			if (workerRelay?.isActive) return;
+			if (active && bpStallStartAt === 0) {
+				bpStallStartAt = performance.now();
+			} else if (!active && bpStallStartAt > 0) {
+				bpStallMsAcc += performance.now() - bpStallStartAt;
+				bpStallStartAt = 0;
+			}
 			if (active !== backpressureWaitSent) {
 				backpressureWaitSent = active;
 				workerSelf.postMessage({ type: 'backpressure_wait', active });
@@ -898,6 +1184,11 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				if (fatalError) throw fatalError;
 				if (slabReadError) throw slabReadError;
 				if (aborted) {
+					if (txCtrl) {
+						Atomics.store(txCtrl, 10, 1);
+						Atomics.add(txCtrl, 8, 1);
+						Atomics.notify(txCtrl, 8, 1);
+					}
 					slabQueue.length = 0;
 					bufferedSlabBytes = 0;
 					syncBackpressureSignal(false);
@@ -918,6 +1209,11 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 					bucketBytes = 0;
 				}
 				if (aborted) {
+					if (txCtrl) {
+						Atomics.store(txCtrl, 10, 1);
+						Atomics.add(txCtrl, 8, 1);
+						Atomics.notify(txCtrl, 8, 1);
+					}
 					slabQueue.length = 0;
 					bufferedSlabBytes = 0;
 					syncBackpressureSignal(false);
@@ -966,16 +1262,56 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 					windowBytes = 0;
 				}
 
+				const useFastDtlsNative =
+					dtlsNativeEnabled &&
+					activeRoute === 'LOCAL LAN' &&
+					!workerRelay?.isActive &&
+					!needsEncryptedCopy;
+
+				if (useFastDtlsNative && !bpPaused && dispatchOffset < msg.file.size) {
+					let sabEmitted = 0;
+					let stalledOnRing = false;
+					while (
+						dispatchOffset < msg.file.size &&
+						!refreshBackpressureState() &&
+						!isEffectivelyPaused() &&
+						sabEmitted < 16
+					) {
+						const nextLen = Math.min(chunkSize, msg.file.size - dispatchOffset);
+						if (bufferedSlabBytes < nextLen) {
+							kickSlabReader();
+							break;
+						}
+						const status = emitDtlsNativeChunk(chunkIndex, dispatchOffset, nextLen);
+						if (status === 'cap' || status === 'ring_full') {
+							stalledOnRing = status === 'ring_full';
+							break;
+						}
+						dispatchOffset += nextLen;
+						chunkIndex++;
+						sabEmitted++;
+					}
+					if (txChunkSab && sabEmitted > 0) {
+						workerSelf.postMessage({ type: 'sab_tx_wake' });
+					} else if (!txChunkSab) {
+						flushWebRtcBatch(sabEmitted > 0);
+					}
+					if (dispatchOffset < msg.file.size && (sabEmitted === 0 || stalledOnRing || capBlockedWaitMs > 0)) {
+						await waitForWake(capBlockedWaitMs > 0 ? capBlockedWaitMs : stalledOnRing ? 4 : 8);
+					}
+					continue;
+				}
+
 				const cap = getEffectiveCapMBps();
 				const lowManualCap = cap > 0 && cap < 30;
 				const maxActive = lowManualCap ? 1 : maxPoolPipeline;
-				// Allow up to PRE_ENCRYPT_DEPTH (16) chunks pre-encrypted behind backpressure for 0ms restart latency
 				const bufferedCryptoRoom =
 					bpPaused || capBlockedWaitMs > 0
 						? Math.max(0, PRE_ENCRYPT_DEPTH - (completedReady.size + inFlightCount))
 						: Math.max(0, maxActive - inFlightCount);
 
-				if (dispatchOffset < msg.file.size && bufferedCryptoRoom > 0 && inFlightCount < maxActive) {
+				if (!useFastDtlsNative && dispatchOffset < msg.file.size && bufferedCryptoRoom > 0 && inFlightCount < maxActive && encryptPorts.length > 0) {
+					maybeEmitStats(false);
 					const sliceLen = Math.min(chunkSize, msg.file.size - dispatchOffset);
 					if (bufferedSlabBytes < sliceLen) {
 						kickSlabReader();
@@ -999,6 +1335,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 						inFlightCount++;
 						dispatched++;
 
+						const tEnc0 = performance.now();
 						void new Promise<InFlightSlice>((resolve, reject) => {
 							pendingJobIds.set(id, { resolve, reject });
 							targetPort.postMessage(
@@ -1011,14 +1348,18 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 								},
 								[plainBuffer]
 							);
-						}).catch(() => {});
+						})
+							.then(() => {
+								cryptoMsAcc += performance.now() - tEnc0;
+							})
+							.catch(() => {});
 
 						dispatchOffset += nextLen;
 						chunkIndex++;
 						if (lowManualCap) break;
 					}
 				} else {
-					flushWebRtcBatch(bpPaused);
+					flushWebRtcBatch(true);
 					const waitMs =
 						capBlockedWaitMs > 0
 							? capBlockedWaitMs
@@ -1032,23 +1373,22 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 
 			emitReadySlices();
 			flushWebRtcBatch(true);
+			if (txChunkSab && txChunkCtrl) {
+				workerSelf.postMessage({ type: 'sab_tx_wake' });
+			}
 			syncBackpressureSignal(false);
 
-			if (statsChunks > 0) {
-				const c = statsChunks;
-				statsChunks = 0;
-				workerSelf.postMessage({
-					type: 'stats_progress',
-					chunksDelta: c,
-					totalPlainBytesSent: msg.file.size,
-					chunkSize
-				});
-			}
+			maybeEmitStats(true);
 
 			if (workerRelay) {
 				await workerRelay.drainAndClose();
 			}
 
+			if (txCtrl) {
+				Atomics.store(txCtrl, 9, 1);
+				Atomics.add(txCtrl, 8, 1);
+				Atomics.notify(txCtrl, 8, 1);
+			}
 			hashPort.postMessage({ type: 'hash_stream_finish', id: 1 });
 			const digest = await hashDonePromise;
 			workerSelf.postMessage({
@@ -1060,19 +1400,16 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		} catch (err) {
 			slabQueue.length = 0;
 			bufferedSlabBytes = 0;
-			if (outBatchTimer) {
-				clearTimeout(outBatchTimer);
-				outBatchTimer = null;
+			if (txCtrl) {
+				Atomics.store(txCtrl, 10, 1);
+				Atomics.add(txCtrl, 8, 1);
+				Atomics.notify(txCtrl, 8, 1);
 			}
 			hashPort.postMessage({ type: 'hash_stream_abort' });
 			workerRelay?.close();
 			throw err;
 		} finally {
 			syncBackpressureSignal(false);
-			if (outBatchTimer) {
-				clearTimeout(outBatchTimer);
-				outBatchTimer = null;
-			}
 		}
 	}
 
@@ -1255,8 +1592,26 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 workerSelf.onmessage = (event: MessageEvent<TransferWorkerInbound>) => {
 	const msg = event.data;
 
+	if (msg.type === 'recycle_buffers') {
+		for (const b of msg.buffers) {
+			if (freeChunkPool.length < 160) {
+				freeChunkPool.push(b);
+			}
+		}
+		wakeLoop();
+		return;
+	}
+
+	if (msg.type === 'sab_tx_consumed') {
+		wakeLoop();
+		return;
+	}
+
 	if (msg.type === 'transport_state') {
 		mainBufferedAmount = msg.bufferedAmount;
+		if (typeof msg.dtlsNative === 'boolean') {
+			dtlsNativeEnabled = msg.dtlsNative;
+		}
 		if (msg.availableHeadroomBytes !== undefined) {
 			availableHeadroomBytes = msg.availableHeadroomBytes;
 		}

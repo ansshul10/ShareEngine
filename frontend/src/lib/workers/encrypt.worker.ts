@@ -65,7 +65,12 @@ type TransferPortInbound =
 			plainBuffer: ArrayBuffer;
 	  }
 	| { type: 'set_route'; activeRoute: string }
-	| { type: 'hash_stream_init'; prehashFile?: File; prehashBytes?: number }
+	| {
+			type: 'hash_stream_init';
+			prehashFile?: File;
+			prehashBytes?: number;
+			txSab?: SharedArrayBuffer;
+	  }
 	| { type: 'hash_stream_slab'; buffer: ArrayBuffer }
 	| { type: 'hash_stream_finish'; id: number }
 	| { type: 'hash_stream_abort' }
@@ -254,6 +259,7 @@ function attachTransferPort(port: MessagePort): void {
 				hashGen++;
 				const myGen = hashGen;
 				hashAborted = false;
+				const txSab = msg.txSab;
 				hashStreamChain = hashStreamChain.then(async () => {
 					if (hashAborted || myGen !== hashGen) return;
 					if (!blake3Hasher) {
@@ -268,6 +274,53 @@ function attachTransferPort(port: MessagePort): void {
 							if (hashAborted || myGen !== hashGen) return;
 							blake3Hasher.update(new Uint8Array(buf));
 							prePos = preEnd;
+						}
+					}
+
+					// Zero-copy SharedArrayBuffer slot ring hashing when crossOriginIsolated is enabled
+					if (txSab) {
+						const TX_SLOTS = 4;
+						const TX_DATA_BASE = 4096;
+						const ctrl = new Int32Array(txSab, 0, 16);
+						const dataU8 = new Uint8Array(txSab);
+						let hashSlot = 0;
+
+						while (!hashAborted && myGen === hashGen) {
+							const state = Atomics.load(ctrl, hashSlot);
+							if (state === 1) {
+								const len = Atomics.load(ctrl, 4 + hashSlot);
+								const start = TX_DATA_BASE + hashSlot * HASH_SLAB_BYTES;
+								// hash-wasm accepts Uint8Array subarray cleanly without copying out of SAB
+								blake3Hasher.update(dataU8.subarray(start, start + len));
+								Atomics.store(ctrl, hashSlot, 2);
+								Atomics.notify(ctrl, hashSlot, 1);
+								hashSlot = (hashSlot + 1) % TX_SLOTS;
+								continue;
+							}
+							if (Atomics.load(ctrl, 9) === 1) {
+								// Transfer finished and current slot already consumed
+								break;
+							}
+							if (Atomics.load(ctrl, 10) === 1) {
+								return;
+							}
+							const seqBefore = Atomics.load(ctrl, 8);
+							if (Atomics.load(ctrl, hashSlot) === 1 || Atomics.load(ctrl, 9) === 1) {
+								continue;
+							}
+							if (typeof (Atomics as { waitAsync?: unknown }).waitAsync === 'function') {
+								const res = (
+									Atomics as unknown as {
+										waitAsync(arr: Int32Array, idx: number, val: number): { async: boolean; value: Promise<string> };
+									}
+								).waitAsync(ctrl, 8, seqBefore);
+								if (res.async) {
+									await res.value;
+								}
+							} else {
+								Atomics.wait(ctrl, 8, seqBefore, 2);
+								await new Promise((r) => setTimeout(r, 0));
+							}
 						}
 					}
 				});

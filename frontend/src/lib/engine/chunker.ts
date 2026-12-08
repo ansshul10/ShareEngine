@@ -12,7 +12,7 @@ const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024; // 1 MB/s
 const THROUGHPUT_SCALE_WINDOW_MS = 400;
 
 export interface ChunkTransport {
-	send(buffer: ArrayBuffer): void;
+	send(buffer: ArrayBuffer | ArrayBufferView<ArrayBuffer>): void;
 	getBufferedAmount(): number;
 	isOpen(): boolean;
 	getActiveRoute(): ActiveRoute;
@@ -20,6 +20,7 @@ export interface ChunkTransport {
 	getAvailableHeadroomBytes?: () => number;
 	getRecommendedChunkBytes?: () => number;
 	getPoolCount?: () => number;
+	getPerSlotHeadroomCap?: () => number;
 	setBufferLowListener?: (cb: (() => void) | null) => void;
 }
 
@@ -183,6 +184,7 @@ export interface StreamChunksOptions {
 	startOffset?: number;
 	highestHashedChunk?: number;
 	needsEncryptedCopy?: boolean;
+	dtlsNative?: boolean;
 	relayConfig?: WorkerRelayConfig | null;
 	signal?: AbortSignal;
 	onChunkSent: (info: {
@@ -197,6 +199,18 @@ export interface StreamChunksOptions {
 		chunksDelta: number;
 		totalPlainBytesSent: number;
 		chunkSize: number;
+		telemetry?: {
+			diskReadMs: number;
+			cryptoMs: number;
+			backpressureStallMs: number;
+			allocMode: 'SAB RING' | 'POOL ZERO-GC';
+		};
+	}) => void;
+	onWorkerTelemetry?: (telemetry: {
+		diskReadMs: number;
+		cryptoMs: number;
+		backpressureStallMs: number;
+		allocMode: 'SAB RING' | 'POOL ZERO-GC';
 	}) => void;
 }
 
@@ -571,8 +585,54 @@ export async function streamFileEncryptedViaWorker(
 			}
 		}
 
+		const TX_CHUNK_SLOTS = 128;
+		const TX_CHUNK_SLOT_BYTES = 256 * 1024;
+		const TX_CHUNK_DATA_BASE = 8192;
+		let txChunkCtrl: Int32Array | null = null;
+		let txChunkU8: Uint8Array | null = null;
+		let txChunkReadSlot = 0;
+		// Strictly non-shared single reusable 256 KB staging buffer for synchronous dc.send()
+		let dcStaging: Uint8Array<ArrayBuffer> | null = null;
+
+		const drainSabTxRing = (): number => {
+			if (settled || !txChunkCtrl || !txChunkU8 || !transport.isOpen()) return 0;
+			if (!dcStaging) {
+				dcStaging = new Uint8Array(new ArrayBuffer(TX_CHUNK_SLOT_BYTES));
+			}
+			let sentCount = 0;
+			const isLan = transport.getActiveRoute() === 'LOCAL LAN';
+			while (!settled && transport.isOpen()) {
+				const slot = txChunkReadSlot % TX_CHUNK_SLOTS;
+				if (Atomics.load(txChunkCtrl, slot) !== 1) break;
+				const frameLen = txChunkCtrl[128 + slot];
+				if (isLan) {
+					const headroom = transport.getAvailableHeadroomBytes?.() ?? 10 * 1024 * 1024;
+					if (headroom < frameLen) break;
+				}
+				const srcOffset = TX_CHUNK_DATA_BASE + slot * TX_CHUNK_SLOT_BYTES;
+				dcStaging.set(txChunkU8.subarray(srcOffset, srcOffset + frameLen), 0);
+				try {
+					transport.send(dcStaging.subarray(0, frameLen));
+				} catch (err) {
+					settled = true;
+					cleanup();
+					reject(err instanceof Error ? err : new Error('Transport send failed.'));
+					return sentCount;
+				}
+				Atomics.store(txChunkCtrl, slot, 0);
+				Atomics.notify(txChunkCtrl, slot, 1);
+				txChunkReadSlot++;
+				sentCount++;
+			}
+			if (sentCount > 0) {
+				worker.postMessage({ type: 'sab_tx_consumed' });
+			}
+			return sentCount;
+		};
+
 		const pushTransportState = () => {
 			if (settled) return;
+			drainSabTxRing();
 			const bufferedAmount = transport.getBufferedAmount();
 			const route = transport.getActiveRoute();
 			const availableHeadroomBytes = transport.getAvailableHeadroomBytes?.() ?? null;
@@ -599,8 +659,11 @@ export async function streamFileEncryptedViaWorker(
 		const setActiveWaitPolling = (active: boolean) => {
 			if (settled) return;
 			if (active) {
+				// Rely on native unthrottled C++ onbufferedamountlow for LOCAL LAN so minimized desktop
+				// tabs never stall on 1000ms main-thread setInterval clamping; keep gentle 100ms safety net.
 				if (!activeWaitPollTimer && typeof transport.setBufferLowListener === 'function') {
-					activeWaitPollTimer = setInterval(pushTransportState, 10);
+					const fallbackMs = transport.getActiveRoute() === 'LOCAL LAN' ? 100 : 10;
+					activeWaitPollTimer = setInterval(pushTransportState, fallbackMs);
 					pushTransportState();
 				}
 			} else {
@@ -619,11 +682,18 @@ export async function streamFileEncryptedViaWorker(
 			event: MessageEvent<{
 				type: string;
 				active?: boolean;
+				txChunkSab?: SharedArrayBuffer;
 				chunkIndex?: number;
 				plainBytesInChunk?: number;
 				totalPlainBytesSent?: number;
 				chunkSize?: number;
 				hashedNewChunk?: boolean;
+				telemetry?: {
+					diskReadMs: number;
+					cryptoMs: number;
+					backpressureStallMs: number;
+					allocMode: 'SAB RING' | 'POOL ZERO-GC';
+				};
 				buffer?: ArrayBuffer;
 				items?: {
 					chunkIndex: number;
@@ -632,6 +702,8 @@ export async function streamFileEncryptedViaWorker(
 					chunkSize: number;
 					hashedNewChunk: boolean;
 					buffer: ArrayBuffer;
+					byteLength?: number;
+					pooled?: boolean;
 				}[];
 				chunksDelta?: number;
 				totalChunks?: number;
@@ -642,17 +714,39 @@ export async function streamFileEncryptedViaWorker(
 			if (settled) return;
 			const msg = event.data;
 
+			if (msg.type === 'sab_tx_init' && msg.txChunkSab) {
+				txChunkCtrl = new Int32Array(msg.txChunkSab, 0, 1024);
+				txChunkU8 = new Uint8Array(msg.txChunkSab);
+				txChunkReadSlot = 0;
+				return;
+			}
+
+			if (msg.type === 'sab_tx_wake') {
+				drainSabTxRing();
+				pushTransportState();
+				return;
+			}
+
 			if (msg.type === 'backpressure_wait') {
 				setActiveWaitPolling(Boolean(msg.active));
 				return;
 			}
 
+			if (msg.type === 'stats_telemetry' && msg.telemetry) {
+				options.onWorkerTelemetry?.(msg.telemetry);
+				return;
+			}
+
 			if (msg.type === 'stats_progress') {
+				if (msg.telemetry) {
+					options.onWorkerTelemetry?.(msg.telemetry);
+				}
 				if (options.onStatsProgress) {
 					options.onStatsProgress({
 						chunksDelta: msg.chunksDelta ?? 0,
 						totalPlainBytesSent: msg.totalPlainBytesSent ?? 0,
-						chunkSize: msg.chunkSize ?? INITIAL_CHUNK_SIZE
+						chunkSize: msg.chunkSize ?? INITIAL_CHUNK_SIZE,
+						telemetry: msg.telemetry
 					});
 				} else {
 					onChunkSent({
@@ -676,15 +770,26 @@ export async function streamFileEncryptedViaWorker(
 				const encryptedCopies: (ArrayBuffer | undefined)[] = options.needsEncryptedCopy
 					? msg.items.map((item) => item.buffer.slice(0))
 					: [];
+				const recycledBuffers: ArrayBuffer[] = [];
 				try {
 					for (const item of msg.items) {
-						transport.send(item.buffer);
+						if (typeof item.byteLength === 'number' && item.byteLength < item.buffer.byteLength) {
+							transport.send(new Uint8Array(item.buffer, 0, item.byteLength));
+						} else {
+							transport.send(item.buffer);
+						}
+						if (item.pooled && !options.needsEncryptedCopy) {
+							recycledBuffers.push(item.buffer);
+						}
 					}
 				} catch (err) {
 					settled = true;
 					cleanup();
 					reject(err instanceof Error ? err : new Error('Transport send failed.'));
 					return;
+				}
+				if (recycledBuffers.length > 0) {
+					worker.postMessage({ type: 'recycle_buffers', buffers: recycledBuffers }, recycledBuffers);
 				}
 				pushTransportState();
 				for (let i = 0; i < msg.items.length; i++) {
@@ -730,12 +835,23 @@ export async function streamFileEncryptedViaWorker(
 			}
 
 			if (msg.type === 'completed') {
-				settled = true;
-				cleanup();
-				resolve({
-					totalChunks: msg.totalChunks ?? 0,
-					blake3Hash: msg.blake3Hash ?? null
-				});
+				const finishCompleted = async () => {
+					while (!settled && txChunkCtrl) {
+						const slot = txChunkReadSlot % TX_CHUNK_SLOTS;
+						if (Atomics.load(txChunkCtrl, slot) !== 1) break;
+						drainSabTxRing();
+						if (Atomics.load(txChunkCtrl, slot) !== 1) break;
+						await new Promise((r) => setTimeout(r, 4));
+					}
+					if (settled) return;
+					settled = true;
+					cleanup();
+					resolve({
+						totalChunks: msg.totalChunks ?? 0,
+						blake3Hash: msg.blake3Hash ?? null
+					});
+				};
+				void finishCompleted();
 				return;
 			}
 
@@ -786,7 +902,8 @@ export async function streamFileEncryptedViaWorker(
 				hashPort: senderPorts?.hashPort,
 				encryptPorts: senderPorts?.encryptPorts,
 				relayConfig: options.relayConfig ?? null,
-				needsEncryptedCopy: Boolean(options.needsEncryptedCopy)
+				needsEncryptedCopy: Boolean(options.needsEncryptedCopy),
+				dtlsNative: Boolean(options.dtlsNative)
 			},
 			transfers
 		);

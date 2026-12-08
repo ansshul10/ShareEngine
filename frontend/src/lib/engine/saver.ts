@@ -108,10 +108,13 @@ export class DiskSaver {
 	private mode: SaverMode | null = null;
 	private writable: FileSystemWritableFileStream | null = null;
 	private opfsWorker: Worker | null = null;
+	private rxIngressWorker: Worker | null = null;
+	private rxSab: SharedArrayBuffer | null = null;
 	private opfsDirectSeek = false;
 	private opfsTempName: string | null = null;
 	private opfsMainWritable: FileSystemWritableFileStream | null = null;
 	private opfsPending = new Map<number, OpfsPending>();
+	private ingressPending = new Map<number, OpfsPending>();
 	private opfsNextId = 1;
 	private swPort: MessagePort | null = null;
 	private swIframe: HTMLIFrameElement | null = null;
@@ -122,25 +125,78 @@ export class DiskSaver {
 	private fileName = 'download.bin';
 	private expectedSize = 0;
 	private mimeType = 'application/octet-stream';
-	private opfsWriteAckHandler: ((bytesWritten: number, generation: number) => void) | null = null;
+	private opfsWriteAckHandler:
+		| ((
+				bytesWritten: number,
+				generation: number,
+				telemetry?: { opfsWriteMs: number; ringQueuedBytes: number; spilledCount: number; hashMode: 'IN-FLIGHT 0MS' | 'READBACK' }
+		  ) => void)
+		| null = null;
+	private directIngestAckHandler:
+		| ((
+				items: { chunkIndex: number; byteOffset: number; byteLength: number }[],
+				generation: number,
+				ipcRxMs: number
+		  ) => void)
+		| null = null;
+	private workerErrorHandler: ((message: string) => void) | null = null;
 
 	get activeMode(): SaverMode | null {
 		return this.mode;
 	}
 
-	get supportsDirectOpfs(): boolean {
-		return this.mode === 'opfs-staging' && this.opfsWorker !== null && this.opfsDirectSeek;
+	get hasRxSab(): boolean {
+		return this.rxSab !== null;
 	}
 
-	setWriteAckHandler(handler: ((bytesWritten: number, generation: number) => void) | null): void {
+	get supportsDirectOpfs(): boolean {
+		return (
+			(this.mode === 'opfs-staging' || this.mode === 'fs-access') &&
+			this.opfsWorker !== null &&
+			this.opfsDirectSeek
+		);
+	}
+
+	setWriteAckHandler(
+		handler:
+			| ((
+					bytesWritten: number,
+					generation: number,
+					telemetry?: { opfsWriteMs: number; ringQueuedBytes: number; spilledCount: number; hashMode: 'IN-FLIGHT 0MS' | 'READBACK' }
+			  ) => void)
+			| null
+	): void {
 		this.opfsWriteAckHandler = handler;
+	}
+
+	setDirectIngestAckHandler(
+		handler:
+			| ((
+					items: { chunkIndex: number; byteOffset: number; byteLength: number }[],
+					generation: number,
+					ipcRxMs: number
+			  ) => void)
+			| null
+	): void {
+		this.directIngestAckHandler = handler;
+	}
+
+	setWorkerErrorHandler(handler: ((message: string) => void) | null): void {
+		this.workerErrorHandler = handler;
 	}
 
 	setOpfsStartOffset(startOffset: number, generation?: number): void {
 		this.opfsWorker?.postMessage({ type: 'set_start_offset', startOffset, generation });
+		if (this.rxIngressWorker && typeof generation === 'number') {
+			this.rxIngressWorker.postMessage({ type: 'set_generation', generation });
+		}
 	}
 
 	attachDecryptPort(port: MessagePort): void {
+		if (this.rxIngressWorker) {
+			this.rxIngressWorker.postMessage({ type: 'bind_decrypt_port', port }, [port]);
+			return;
+		}
 		if (!this.opfsWorker) {
 			try {
 				port.close();
@@ -152,12 +208,38 @@ export class DiskSaver {
 		this.opfsWorker.postMessage({ type: 'bind_decrypt_port', port }, [port]);
 	}
 
-	async verifyOpfsBlake3(fileSize: number): Promise<string> {
+	ingestDirectLanBatch(buffers: ArrayBuffer[], generation: number): void {
+		if (buffers.length === 0) return;
+		if (this.rxIngressWorker) {
+			this.rxIngressWorker.postMessage({ type: 'rx_raw_batch', buffers, generation }, buffers);
+			return;
+		}
+		if (this.opfsWorker) {
+			this.opfsWorker.postMessage({ type: 'write_raw_batch', buffers, generation }, buffers);
+			return;
+		}
+		throw new Error('Direct disk worker unavailable for DTLS-Native LAN batch.');
+	}
+
+	async flushIngressBarrier(): Promise<void> {
+		if (!this.rxIngressWorker) return;
+		const id = this.opfsNextId++;
+		await new Promise<void>((resolve, reject) => {
+			this.ingressPending.set(id, { resolve: () => resolve(), reject });
+			this.rxIngressWorker!.postMessage({ type: 'barrier', id });
+		});
+	}
+
+	async verifyOpfsBlake3(fileSize: number): Promise<{ digest: string; hashMode: 'IN-FLIGHT 0MS' | 'READBACK' }> {
+		await this.flushIngressBarrier();
 		const res = (await this.callOpfsWorker({
 			type: 'verifyBlake3',
 			fileSize
-		})) as { digest?: string };
-		return res?.digest ?? '';
+		})) as { digest?: string; hashMode?: 'IN-FLIGHT 0MS' | 'READBACK' };
+		return {
+			digest: res?.digest ?? '',
+			hashMode: res?.hashMode ?? 'READBACK'
+		};
 	}
 
 	setWriteBatchBytes(bytes: number): void {
@@ -228,6 +310,145 @@ export class DiskSaver {
 		});
 	}
 
+	private initOpfsWorkerMessaging(worker: Worker): void {
+		worker.onmessage = (
+			event: MessageEvent<{
+				type: string;
+				id: number;
+				supportsDirectSeek?: boolean;
+				bytesWritten?: number;
+				generation?: number;
+				telemetry?: { opfsWriteMs: number; ringQueuedBytes: number; spilledCount: number; hashMode: 'IN-FLIGHT 0MS' | 'READBACK' };
+				items?: { chunkIndex: number; byteOffset: number; byteLength: number }[];
+				ipcRxMs?: number;
+				digest?: string;
+				hashMode?: 'IN-FLIGHT 0MS' | 'READBACK';
+				message?: string;
+			}>
+		) => {
+			const data = event.data;
+			if (data.type === 'write_acked') {
+				this.opfsWriteAckHandler?.(data.bytesWritten ?? 0, data.generation ?? 0, data.telemetry);
+				return;
+			}
+			if (data.type === 'rx_ingested_batch' && Array.isArray(data.items)) {
+				this.directIngestAckHandler?.(data.items, data.generation ?? 0, data.ipcRxMs ?? 0);
+				return;
+			}
+			if (data.type === 'error' && !this.opfsPending.has(data.id)) {
+				this.workerErrorHandler?.(data.message || 'OPFS disk worker failed.');
+				return;
+			}
+			const job = this.opfsPending.get(data.id);
+			if (!job) return;
+			this.opfsPending.delete(data.id);
+			if (data.type === 'error') {
+				job.reject(new Error(data.message || 'OPFS write failed.'));
+			} else {
+				job.resolve(data);
+			}
+		};
+		worker.onerror = (err) => {
+			for (const [id, job] of this.opfsPending.entries()) {
+				this.opfsPending.delete(id);
+				job.reject(new Error(err.message || 'OPFS worker crashed.'));
+			}
+		};
+	}
+
+	private initRxIngressSabIfSupported(generation: number): void {
+		const isSab =
+			typeof self !== 'undefined' &&
+			Boolean((self as { crossOriginIsolated?: boolean }).crossOriginIsolated) &&
+			typeof SharedArrayBuffer !== 'undefined';
+		if (!isSab || !this.opfsWorker || typeof Worker === 'undefined') return;
+
+		try {
+			const isMobile =
+				typeof navigator !== 'undefined' &&
+				/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+			const slotCount = isMobile ? 128 : 192; // 32 MB Mobile / 48 MB Desktop
+			const sab = new SharedArrayBuffer(16 * 1024 + slotCount * 256 * 1024);
+			const ingress = new Worker(new URL('../workers/rx-ingress.worker.ts', import.meta.url), {
+				type: 'module'
+			});
+			ingress.onmessage = (
+				ev: MessageEvent<{
+					type: string;
+					id?: number;
+					generation?: number;
+					items?: { chunkIndex: number; byteOffset: number; byteLength: number }[];
+					ipcRxMs?: number;
+					message?: string;
+				}>
+			) => {
+				const d = ev.data;
+				if (d.type === 'rx_ingested_batch' && Array.isArray(d.items)) {
+					this.directIngestAckHandler?.(d.items, d.generation ?? 0, d.ipcRxMs ?? 0);
+					return;
+				}
+				if (d.type === 'barrier_ok' && typeof d.id === 'number') {
+					const job = this.ingressPending.get(d.id);
+					if (job) {
+						this.ingressPending.delete(d.id);
+						job.resolve();
+					}
+					return;
+				}
+				if (d.type === 'error') {
+					this.workerErrorHandler?.(d.message || 'RX ingress worker error.');
+				}
+			};
+			ingress.onerror = (err) => {
+				for (const [id, job] of this.ingressPending.entries()) {
+					this.ingressPending.delete(id);
+					job.reject(new Error(err.message || 'RX ingress worker crashed.'));
+				}
+			};
+
+			this.rxSab = sab;
+			this.rxIngressWorker = ingress;
+			ingress.postMessage({ type: 'init_sab', sab, slotCount, generation });
+			this.opfsWorker.postMessage({ type: 'bind_rx_sab', sab, slotCount, generation });
+		} catch {
+			this.rxIngressWorker?.terminate();
+			this.rxIngressWorker = null;
+			this.rxSab = null;
+		}
+	}
+
+	private async prepareWorkerFsAccess(
+		handle: FileSystemFileHandle,
+		fileSize: number,
+		generation = 0
+	): Promise<boolean> {
+		if (typeof Worker === 'undefined') return false;
+		try {
+			const worker = new Worker(new URL('../workers/opfs.worker.ts', import.meta.url), {
+				type: 'module'
+			});
+			this.initOpfsWorkerMessaging(worker);
+			this.opfsWorker = worker;
+			const openRes = (await this.callOpfsWorker({
+				type: 'open_fs_access',
+				fileHandle: handle,
+				expectedFileSize: fileSize,
+				startOffset: 0,
+				flushTargetBytes: 16 * 1024 * 1024,
+				generation
+			})) as { supportsDirectSeek?: boolean };
+			this.opfsDirectSeek = Boolean(openRes?.supportsDirectSeek);
+			this.initRxIngressSabIfSupported(generation);
+			return true;
+		} catch {
+			this.opfsWorker?.terminate();
+			this.opfsWorker = null;
+			this.opfsDirectSeek = false;
+			this.opfsPending.clear();
+			return false;
+		}
+	}
+
 	private async prepareOpfs(fileSize: number, generation = 0): Promise<boolean> {
 		if (!supportsOpfsStaging()) return false;
 
@@ -257,46 +478,21 @@ export class DiskSaver {
 				const worker = new Worker(new URL('../workers/opfs.worker.ts', import.meta.url), {
 					type: 'module'
 				});
-				worker.onmessage = (
-					event: MessageEvent<{
-						type: string;
-						id: number;
-						supportsDirectSeek?: boolean;
-						bytesWritten?: number;
-						generation?: number;
-						digest?: string;
-						message?: string;
-					}>
-				) => {
-					const data = event.data;
-					if (data.type === 'write_acked') {
-						this.opfsWriteAckHandler?.(data.bytesWritten ?? 0, data.generation ?? 0);
-						return;
-					}
-					const job = this.opfsPending.get(data.id);
-					if (!job) return;
-					this.opfsPending.delete(data.id);
-					if (data.type === 'error') {
-						job.reject(new Error(data.message || 'OPFS write failed.'));
-					} else {
-						job.resolve(data);
-					}
-				};
-				worker.onerror = (err) => {
-					for (const [id, job] of this.opfsPending.entries()) {
-						this.opfsPending.delete(id);
-						job.reject(new Error(err.message || 'OPFS worker crashed.'));
-					}
-				};
+				this.initOpfsWorkerMessaging(worker);
 
 				this.opfsWorker = worker;
 				this.opfsTempName = tempName;
 				const openRes = (await this.callOpfsWorker({
 					type: 'open',
 					tempName,
+					expectedFileSize: fileSize,
+					startOffset: 0,
 					generation
 				})) as { supportsDirectSeek?: boolean };
 				this.opfsDirectSeek = Boolean(openRes?.supportsDirectSeek);
+				if (this.opfsDirectSeek) {
+					this.initRxIngressSabIfSupported(generation);
+				}
 				this.mode = 'opfs-staging';
 				return true;
 			} catch {
@@ -361,6 +557,10 @@ export class DiskSaver {
 			const handle = await options.dirHandle.getFileHandle(safeName || 'download.bin', {
 				create: true
 			});
+			if (await this.prepareWorkerFsAccess(handle, fileSize, options.generation ?? 0)) {
+				this.mode = 'fs-access';
+				return 'fs-access';
+			}
 			this.writable = await handle.createWritable();
 			this.mode = 'fs-access';
 			return 'fs-access';
@@ -375,6 +575,10 @@ export class DiskSaver {
 			const handle = await picker({
 				suggestedName: this.fileName
 			});
+			if (await this.prepareWorkerFsAccess(handle, fileSize, options.generation ?? 0)) {
+				this.mode = 'fs-access';
+				return 'fs-access';
+			}
 			this.writable = await handle.createWritable();
 			this.mode = 'fs-access';
 			return 'fs-access';
@@ -465,6 +669,19 @@ export class DiskSaver {
 
 	async finish(): Promise<void> {
 		if (this.mode === 'fs-access') {
+			if (this.opfsWorker) {
+				await this.flushIngressBarrier();
+				await this.callOpfsWorker({ type: 'finish' });
+				this.opfsWorker.terminate();
+				this.opfsWorker = null;
+				if (this.rxIngressWorker) {
+					this.rxIngressWorker.postMessage({ type: 'close' });
+					this.rxIngressWorker.terminate();
+					this.rxIngressWorker = null;
+				}
+				this.rxSab = null;
+				return;
+			}
 			await this.flushWriteQueue();
 			if (this.writable) {
 				await this.writable.close();
@@ -477,9 +694,16 @@ export class DiskSaver {
 			await this.flushWriteQueue();
 			const tempName = this.opfsTempName;
 			if (this.opfsWorker) {
+				await this.flushIngressBarrier();
 				await this.callOpfsWorker({ type: 'finish' });
 				this.opfsWorker.terminate();
 				this.opfsWorker = null;
+				if (this.rxIngressWorker) {
+					this.rxIngressWorker.postMessage({ type: 'close' });
+					this.rxIngressWorker.terminate();
+					this.rxIngressWorker = null;
+				}
+				this.rxSab = null;
 			} else if (this.opfsMainWritable) {
 				await this.opfsMainWritable.close();
 				this.opfsMainWritable = null;
@@ -542,8 +766,21 @@ export class DiskSaver {
 
 	async abort(): Promise<void> {
 		this.opfsWriteAckHandler = null;
+		this.directIngestAckHandler = null;
+		this.workerErrorHandler = null;
 		this.writeQueue = [];
 		this.writeQueuedBytes = 0;
+		if (this.rxIngressWorker) {
+			try {
+				this.rxIngressWorker.postMessage({ type: 'close' });
+				this.rxIngressWorker.terminate();
+			} catch {
+				// ignore
+			}
+			this.rxIngressWorker = null;
+		}
+		this.ingressPending.clear();
+		this.rxSab = null;
 		if (this.writable) {
 			try {
 				await this.writable.abort();

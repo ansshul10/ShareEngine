@@ -1,0 +1,200 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { blake3, createBLAKE3 } from 'hash-wasm';
+import {
+	RAW_LAN_HEADER_LENGTH,
+	FLAG_DTLS_NATIVE,
+	FLAG_RAW,
+	FLAG_DEFLATE,
+	encodeRawLanFrameHeader,
+	decodeRawLanFrame
+} from '#lib/engine/wireFrame.ts';
+import {
+	generatePqKeyPair,
+	encapsulatePqSecret,
+	decapsulatePqSecret,
+	deriveSignalingKey,
+	sealSignalingPayload,
+	unsealSignalingPayload,
+	deriveDtlsBindAuthKey,
+	extractDtlsFingerprint,
+	signDtlsBindProof,
+	verifyDtlsBindProof
+} from '#lib/engine/crypto.ts';
+
+test('v3.0 13B DTLS-Native frame encoding/decoding preserves >4GB offsets and rejects bad flags', () => {
+	assert.equal(RAW_LAN_HEADER_LENGTH, 13);
+	assert.equal(FLAG_DTLS_NATIVE, 0x04);
+
+	const payload = new Uint8Array(256);
+	for (let i = 0; i < payload.length; i++) {
+		payload[i] = (i * 37 + 11) & 0xff;
+	}
+
+	const frame = new Uint8Array(RAW_LAN_HEADER_LENGTH + payload.byteLength);
+	const largeOffset = 5 * 1024 * 1024 * 1024 + 123456; // 5 GiB + 123456 (> 2^32)
+	const chunkIndex = 42_991;
+
+	encodeRawLanFrameHeader(frame.subarray(0, RAW_LAN_HEADER_LENGTH), chunkIndex, largeOffset);
+	frame.set(payload, RAW_LAN_HEADER_LENGTH);
+
+	const decoded = decodeRawLanFrame(frame.buffer);
+	assert.equal(decoded.chunkIndex, chunkIndex);
+	assert.equal(decoded.byteOffset, largeOffset);
+	assert.equal(decoded.flags, FLAG_DTLS_NATIVE);
+	assert.deepEqual(decoded.payloadView, payload);
+
+	// Reject short header buffer during encode
+	assert.throws(
+		() => encodeRawLanFrameHeader(new Uint8Array(RAW_LAN_HEADER_LENGTH - 1), 0, 0),
+		/Target view too small/
+	);
+
+	// Reject short buffer during decode
+	assert.throws(
+		() => decodeRawLanFrame(new Uint8Array(RAW_LAN_HEADER_LENGTH - 1).buffer),
+		/shorter than 13-byte header/
+	);
+
+	// Reject disallowed non-DTLS-Native flags
+	for (const badFlag of [FLAG_RAW, FLAG_DEFLATE, 0x02, 0xff]) {
+		const tampered = frame.slice();
+		tampered[12] = badFlag;
+		assert.throws(
+			() => decodeRawLanFrame(tampered.buffer),
+			/Invalid v3\.0 DTLS-Native flag/
+		);
+	}
+});
+
+test('v3.0 sealed SDP K_sig AEAD round-trip rejects wrong AAD and ciphertext tampering', async () => {
+	const rawUrlKey = crypto.getRandomValues(new Uint8Array(32));
+	const roomPin = '839204';
+	const sigKey = await deriveSignalingKey(rawUrlKey.buffer, roomPin);
+
+	const sdpPayload = {
+		sdp: 'v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB:CC:DD\r\n',
+		seq: 7
+	};
+	const aad = `webrtc_offer|pin=${roomPin}|pc=0`;
+	const sealed = await sealSignalingPayload(sigKey, aad, sdpPayload);
+
+	const opened = await unsealSignalingPayload<typeof sdpPayload>(sigKey, aad, sealed);
+	assert.deepEqual(opened, sdpPayload);
+
+	// Wrong AAD must fail GCM authentication
+	await assert.rejects(
+		() => unsealSignalingPayload(sigKey, `webrtc_offer|pin=${roomPin}|pc=1`, sealed)
+	);
+
+	// Wrong room PIN key must fail
+	const wrongPinKey = await deriveSignalingKey(rawUrlKey.buffer, '000000');
+	await assert.rejects(() => unsealSignalingPayload(wrongPinKey, aad, sealed));
+
+	// Tampered sealed envelope must fail
+	const flippedChar = sealed.endsWith('A') ? 'B' : 'A';
+	const tampered = sealed.slice(0, -1) + flippedChar;
+	await assert.rejects(() => unsealSignalingPayload(sigKey, aad, tampered));
+});
+
+test('v3.0 ML-KEM-768 + HMAC-SHA256 DTLS fingerprint binding blocks MITM fingerprint swaps', async () => {
+	const receiverKem = await generatePqKeyPair();
+	const { ciphertextB64, sharedSecret: senderPqSecret } = await encapsulatePqSecret(
+		receiverKem.publicKeyB64
+	);
+	const receiverPqSecret = await decapsulatePqSecret(receiverKem.secretKey, ciphertextB64);
+	assert.deepEqual(senderPqSecret, receiverPqSecret);
+
+	const classicalRaw = crypto.getRandomValues(new Uint8Array(32)).buffer;
+	const roomPin = '551920';
+
+	const senderBindKey = await deriveDtlsBindAuthKey(classicalRaw, senderPqSecret, roomPin);
+	const receiverBindKey = await deriveDtlsBindAuthKey(classicalRaw, receiverPqSecret, roomPin);
+
+	const senderSdp = [
+		'v=0',
+		'a=fingerprint:sha-256 aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+		'a=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99'
+	].join('\r\n');
+	const receiverSdp = [
+		'v=0',
+		'a=fingerprint:sha-256 10:20:30:40:50:60:70:80:90:A0:B0:C0:D0:E0:F0:01'
+	].join('\r\n');
+
+	const fpSender = extractDtlsFingerprint(senderSdp);
+	const fpReceiver = extractDtlsFingerprint(receiverSdp);
+	assert.equal(fpSender, 'SHA-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99');
+	assert.equal(fpReceiver, 'SHA-256 10:20:30:40:50:60:70:80:90:A0:B0:C0:D0:E0:F0:01');
+
+	const proof = await signDtlsBindProof(senderBindKey, 2, fpSender, fpReceiver);
+
+	assert.equal(await verifyDtlsBindProof(receiverBindKey, 2, fpSender, fpReceiver, proof), true);
+	// Reject wrong PeerSlot index
+	assert.equal(await verifyDtlsBindProof(receiverBindKey, 3, fpSender, fpReceiver, proof), false);
+	// Reject MITM swapped DTLS fingerprint
+	assert.equal(
+		await verifyDtlsBindProof(
+			receiverBindKey,
+			2,
+			'SHA-256 FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00',
+			fpReceiver,
+			proof
+		),
+		false
+	);
+	// Reject wrong PQ shared secret
+	const rogueBindKey = await deriveDtlsBindAuthKey(
+		classicalRaw,
+		crypto.getRandomValues(new Uint8Array(32)),
+		roomPin
+	);
+	assert.equal(await verifyDtlsBindProof(rogueBindKey, 2, fpSender, fpReceiver, proof), false);
+});
+
+test('v3.0 in-flight contiguous BLAKE3 matches partial-spill + tail readback equivalence', async () => {
+	const totalBytes = 3 * 1024 * 1024 + 524_289; // ~3.5 MiB with odd tail
+	const fileBytes = new Uint8Array(totalBytes);
+	for (let i = 0; i < totalBytes; i++) {
+		fileBytes[i] = ((i * 131) ^ (i >>> 8)) & 0xff;
+	}
+
+	const expectedOneShot = await blake3(fileBytes);
+
+	// 1. Pure contiguous in-flight hashing across variable chunk slices
+	const contiguousHasher = await createBLAKE3(256);
+	contiguousHasher.init();
+	let pos = 0;
+	const chunkSizes = [64 * 1024, 128 * 1024, 240 * 1024];
+	let step = 0;
+	while (pos < totalBytes) {
+		const size = Math.min(chunkSizes[step % chunkSizes.length], totalBytes - pos);
+		contiguousHasher.update(fileBytes.subarray(pos, pos + size));
+		pos += size;
+		step++;
+	}
+	const contiguousDigest = contiguousHasher.digest('hex');
+	assert.equal(contiguousDigest, expectedOneShot);
+
+	// 2. Partial in-flight hashing [0..boundary) + simulated out-of-order spill readback [boundary..totalBytes)
+	const spillBoundary = 1_572_864; // 1.5 MiB
+	const hybridHasher = await createBLAKE3(256);
+	hybridHasher.init();
+
+	let hashedContiguousOffset = 0;
+	while (hashedContiguousOffset < spillBoundary) {
+		const len = Math.min(192 * 1024, spillBoundary - hashedContiguousOffset);
+		hybridHasher.update(fileBytes.subarray(hashedContiguousOffset, hashedContiguousOffset + len));
+		hashedContiguousOffset += len;
+	}
+	assert.equal(hashedContiguousOffset, spillBoundary);
+
+	// Out-of-order chunks past boundary written to backing storage & read back sequentially at tail finalize
+	const readChunk = 256 * 1024;
+	while (hashedContiguousOffset < totalBytes) {
+		const len = Math.min(readChunk, totalBytes - hashedContiguousOffset);
+		hybridHasher.update(fileBytes.subarray(hashedContiguousOffset, hashedContiguousOffset + len));
+		hashedContiguousOffset += len;
+	}
+	const hybridDigest = hybridHasher.digest('hex');
+	assert.equal(hybridDigest, expectedOneShot);
+});

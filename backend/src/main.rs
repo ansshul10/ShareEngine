@@ -1097,4 +1097,59 @@ mod tests {
         );
         assert_eq!(got[12], 0x00);
     }
+
+    #[tokio::test]
+    async fn v3_opaque_sealed_signaling_routes_verbatim() {
+        let (addr, _state) = spawn_test_server(1_000_000).await;
+        let pin = http_post_room_opts(addr, false, false, "file", false).await;
+
+        let (mut sender_ws, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=sender"))
+                .await
+                .unwrap();
+        let (mut rx_ws, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{pin}?role=receiver"))
+                .await
+                .unwrap();
+        let _ = rx_ws.next().await; // welcome
+        let _ = sender_ws.next().await; // peer_joined
+
+        // Ensure opaque v3 ControlMessage::WebrtcOffer & IceCandidate deserialize cleanly and route intact
+        let sealed_offer = serde_json::json!({
+            "type": "webrtc_offer",
+            "pcIndex": 0,
+            "seq": 1,
+            "sdp": "e2ee-v3",
+            "sdp_enc": "iv-and-ciphertext-offer-b64url"
+        });
+        assert!(serde_json::from_value::<ControlMessage>(sealed_offer.clone()).is_ok());
+        sender_ws
+            .send(WsMsg::Text(sealed_offer.to_string().into()))
+            .await
+            .unwrap();
+        let got_offer: serde_json::Value =
+            serde_json::from_str(&rx_ws.next().await.unwrap().unwrap().into_text().unwrap())
+                .unwrap();
+        assert_eq!(got_offer["type"], "webrtc_offer");
+        assert_eq!(got_offer["sdp"], "e2ee-v3");
+        assert_eq!(got_offer["sdp_enc"], "iv-and-ciphertext-offer-b64url");
+
+        let sealed_cand = serde_json::json!({
+            "type": "ice_candidate",
+            "pcIndex": 1,
+            "seq": 2,
+            "cand_enc": "iv-and-ciphertext-cand-b64url"
+        });
+        assert!(serde_json::from_value::<ControlMessage>(sealed_cand.clone()).is_ok());
+        rx_ws
+            .send(WsMsg::Text(sealed_cand.to_string().into()))
+            .await
+            .unwrap();
+        let got_cand: serde_json::Value =
+            serde_json::from_str(&sender_ws.next().await.unwrap().unwrap().into_text().unwrap())
+                .unwrap();
+        assert_eq!(got_cand["type"], "ice_candidate");
+        assert!(got_cand.get("candidate").is_none());
+        assert_eq!(got_cand["cand_enc"], "iv-and-ciphertext-cand-b64url");
+    }
 }
