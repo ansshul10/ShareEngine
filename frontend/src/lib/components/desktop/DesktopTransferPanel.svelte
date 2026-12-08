@@ -359,14 +359,19 @@
 <style>
 	.transfer-grid {
 		display: grid;
-		grid-template-columns: 1.3fr 0.7fr;
+		grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr);
 		gap: var(--space-xl);
 		align-items: stretch;
+		width: 100%;
+		min-width: 0;
 	}
 
 	.room-stage {
 		padding: var(--space-xl);
 		height: 100%;
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-xl);
@@ -390,17 +395,22 @@
 
 	.room-top {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: flex-start;
 		justify-content: space-between;
 		gap: var(--space-md);
 		padding-bottom: var(--space-lg);
+		min-width: 0;
+		width: 100%;
 	}
 
 	.file-meta {
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
+		flex: 1 1 220px;
 		min-width: 0;
+		max-width: 100%;
 	}
 
 	.meta-badges {
@@ -408,12 +418,19 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--space-sm);
+		min-width: 0;
 	}
 
 	.file-title {
+		max-width: 100%;
+		min-width: 0;
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		-webkit-box-orient: vertical;
 		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: anywhere;
+		word-break: break-word;
 	}
 
 	.file-size {
@@ -433,6 +450,9 @@
 		padding: var(--space-md);
 		border: 1px solid var(--accent-orange);
 		color: var(--accent-orange);
+		min-width: 0;
+		width: 100%;
+		overflow-wrap: anywhere;
 	}
 
 	.quick-nearby {
@@ -460,11 +480,17 @@
 		padding: var(--space-md);
 		border: 1px solid var(--status-danger);
 		color: var(--status-danger);
+		min-width: 0;
+		width: 100%;
+		overflow-wrap: anywhere;
 	}
 
 	.telemetry-panel {
 		padding: var(--space-xl);
 		height: 100%;
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 		display: flex;
 		flex-direction: column;
 	}
@@ -475,6 +501,7 @@
 		align-items: flex-start;
 		justify-content: space-between;
 		gap: var(--space-sm);
+		min-width: 0;
 	}
 
 	.speed-accent {
@@ -485,16 +512,19 @@
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
+		min-width: 0;
 	}
 
 	.status-line {
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
+		min-width: 0;
 	}
 
 	.status-text {
 		color: var(--text-primary);
+		overflow-wrap: anywhere;
 	}
 
 	.speed-block {
@@ -542,6 +572,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-sm);
+		min-width: 0;
+		width: 100%;
 	}
 
 	.clipboard-head {
@@ -580,6 +612,8 @@
 		gap: 6px;
 		max-height: 180px;
 		overflow-y: auto;
+		min-width: 0;
+		width: 100%;
 	}
 
 	.queue-row {
@@ -588,9 +622,15 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: var(--space-sm);
+		min-width: 0;
+		width: 100%;
+		max-width: 100%;
+		overflow: hidden;
 	}
 
 	.queue-name {
+		flex: 1 1 auto;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

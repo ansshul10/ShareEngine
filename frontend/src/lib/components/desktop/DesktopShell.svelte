@@ -29,6 +29,9 @@
 <style>
 	.desktop-shell {
 		min-height: 100dvh;
+		width: 100%;
+		max-width: 100%;
+		overflow-x: clip;
 		display: flex;
 		flex-direction: column;
 		background-color: var(--bg-canvas);
@@ -36,10 +39,14 @@
 
 	.desktop-main {
 		flex: 1;
+		width: 100%;
+		min-width: 0;
 		padding: var(--space-section) 0;
 	}
 
 	.desktop-container {
+		width: 100%;
+		min-width: 0;
 		max-width: var(--container-max);
 		margin: 0 auto;
 		padding: 0 var(--space-xl);

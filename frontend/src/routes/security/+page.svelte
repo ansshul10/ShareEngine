@@ -137,6 +137,7 @@
 		font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 		font-size: 14px;
 		color: var(--text-primary);
+		overflow-wrap: anywhere;
 	}
 
 	.spec-table {
@@ -171,24 +172,29 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
+		min-width: 0;
 	}
 
 	.spec-value-line {
 		display: inline-flex;
 		align-items: center;
 		gap: var(--space-sm);
+		min-width: 0;
+		flex-wrap: wrap;
 	}
 
 	.spec-value {
 		font-weight: 500;
 		font-size: 15px;
 		color: var(--text-primary);
+		overflow-wrap: anywhere;
 	}
 
 	.spec-detail {
 		font-size: 14px;
 		line-height: 1.5;
 		color: var(--text-muted);
+		overflow-wrap: anywhere;
 	}
 
 	.mode-stack {

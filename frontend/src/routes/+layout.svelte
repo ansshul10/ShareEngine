@@ -114,8 +114,16 @@
 		let shareChannel: BroadcastChannel | null = null;
 		let swMessageListener: ((ev: MessageEvent) => void) | null = null;
 		let stopPwa: (() => void) | null = null;
+		let preventGesture: ((ev: Event) => void) | null = null;
 
 		if (typeof window !== 'undefined') {
+			preventGesture = (ev: Event) => {
+				if (viewport.isMobile) {
+					ev.preventDefault();
+				}
+			};
+			document.addEventListener('gesturestart', preventGesture, { passive: false });
+			document.addEventListener('gesturechange', preventGesture, { passive: false });
 			const params = new URLSearchParams(window.location.search);
 			const tabParam = params.get('tab');
 			if (
@@ -181,6 +189,10 @@
 			stopPwa?.();
 			clearInterval(timer);
 			shareChannel?.close();
+			if (preventGesture && typeof document !== 'undefined') {
+				document.removeEventListener('gesturestart', preventGesture);
+				document.removeEventListener('gesturechange', preventGesture);
+			}
 			if (swMessageListener && 'serviceWorker' in navigator) {
 				navigator.serviceWorker.removeEventListener('message', swMessageListener);
 			}

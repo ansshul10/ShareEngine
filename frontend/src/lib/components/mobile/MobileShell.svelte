@@ -32,6 +32,7 @@
 	.mobile-shell {
 		min-height: 100dvh;
 		width: 100%;
+		max-width: 100%;
 		overflow-x: clip;
 		display: flex;
 		flex-direction: column;
@@ -52,7 +53,7 @@
 		flex: 1;
 		width: 100%;
 		min-width: 0;
-		max-width: 560px;
+		max-width: min(560px, 100%);
 		margin: 0 auto;
 		padding: var(--space-xl) var(--space-lg) calc(var(--mobile-bottom-height) + var(--space-section) + env(safe-area-inset-bottom, 0px));
 		display: flex;

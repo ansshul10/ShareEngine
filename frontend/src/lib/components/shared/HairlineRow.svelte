@@ -57,6 +57,8 @@
 		gap: var(--space-md);
 		padding: var(--space-lg) 0;
 		min-height: 56px;
+		width: 100%;
+		min-width: 0;
 	}
 
 	.row.compact {
@@ -68,26 +70,36 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
+		flex: 1 1 auto;
 		min-width: 0;
 	}
 
 	.row-label {
 		color: var(--text-primary);
+		overflow-wrap: anywhere;
 	}
 
 	.row-sublabel {
 		color: var(--text-muted);
+		overflow-wrap: anywhere;
 	}
 
 	.row-right {
 		display: flex;
 		align-items: center;
+		justify-content: flex-end;
 		gap: var(--space-sm);
 		flex-shrink: 0;
+		min-width: 0;
+		max-width: 65%;
 	}
 
 	.row-value {
 		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		max-width: 100%;
+		text-align: right;
 	}
 </style>
 

@@ -316,6 +316,9 @@
 	.mobile-card {
 		padding: var(--space-lg);
 		border-top: 3px solid var(--accent-orange);
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-md);
@@ -349,18 +352,22 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		gap: var(--space-sm);
 		padding-bottom: var(--space-md);
+		min-width: 0;
 	}
 
 	.signal-inline {
 		display: inline-flex;
 		align-items: center;
 		gap: var(--space-sm);
+		min-width: 0;
 	}
 
 	.status-text {
 		color: var(--text-primary);
 		letter-spacing: 0.03em;
+		overflow-wrap: anywhere;
 	}
 
 	.speed-badge {
@@ -398,13 +405,22 @@
 		text-align: center;
 		gap: var(--space-sm);
 		padding-bottom: var(--space-md);
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 	}
 
 	.file-name {
+		width: 100%;
 		max-width: 100%;
+		min-width: 0;
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		-webkit-box-orient: vertical;
 		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: anywhere;
+		word-break: break-word;
 	}
 
 	.file-meta {
@@ -429,11 +445,16 @@
 		border: 1px solid var(--status-danger);
 		color: var(--status-danger);
 		text-align: center;
+		width: 100%;
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.card-rows {
 		display: flex;
 		flex-direction: column;
+		width: 100%;
+		min-width: 0;
 	}
 
 	.mobile-tx-controls {
@@ -472,10 +493,11 @@
 
 	.clipboard-editor {
 		width: 100%;
+		min-width: 0;
 		padding: var(--space-md);
 		border-radius: 0px;
 		font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-		font-size: 13px;
+		font-size: 16px;
 		line-height: 1.45;
 		color: var(--text-primary);
 		resize: vertical;

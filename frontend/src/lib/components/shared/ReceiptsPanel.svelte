@@ -92,6 +92,9 @@
 	.receipts-panel {
 		padding: var(--space-xl);
 		border-top: 3px solid var(--accent-orange);
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-lg);
@@ -114,6 +117,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
+		flex: 1 1 220px;
+		min-width: 0;
 	}
 
 	.accent-kicker {
@@ -138,6 +143,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-md);
+		min-width: 0;
+		width: 100%;
 	}
 
 	.receipt-card {
@@ -145,6 +152,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-xs);
+		min-width: 0;
+		width: 100%;
+		max-width: 100%;
 	}
 
 	.receipt-top {
@@ -154,16 +164,20 @@
 		justify-content: space-between;
 		gap: var(--space-sm);
 		padding-bottom: var(--space-xs);
+		min-width: 0;
 	}
 
 	.receipt-title-wrap {
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
+		flex: 1 1 auto;
 		min-width: 0;
+		max-width: 100%;
 	}
 
 	.receipt-name {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

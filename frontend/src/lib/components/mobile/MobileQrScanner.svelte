@@ -244,7 +244,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		padding: var(--space-2);
+		padding: var(--space-lg);
 	}
 
 	.qr-scanner-sheet {
@@ -255,15 +255,15 @@
 		border-radius: 0px;
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-2);
-		padding: var(--space-2);
+		gap: var(--space-md);
+		padding: var(--space-lg);
 	}
 
 	.qr-header {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: var(--space-2);
+		gap: var(--space-md);
 		border-bottom: 1px solid var(--border-hairline);
 		padding-bottom: 10px;
 	}

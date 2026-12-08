@@ -91,6 +91,8 @@
 
 <style>
 	.utility-bar {
+		width: 100%;
+		max-width: 100%;
 		height: var(--desktop-utility-height);
 		background-color: var(--accent-orange);
 		color: #111111;
@@ -98,6 +100,8 @@
 	}
 
 	.utility-inner {
+		width: 100%;
+		min-width: 0;
 		max-width: var(--container-max);
 		margin: 0 auto;
 		padding: 0 var(--space-xl);
@@ -114,6 +118,7 @@
 		align-items: center;
 		gap: var(--space-md);
 		color: #111111;
+		min-width: 0;
 	}
 
 	.utility-item {

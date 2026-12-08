@@ -452,13 +452,17 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-xl);
+		width: 100%;
+		min-width: 0;
 	}
 
 	.desktop-asymmetric {
 		display: grid;
-		grid-template-columns: 1.3fr 0.7fr;
+		grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr);
 		gap: var(--space-xl);
 		align-items: stretch;
+		width: 100%;
+		min-width: 0;
 	}
 
 	.dropzone {
@@ -468,6 +472,8 @@
 		padding: var(--space-section);
 		min-height: 460px;
 		height: 100%;
+		width: 100%;
+		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		justify-content: space-between;
@@ -489,9 +495,11 @@
 
 	.dropzone-header {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: var(--space-md);
+		min-width: 0;
 	}
 
 	.drop-hint {
@@ -529,6 +537,8 @@
 		padding: var(--space-xl);
 		min-height: 460px;
 		height: 100%;
+		width: 100%;
+		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		justify-content: space-between;
@@ -599,6 +609,8 @@
 	.nearby-strip {
 		padding: var(--space-xl);
 		border-top: 3px solid var(--accent-orange);
+		width: 100%;
+		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-lg);
@@ -625,8 +637,9 @@
 
 	.nearby-peers {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+		grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
 		gap: var(--space-md);
+		min-width: 0;
 	}
 
 	.nearby-peer {
@@ -635,13 +648,23 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: var(--space-md);
+		min-width: 0;
+		max-width: 100%;
+		overflow: hidden;
 	}
 
 	.peer-info {
 		display: inline-flex;
 		align-items: center;
 		gap: var(--space-sm);
+		flex: 1 1 auto;
 		min-width: 0;
+	}
+
+	.peer-info > span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.sr-only {

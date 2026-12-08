@@ -367,12 +367,17 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-xl);
+		width: 100%;
+		min-width: 0;
 	}
 
 	.mobile-drop-sheet {
 		border-style: dashed;
 		border-top: 3px solid var(--accent-orange);
 		padding: var(--space-xl);
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
@@ -436,6 +441,9 @@
 
 	.mobile-receive {
 		padding: var(--space-xl);
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 		display: flex;
 		flex-direction: column;
 		align-items: center;

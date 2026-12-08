@@ -82,17 +82,21 @@
 		position: sticky;
 		top: 0;
 		z-index: 20;
+		width: 100%;
+		max-width: 100%;
 		background-color: var(--bg-canvas);
 	}
 
 	.nav-inner {
+		width: 100%;
+		min-width: 0;
 		max-width: var(--container-max);
 		margin: 0 auto;
 		padding: 0 var(--space-xl);
 		height: 100%;
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
 		align-items: center;
-		justify-content: space-between;
 		gap: var(--space-lg);
 	}
 
@@ -100,12 +104,6 @@
 		height: var(--desktop-nav-height);
 		background-color: var(--bg-canvas);
 		border-radius: var(--rounded-none);
-	}
-
-	.nav-inner {
-		display: grid;
-		grid-template-columns: 1fr auto 1fr;
-		align-items: center;
 	}
 
 	.brand-mark {
@@ -159,6 +157,7 @@
 		color: var(--text-muted);
 		letter-spacing: 0.03em;
 		font-size: 14px;
+		white-space: nowrap;
 	}
 
 	.nav-tab:hover {
@@ -175,6 +174,7 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
+		min-width: 0;
 	}
 
 	.install-app-pill {

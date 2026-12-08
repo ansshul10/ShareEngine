@@ -68,6 +68,7 @@
 	.desktop-editorial {
 		max-width: 780px;
 		width: 100%;
+		min-width: 0;
 		margin: 0 auto;
 		display: flex;
 		flex-direction: column;
@@ -106,12 +107,14 @@
 		text-transform: uppercase;
 		color: var(--text-primary);
 		margin: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.desktop-ed-body {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-section);
+		min-width: 0;
 	}
 
 	/* Mobile Editorial Layout */
@@ -121,6 +124,7 @@
 		gap: var(--space-xl);
 		width: 100%;
 		min-width: 0;
+		max-width: 100%;
 	}
 
 	.mobile-ed-header {
@@ -130,16 +134,20 @@
 		text-align: center;
 		gap: var(--space-sm);
 		padding-bottom: var(--space-lg);
+		min-width: 0;
 	}
 
 	.ed-title {
 		color: var(--text-primary);
+		max-width: 100%;
+		overflow-wrap: anywhere;
 	}
 
 	.mobile-ed-body {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-xl);
+		min-width: 0;
 	}
 
 	:global(.ed-section) {
@@ -147,6 +155,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-md);
+		min-width: 0;
 	}
 
 	:global(.ed-section-title) {
@@ -165,5 +174,6 @@
 		line-height: 1.65;
 		color: var(--text-secondary);
 		margin: 0;
+		overflow-wrap: anywhere;
 	}
 </style>

@@ -826,6 +826,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-section);
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 	}
 
 	.receiver-page.is-mobile {
@@ -897,6 +900,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-md);
+		width: 100%;
+		min-width: 0;
 		max-width: 720px;
 		border-top: 3px solid var(--accent-orange);
 	}
@@ -953,15 +958,20 @@
 
 	.desktop-rx-grid {
 		display: grid;
-		grid-template-columns: 1.3fr 0.7fr;
+		grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr);
 		gap: var(--space-xl);
 		align-items: stretch;
+		width: 100%;
+		min-width: 0;
 	}
 
 	.rx-stage {
 		padding: var(--space-section);
 		min-height: 380px;
 		height: 100%;
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 		display: flex;
 		align-items: center;
 	}
@@ -973,13 +983,20 @@
 		gap: var(--space-lg);
 		width: 100%;
 		min-width: 0;
+		max-width: 100%;
 	}
 
 	.file-name {
+		width: 100%;
 		max-width: 100%;
+		min-width: 0;
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		-webkit-box-orient: vertical;
 		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: anywhere;
+		word-break: break-word;
 	}
 
 	.rx-file-specs {
@@ -1034,6 +1051,8 @@
 		border: 1px solid var(--accent-orange);
 		color: var(--accent-orange);
 		width: 100%;
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.rx-telemetry,
@@ -1042,6 +1061,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-md);
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 	}
 
 	.rx-telemetry {
@@ -1053,13 +1075,17 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		gap: var(--space-sm);
 		padding-bottom: var(--space-md);
+		min-width: 0;
 	}
 
 	.status-inline {
 		display: inline-flex;
 		align-items: center;
 		gap: var(--space-sm);
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.speed-accent {
@@ -1103,6 +1129,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 	}
 
 	.progress-block {
@@ -1129,6 +1158,8 @@
 		border: 1px solid var(--status-danger);
 		color: var(--status-danger);
 		width: 100%;
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.error-text {
@@ -1178,8 +1209,14 @@
 		border-color: var(--accent-orange);
 	}
 
+	.receiver-page.is-mobile .clipboard-editor {
+		font-size: 16px;
+	}
+
 	.queue-box {
 		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-xs);
@@ -1188,9 +1225,11 @@
 
 	.queue-head {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: var(--space-sm);
+		min-width: 0;
 	}
 
 	.queue-list {
@@ -1199,6 +1238,8 @@
 		gap: 6px;
 		max-height: 220px;
 		overflow-y: auto;
+		min-width: 0;
+		width: 100%;
 	}
 
 	.queue-row {
@@ -1207,6 +1248,10 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: var(--space-sm);
+		min-width: 0;
+		width: 100%;
+		max-width: 100%;
+		overflow: hidden;
 		cursor: pointer;
 	}
 
@@ -1214,6 +1259,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 8px;
+		flex: 1 1 auto;
 		min-width: 0;
 	}
 
@@ -1225,6 +1271,8 @@
 	}
 
 	.queue-name {
+		flex: 1 1 auto;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

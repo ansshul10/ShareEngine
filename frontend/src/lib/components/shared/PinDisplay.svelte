@@ -133,6 +133,7 @@
 		letter-spacing: 0.02em;
 		max-width: 100%;
 		display: inline-flex;
+		flex-wrap: wrap;
 		align-items: baseline;
 		gap: 10px;
 	}
@@ -158,6 +159,8 @@
 
 	.share-url-row {
 		width: 100%;
+		min-width: 0;
+		max-width: 100%;
 		padding: var(--space-sm) var(--space-md);
 		overflow: hidden;
 	}
@@ -173,6 +176,7 @@
 	/* QR Scannability Guard: always crisp #ffffff quiet zone + #111111 modules in Light & Dark */
 	.qr-box {
 		width: 160px;
+		max-width: 100%;
 		height: 160px;
 		padding: var(--space-md);
 		background-color: #ffffff;
