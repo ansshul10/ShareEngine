@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { blake3, createBLAKE3 } from 'hash-wasm';
 import {
 	RAW_LAN_HEADER_LENGTH,
+	RX_SAB_HEADER_BYTES,
+	RX_SAB_SLOT_STRIDE,
 	FLAG_DTLS_NATIVE,
 	FLAG_RAW,
 	FLAG_DEFLATE,
@@ -288,5 +290,44 @@ test('v3.0 nearby identity resolver replaces browser names with unique determini
 		{ peer_id: 'peer-b', device_name: 'CHROME-WIN-22' }
 	]);
 	assert.deepEqual(Array.from(legacy.entries()).sort(), Array.from(reversed.entries()).sort());
+});
+
+test('v3.0 RX SharedArrayBuffer stride supports 512 KB Stealth Relay chunks without header overlap', () => {
+	assert.equal(RX_SAB_HEADER_BYTES, 16 * 1024);
+	assert.equal(RX_SAB_SLOT_STRIDE, 512 * 1024);
+
+	for (const slotCount of [64, 80, 96, 128]) {
+		// 256-byte control header + 5 * 4-byte metadata arrays must remain within RX_SAB_HEADER_BYTES
+		assert.ok(256 + slotCount * 20 <= RX_SAB_HEADER_BYTES);
+		const sab = new SharedArrayBuffer(RX_SAB_HEADER_BYTES + slotCount * RX_SAB_SLOT_STRIDE);
+		const slotState = new Int32Array(sab, 256, slotCount);
+		const slotOffsetLo = new Uint32Array(sab, 256 + slotCount * 4, slotCount);
+		const slotOffsetHi = new Uint32Array(sab, 256 + slotCount * 8, slotCount);
+		const slotLength = new Int32Array(sab, 256 + slotCount * 12, slotCount);
+		const sabU8 = new Uint8Array(sab);
+
+		const maxStealthChunk = new Uint8Array(512 * 1024);
+		maxStealthChunk[0] = 0xab;
+		maxStealthChunk[maxStealthChunk.length - 1] = 0xcd;
+
+		const testSlot = slotCount - 1;
+		const largeOffset = 6 * 1024 * 1024 * 1024 + 524_288;
+		const dataStart = RX_SAB_HEADER_BYTES + testSlot * RX_SAB_SLOT_STRIDE;
+
+		sabU8.set(maxStealthChunk, dataStart);
+		slotOffsetLo[testSlot] = largeOffset >>> 0;
+		slotOffsetHi[testSlot] = Math.floor(largeOffset / 0x100000000);
+		slotLength[testSlot] = maxStealthChunk.byteLength;
+		Atomics.store(slotState, testSlot, 1);
+
+		// Atomic claim transition 1 -> 2 must succeed once and fail subsequent duplicates
+		assert.equal(Atomics.compareExchange(slotState, testSlot, 1, 2), 1);
+		assert.equal(Atomics.compareExchange(slotState, testSlot, 1, 2), 2);
+		const decodedOffset = slotOffsetHi[testSlot] * 0x100000000 + (slotOffsetLo[testSlot] >>> 0);
+		assert.equal(decodedOffset, largeOffset);
+		assert.equal(slotLength[testSlot], 524_288);
+		assert.equal(sabU8[dataStart], 0xab);
+		assert.equal(sabU8[dataStart + 524_287], 0xcd);
+	}
 });
 

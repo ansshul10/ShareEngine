@@ -1,5 +1,11 @@
 import { createBLAKE3, type IHasher } from 'hash-wasm';
-import { decodeRawLanFrame, FLAG_DTLS_NATIVE, RAW_LAN_HEADER_LENGTH } from '../engine/wireFrame.ts';
+import {
+	decodeRawLanFrame,
+	FLAG_DTLS_NATIVE,
+	RAW_LAN_HEADER_LENGTH,
+	RX_SAB_HEADER_BYTES,
+	RX_SAB_SLOT_STRIDE
+} from '../engine/wireFrame.ts';
 
 interface SyncAccessHandleLike {
 	write(buffer: ArrayBufferView, options?: { at?: number }): number;
@@ -68,9 +74,6 @@ const IS_MOBILE_WORKER =
 const MAX_RING_BYTES = IS_MOBILE_WORKER ? 32 * 1024 * 1024 : 48 * 1024 * 1024;
 const MAX_SLAB_BYTES = IS_MOBILE_WORKER ? 8 * 1024 * 1024 : 16 * 1024 * 1024;
 const DEFAULT_FLUSH_TARGET_BYTES = IS_MOBILE_WORKER ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
-
-const RX_SAB_HEADER_BYTES = 16 * 1024;
-const RX_SAB_SLOT_STRIDE = 256 * 1024;
 
 interface ByteRange {
 	start: number;
@@ -158,6 +161,7 @@ function releaseSabSlot(slotIdx: number): void {
 
 function resetRingState(startOffset = 0): void {
 	clearGapTimer();
+	asyncDrainScheduled = false;
 	for (const entry of pendingRingChunks.values()) {
 		if (entry.sabSlot >= 0) {
 			releaseSabSlot(entry.sabSlot);
@@ -535,6 +539,48 @@ function reportWorkerError(err: unknown, id = 0, fallback = 'OPFS worker operati
 }
 
 let ringDrainChain: Promise<void> = Promise.resolve();
+let asyncDrainScheduled = false;
+
+function scheduleAsyncRingDrain(): void {
+	if (asyncDrainScheduled) return;
+	asyncDrainScheduled = true;
+	ringDrainChain = ringDrainChain
+		.then(async () => {
+			asyncDrainScheduled = false;
+			let flushedAny = false;
+			while (measureContiguousFrom(nextContiguousOffset) >= flushTargetBytes) {
+				const flushed = await flushRunAsyncWritable(nextContiguousOffset, flushTargetBytes, false);
+				if (flushed === 0) break;
+				flushedAny = true;
+			}
+			while (ringQueuedBytes >= MAX_RING_BYTES) {
+				const headBytes = measureContiguousFrom(nextContiguousOffset);
+				if (headBytes > 0) {
+					const flushed = await flushRunAsyncWritable(nextContiguousOffset, MAX_SLAB_BYTES, false);
+					if (flushed > 0) flushedAny = true;
+					continue;
+				}
+				const longest = findLongestContiguousRun();
+				if (!longest || longest.bytes <= 0) break;
+				const flushed = await flushRunAsyncWritable(
+					longest.start,
+					Math.min(longest.bytes, MAX_SLAB_BYTES),
+					true
+				);
+				if (flushed > 0) flushedAny = true;
+				else break;
+			}
+			if (pendingRingChunks.size > 0) {
+				scheduleGapFlush(flushedAny);
+			} else {
+				clearGapTimer();
+			}
+		})
+		.catch((err) => {
+			asyncDrainScheduled = false;
+			reportWorkerError(err, 0, 'Async disk ring flush failed.');
+		});
+}
 
 function enqueueRingChunkSync(offset: number, entry: PendingRingEntry): void {
 	if (entry.bytes.byteLength === 0) {
@@ -544,7 +590,9 @@ function enqueueRingChunkSync(offset: number, entry: PendingRingEntry): void {
 	const existing = pendingRingChunks.get(offset);
 	if (existing) {
 		ringQueuedBytes = Math.max(0, ringQueuedBytes - existing.bytes.byteLength);
-		releaseSabSlot(existing.sabSlot);
+		if (existing.sabSlot >= 0 && existing.sabSlot !== entry.sabSlot) {
+			releaseSabSlot(existing.sabSlot);
+		}
 	}
 	pendingRingChunks.set(offset, entry);
 	ringQueuedBytes += entry.bytes.byteLength;
@@ -584,40 +632,7 @@ function enqueueRingChunkSync(offset: number, entry: PendingRingEntry): void {
 	}
 
 	// Desktop worker-offloaded FileSystemWritableFileStream path (16 MB coalesced writes)
-	ringDrainChain = ringDrainChain
-		.then(async () => {
-			let flushedAny = false;
-			while (measureContiguousFrom(nextContiguousOffset) >= flushTargetBytes) {
-				const flushed = await flushRunAsyncWritable(nextContiguousOffset, flushTargetBytes, false);
-				if (flushed === 0) break;
-				flushedAny = true;
-			}
-			while (ringQueuedBytes >= MAX_RING_BYTES) {
-				const headBytes = measureContiguousFrom(nextContiguousOffset);
-				if (headBytes > 0) {
-					const flushed = await flushRunAsyncWritable(nextContiguousOffset, MAX_SLAB_BYTES, false);
-					if (flushed > 0) flushedAny = true;
-					continue;
-				}
-				const longest = findLongestContiguousRun();
-				if (!longest || longest.bytes <= 0) break;
-				const flushed = await flushRunAsyncWritable(
-					longest.start,
-					Math.min(longest.bytes, MAX_SLAB_BYTES),
-					true
-				);
-				if (flushed > 0) flushedAny = true;
-				else break;
-			}
-			if (pendingRingChunks.size > 0) {
-				scheduleGapFlush(flushedAny);
-			} else {
-				clearGapTimer();
-			}
-		})
-		.catch((err) => {
-			reportWorkerError(err, 0, 'Async disk ring flush failed.');
-		});
+	scheduleAsyncRingDrain();
 }
 
 function drainSabSlotsPass(): number {
@@ -626,19 +641,15 @@ function drainSabSlotsPass(): number {
 	}
 	let drained = 0;
 	for (let s = 0; s < rxSabSlotCount; s++) {
-		if (Atomics.load(rxSlotState, s) === 1) {
+		// Claim slot state 1 -> 2 atomically before queueing so subsequent loop passes never re-ingest or release active views
+		if (Atomics.compareExchange(rxSlotState, s, 1, 2) === 1) {
 			const lo = rxSlotOffsetLo[s] >>> 0;
 			const hi = rxSlotOffsetHi[s];
 			const offset = hi * 0x100000000 + lo;
 			const len = rxSlotLength[s];
 			const dataStart = RX_SAB_HEADER_BYTES + s * RX_SAB_SLOT_STRIDE;
 			const view = rxSabU8.subarray(dataStart, dataStart + len);
-			if (syncHandle) {
-				enqueueRingChunkSync(offset, { bytes: view, sabSlot: s });
-			} else {
-				// Copy once if async writable needs non-SAB storage, or keep slot until async flush
-				enqueueRingChunkSync(offset, { bytes: view, sabSlot: s });
-			}
+			enqueueRingChunkSync(offset, { bytes: view, sabSlot: s });
 			drained++;
 		}
 	}

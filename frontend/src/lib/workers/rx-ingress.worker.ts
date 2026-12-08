@@ -1,14 +1,19 @@
-import { decodeRawLanFrame, FLAG_DTLS_NATIVE, RAW_LAN_HEADER_LENGTH } from '../engine/wireFrame.ts';
+import {
+	decodeRawLanFrame,
+	FLAG_DTLS_NATIVE,
+	RAW_LAN_HEADER_LENGTH,
+	RX_SAB_HEADER_BYTES,
+	RX_SAB_SLOT_STRIDE
+} from '../engine/wireFrame.ts';
+
+export { RX_SAB_HEADER_BYTES, RX_SAB_SLOT_STRIDE };
 
 /**
  * Decoupled non-blocking Receiver Network Ingress Worker (`rx-ingress.worker.ts`):
  * - Parses DTLS-Native 13-byte LAN frames (`FLAG_DTLS_NATIVE`) OR pre-decrypted frames.
- * - Places payload slices into a pre-allocated SharedArrayBuffer slot ring (`32 MB` Mobile / `48 MB` Desktop)
+ * - Places payload slices into a pre-allocated SharedArrayBuffer slot ring (`40 MB` Mobile / `64 MB` Desktop)
  *   waking `opfs.worker.ts` via `Atomics.notify` so blocking disk flushes never pause socket draining.
  */
-
-export const RX_SAB_HEADER_BYTES = 16 * 1024; // 16 KB aligned header + slot tables
-export const RX_SAB_SLOT_STRIDE = 256 * 1024; // 256 KB max chunk stride (fits 240 KB LAN chunks)
 
 export interface RxSabLayout {
 	sab: SharedArrayBuffer;
@@ -117,7 +122,7 @@ async function waitForFreeSlot(): Promise<number> {
 	return -1;
 }
 
-async function writeFrameIntoRing(
+async function writeSingleSlotIntoRing(
 	chunkIndex: number,
 	byteOffset: number,
 	payload: Uint8Array,
@@ -125,9 +130,6 @@ async function writeFrameIntoRing(
 ): Promise<boolean> {
 	if (closed || generation !== activeGeneration || !sab || !slotState || !ctrl || !sabU8) {
 		return false;
-	}
-	if (payload.byteLength > RX_SAB_SLOT_STRIDE) {
-		throw new Error(`RX frame (${payload.byteLength} B) exceeds SAB slot stride.`);
 	}
 	const slotIdx = await waitForFreeSlot();
 	if (slotIdx < 0 || closed || generation !== activeGeneration) return false;
@@ -143,6 +145,29 @@ async function writeFrameIntoRing(
 
 	Atomics.add(ctrl, 0, 1);
 	Atomics.notify(ctrl, 0, 1);
+	return true;
+}
+
+async function writeFrameIntoRing(
+	chunkIndex: number,
+	byteOffset: number,
+	payload: Uint8Array,
+	generation: number
+): Promise<boolean> {
+	if (payload.byteLength <= RX_SAB_SLOT_STRIDE) {
+		return writeSingleSlotIntoRing(chunkIndex, byteOffset, payload, generation);
+	}
+	// Defense-in-depth: split oversized decoded payloads into sequential byte-offset SAB slots
+	for (let slicePos = 0; slicePos < payload.byteLength; slicePos += RX_SAB_SLOT_STRIDE) {
+		const sliceEnd = Math.min(slicePos + RX_SAB_SLOT_STRIDE, payload.byteLength);
+		const ok = await writeSingleSlotIntoRing(
+			chunkIndex,
+			byteOffset + slicePos,
+			payload.subarray(slicePos, sliceEnd),
+			generation
+		);
+		if (!ok) return false;
+	}
 	return true;
 }
 
@@ -246,8 +271,29 @@ workerSelf.onmessage = (event: MessageEvent<IngressMsg>) => {
 	if (msg.type === 'bind_decrypt_port') {
 		const port = msg.port;
 		boundPorts.push(port);
-		port.onmessage = (ev: MessageEvent<{ type: string; generation?: number; chunkIndex?: number; offset?: number; buffer?: ArrayBuffer }>) => {
+		port.onmessage = (
+			ev: MessageEvent<{
+				type: string;
+				generation?: number;
+				chunkIndex?: number;
+				offset?: number;
+				buffer?: ArrayBuffer;
+				ackPort?: MessagePort;
+			}>
+		) => {
 			const d = ev.data;
+			if (d.type === 'barrier' && d.ackPort) {
+				const ackPort = d.ackPort;
+				enqueueChain = enqueueChain.finally(() => {
+					try {
+						ackPort.postMessage({ ok: true });
+						ackPort.close();
+					} catch {
+						// ignore
+					}
+				});
+				return;
+			}
 			if (d.type === 'write' && d.buffer) {
 				const gen = d.generation ?? activeGeneration;
 				enqueueChain = enqueueChain

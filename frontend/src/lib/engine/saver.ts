@@ -1,3 +1,5 @@
+import { RX_SAB_HEADER_BYTES, RX_SAB_SLOT_STRIDE } from './wireFrame.ts';
+
 export const FALLBACK_MEMORY_WARN_BYTES = 500 * 1024 * 1024; // 500 MB
 
 export type SaverMode = 'fs-access' | 'opfs-staging' | 'sw-stream' | 'blob-fallback';
@@ -374,8 +376,16 @@ export class DiskSaver {
 			const isMobile =
 				typeof navigator !== 'undefined' &&
 				/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-			const slotCount = isMobile ? 128 : 192; // 32 MB Mobile / 48 MB Desktop
-			const sab = new SharedArrayBuffer(16 * 1024 + slotCount * 256 * 1024);
+			const primarySlots = isMobile ? 80 : 128; // 40 MB Mobile / 64 MB Desktop at 512 KB stride
+			const fallbackSlots = isMobile ? 64 : 96; // 32 MB / 48 MB fallback for memory-constrained tabs
+			let slotCount = primarySlots;
+			let sab: SharedArrayBuffer;
+			try {
+				sab = new SharedArrayBuffer(RX_SAB_HEADER_BYTES + slotCount * RX_SAB_SLOT_STRIDE);
+			} catch {
+				slotCount = fallbackSlots;
+				sab = new SharedArrayBuffer(RX_SAB_HEADER_BYTES + slotCount * RX_SAB_SLOT_STRIDE);
+			}
 			const ingress = new Worker(new URL('../workers/rx-ingress.worker.ts', import.meta.url), {
 				type: 'module'
 			});

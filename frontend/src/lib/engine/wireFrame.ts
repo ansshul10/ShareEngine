@@ -11,6 +11,11 @@ export const GCM_TAG_LENGTH = 16;
 export const WIRE_MIN_FRAME_BYTES = WIRE_HEADER_LENGTH + GCM_TAG_LENGTH; // 37 bytes
 export const RAW_LAN_HEADER_LENGTH = AAD_LENGTH; // 13 bytes: [chunkIndex(4B) | byteOffset(8B) | flags(1B)]
 
+// SharedArrayBuffer zero-copy RX ring constants (16 KB metadata header + 512 KB chunk slots
+// so both 240 KB WebRTC LAN/P2P frames and 512 KB Stealth Relay / WebTransport frames fit in 1 slot)
+export const RX_SAB_HEADER_BYTES = 16 * 1024;
+export const RX_SAB_SLOT_STRIDE = 512 * 1024;
+
 export const FLAG_RAW = 0x00;
 export const FLAG_DEFLATE = 0x01;
 export const FLAG_DTLS_NATIVE = 0x04;
