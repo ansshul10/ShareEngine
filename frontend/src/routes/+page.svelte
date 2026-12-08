@@ -688,7 +688,8 @@
 
 	.nearby-empty-card {
 		width: 100%;
-		padding: var(--space-lg);
+		padding: var(--space-lg) var(--space-xl);
+		border-radius: var(--rounded-lg);
 		display: flex;
 		flex-direction: column;
 		align-items: center;
@@ -709,7 +710,8 @@
 
 	.desktop-peer-row,
 	.mobile-peer-row {
-		padding: var(--space-md) var(--space-lg);
+		padding: 8px 10px 8px 20px;
+		border-radius: var(--rounded-full);
 		min-height: 56px;
 		min-width: 0;
 		max-width: 100%;
@@ -835,7 +837,7 @@
 	.text-area {
 		width: 100%;
 		padding: var(--space-lg);
-		border-radius: var(--rounded-none);
+		border-radius: var(--rounded-md);
 		resize: vertical;
 		font-size: 15px;
 		line-height: 1.5;

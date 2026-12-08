@@ -978,7 +978,8 @@
 
 	.rx-waiting-box {
 		width: 100%;
-		padding: var(--space-lg);
+		padding: var(--space-lg) var(--space-xl);
+		border-radius: var(--rounded-lg);
 		display: flex;
 		flex-direction: column;
 		align-items: center;
@@ -1050,7 +1051,8 @@
 
 	.preview-shell {
 		width: 100%;
-		padding: var(--space-md);
+		padding: var(--space-md) var(--space-lg);
+		border-radius: var(--rounded-md);
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-sm);
@@ -1068,7 +1070,7 @@
 		max-height: 280px;
 		background-color: var(--bg-surface);
 		border: 1px solid var(--border-hairline);
-		border-radius: var(--rounded-none);
+		border-radius: 14px;
 	}
 
 	.audio-player {
@@ -1088,8 +1090,9 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
-		padding: var(--space-md);
+		padding: var(--space-md) var(--space-lg);
 		border: 1px solid var(--accent-orange);
+		border-radius: var(--rounded-lg);
 		color: var(--accent-orange);
 		width: 100%;
 		min-width: 0;
@@ -1186,8 +1189,9 @@
 	}
 
 	.warn-box {
-		padding: var(--space-md);
+		padding: var(--space-md) var(--space-lg);
 		border: 1px solid var(--accent-orange);
+		border-radius: var(--rounded-lg);
 		color: var(--text-primary);
 	}
 
@@ -1195,8 +1199,9 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
-		padding: var(--space-md);
+		padding: var(--space-md) var(--space-lg);
 		border: 1px solid var(--status-danger);
+		border-radius: var(--rounded-lg);
 		color: var(--status-danger);
 		width: 100%;
 		min-width: 0;
@@ -1235,8 +1240,8 @@
 
 	.clipboard-editor {
 		width: 100%;
-		padding: var(--space-md);
-		border-radius: 0px;
+		padding: var(--space-md) var(--space-lg);
+		border-radius: var(--rounded-md);
 		font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 		font-size: 14px;
 		line-height: 1.5;
@@ -1284,7 +1289,8 @@
 	}
 
 	.queue-row {
-		padding: 10px 12px;
+		padding: 10px 16px;
+		border-radius: var(--rounded-full);
 		display: flex;
 		align-items: center;
 		justify-content: space-between;

@@ -659,7 +659,8 @@
 	}
 
 	.nearby-peer {
-		padding: var(--space-md) var(--space-lg);
+		padding: 8px 10px 8px 20px;
+		border-radius: var(--rounded-full);
 		display: flex;
 		align-items: center;
 		justify-content: space-between;

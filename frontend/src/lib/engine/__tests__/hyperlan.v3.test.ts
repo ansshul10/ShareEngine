@@ -22,6 +22,7 @@ import {
 	unsealSignalingPayload
 } from '#lib/engine/crypto.ts';
 import { classifyIceRoute, extractSrflxIp } from '#lib/engine/lanDetect.ts';
+import { resolveNearbyDisplayNames } from '#lib/engine/deviceIdentity.ts';
 
 test('v3.0 13B DTLS-Native frame encoding/decoding preserves >4GB offsets and rejects bad flags', () => {
 	assert.equal(RAW_LAN_HEADER_LENGTH, 13);
@@ -251,5 +252,41 @@ test('v3.0 LAN detection matches same public NAT srflx IPs for iOS mDNS/hairpin 
 		classifyIceRoute({ localType: 'srflx', remoteType: 'srflx', samePublicNat: false }),
 		'P2P DIRECT'
 	);
+});
+
+test('v3.0 nearby identity resolver replaces browser names with unique deterministic callsigns', () => {
+	// Modern backend names are preserved verbatim
+	const modern = resolveNearbyDisplayNames([
+		{ peer_id: 'p1', device_name: 'FALCON · WINDOWS' },
+		{ peer_id: 'p2', device_name: 'NOVA · IPHONE' }
+	]);
+	assert.equal(modern.get('p1'), 'FALCON · WINDOWS');
+	assert.equal(modern.get('p2'), 'NOVA · IPHONE');
+
+	// Legacy CHROME/SAFARI/FIREFOX/EDGE names upgrade deterministically with zero duplicates
+	const legacy = resolveNearbyDisplayNames([
+		{ peer_id: 'peer-a', device_name: 'CHROME-WIN-11' },
+		{ peer_id: 'peer-b', device_name: 'CHROME-WIN-22' },
+		{ peer_id: 'peer-c', device_name: 'SAFARI-IOS-33' },
+		{ peer_id: 'peer-d', device_name: 'EDGE-ANDROID-44' },
+		{ peer_id: 'peer-e', device_name: 'FIREFOX-MAC-55' }
+	]);
+	assert.equal(legacy.size, 5);
+	const values = Array.from(legacy.values());
+	assert.equal(new Set(values).size, 5);
+	for (const name of values) {
+		assert.doesNotMatch(name, /\b(CHROME|SAFARI|FIREFOX|EDGE)\b/);
+		assert.match(name, /^[A-Z0-9# ]+ · (WINDOWS|IPHONE|ANDROID|MAC)$/);
+	}
+
+	// Input ordering invariance guarantees identical display names on every peer
+	const reversed = resolveNearbyDisplayNames([
+		{ peer_id: 'peer-e', device_name: 'FIREFOX-MAC-55' },
+		{ peer_id: 'peer-c', device_name: 'SAFARI-IOS-33' },
+		{ peer_id: 'peer-a', device_name: 'CHROME-WIN-11' },
+		{ peer_id: 'peer-d', device_name: 'EDGE-ANDROID-44' },
+		{ peer_id: 'peer-b', device_name: 'CHROME-WIN-22' }
+	]);
+	assert.deepEqual(Array.from(legacy.entries()).sort(), Array.from(reversed.entries()).sort());
 });
 

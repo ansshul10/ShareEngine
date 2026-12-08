@@ -156,11 +156,11 @@ The system runs on extreme typographic contrast: a single towering uppercase `Be
 
 | Token | Value | Use |
 |---|---|---|
-| `{rounded.none}` | `0px` | Drop zones, panels, transfer cards, utility bar, navbar, footer, containers |
-| `{rounded.sm}` | `18px` | Small avatar / square-icon lockup containers only |
-| `{rounded.md}` | `24px` | PIN inputs, text inputs, search pill |
-| `{rounded.lg}` | `30px` | All CTA buttons (primary, secondary, outline), filter chips, status badges |
-| `{rounded.full}` | `9999px` | Circular icon buttons (40px–48px), status indicator dots (8px) |
+| `{rounded.none}` | `0px` | Outer drop zones, panels, transfer cards, utility bar, navbar, footer, QR box |
+| `{rounded.sm}` | `18px` | Small avatar / square-icon lockup containers |
+| `{rounded.md}` | `24px` | PIN inputs, text inputs, inner textareas, telemetry drawer, receipt cards |
+| `{rounded.lg}` | `30px` | CTA buttons, filter chips, multi-line inner status banners & empty boxes |
+| `{rounded.full}` | `9999px` | Circular icon buttons, status badges, nearby device rows, queue rows, share URL pill |
 
 ---
 

@@ -161,7 +161,8 @@
 		width: 100%;
 		min-width: 0;
 		max-width: 100%;
-		padding: var(--space-sm) var(--space-md);
+		padding: var(--space-sm) var(--space-lg);
+		border-radius: var(--rounded-full);
 		overflow: hidden;
 	}
 

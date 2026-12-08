@@ -514,13 +514,56 @@ impl AppState {
         removed
     }
 
-    pub fn add_nearby_peer(&self, ip_key: &str, peer: NearbyPeer) -> bool {
+    /// Atomically reserves a group-unique display name (`CALLSIGN · PLATFORM`)
+    /// and inserts the peer into `nearby_groups` while holding the shard lock.
+    pub fn register_nearby_peer(
+        &self,
+        ip_key: &str,
+        peer_id: String,
+        platform_label: &str,
+        callsigns: &[&str],
+        start_idx: usize,
+        tx: mpsc::Sender<Message>,
+    ) -> Option<String> {
         let mut group = self.nearby_groups.entry(ip_key.to_string()).or_default();
         if group.len() >= self.config.max_nearby_per_ip {
-            return false;
+            return None;
         }
-        group.push(peer);
-        true
+
+        let used_callsigns: HashSet<String> = group
+            .iter()
+            .filter_map(|p| {
+                p.device_name
+                    .split(" · ")
+                    .next()
+                    .map(|head| head.trim().to_string())
+            })
+            .collect();
+
+        let total = callsigns.len().max(1);
+        let picked_head = (0..total)
+            .map(|offset| callsigns[(start_idx + offset) % total])
+            .find(|&name| !used_callsigns.contains(name))
+            .map(|name| name.to_string())
+            .unwrap_or_else(|| {
+                let base = callsigns[start_idx % total];
+                let mut suffix = 2usize;
+                loop {
+                    let candidate = format!("{base} #{suffix}");
+                    if !used_callsigns.contains(&candidate) {
+                        break candidate;
+                    }
+                    suffix += 1;
+                }
+            });
+
+        let device_name = format!("{picked_head} · {platform_label}");
+        group.push(NearbyPeer {
+            peer_id,
+            device_name: device_name.clone(),
+            tx,
+        });
+        Some(device_name)
     }
 
     pub fn remove_nearby_peer(&self, ip_key: &str, peer_id: &str) {

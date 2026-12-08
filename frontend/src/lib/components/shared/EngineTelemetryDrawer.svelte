@@ -99,7 +99,7 @@
 		width: 100%;
 		min-width: 0;
 		max-width: 100%;
-		border-radius: var(--rounded-none);
+		border-radius: var(--rounded-md);
 		background-color: var(--bg-canvas);
 		overflow: hidden;
 	}
@@ -107,7 +107,7 @@
 	.drawer-toggle {
 		width: 100%;
 		min-height: 44px;
-		padding: var(--space-sm) var(--space-md);
+		padding: var(--space-sm) var(--space-lg);
 		display: flex;
 		align-items: center;
 		justify-content: space-between;

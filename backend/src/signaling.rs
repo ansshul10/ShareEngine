@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::config::{MAX_DOWNLOADS_CAP, MAX_TTL_SECS, MIN_TTL_SECS};
-use crate::state::{AppState, NearbyPeer, NearbyPeerInfo};
+use crate::state::{AppState, NearbyPeerInfo};
 
 fn default_room_type() -> String {
     "file".to_string()
@@ -497,40 +497,42 @@ fn extract_public_ip(headers: &HeaderMap, peer_addr: Option<SocketAddr>) -> Stri
     }
 }
 
-fn generate_device_identity(user_agent: &str) -> (String, String) {
-    let ua = user_agent.to_ascii_lowercase();
-    let browser = if ua.contains("edg/") {
-        "EDGE"
-    } else if ua.contains("chrome") || ua.contains("crios") {
-        "CHROME"
-    } else if ua.contains("firefox") || ua.contains("fxios") {
-        "FIREFOX"
-    } else if ua.contains("safari") {
-        "SAFARI"
-    } else {
-        "DEVICE"
-    };
+const NEARBY_CALLSIGNS: &[&str] = &[
+    "APEX", "ATLAS", "BOLT", "CIPHER", "COBALT", "COMET",
+    "DELTA", "DRIFT", "ECHO", "EMBER", "FALCON", "FLUX",
+    "HORIZON", "IGNITE", "ION", "KINETIC", "LYNX", "MERCURY",
+    "METEOR", "NEBULA", "NEXUS", "NITRO", "NOVA", "ORBIT",
+    "ORION", "PHANTOM", "PRISM", "PULSE", "QUARTZ", "RAPTOR",
+    "SIGNAL", "SPARK", "STRIDE", "TITAN", "VECTOR", "VORTEX",
+];
 
-    let os = if ua.contains("iphone") || ua.contains("ipad") {
-        "IOS"
+fn detect_platform_label(user_agent: &str) -> &'static str {
+    let ua = user_agent.to_ascii_lowercase();
+    if ua.contains("iphone") {
+        "IPHONE"
+    } else if ua.contains("ipad") {
+        "IPAD"
     } else if ua.contains("android") {
         "ANDROID"
+    } else if ua.contains("cros") {
+        "LAPTOP"
     } else if ua.contains("windows") {
-        "WIN"
+        "WINDOWS"
     } else if ua.contains("mac os") || ua.contains("macintosh") {
         "MAC"
     } else if ua.contains("linux") {
         "LINUX"
     } else {
-        "WEB"
-    };
+        "DEVICE"
+    }
+}
 
+fn generate_peer_seed() -> (String, usize) {
     let mut rng = rand::rng();
-    let tag = rng.random_range(10..100u8);
     let peer_num: u64 = rng.random();
     let peer_id = format!("{peer_num:016x}");
-    let device_name = format!("{browser}-{os}-{tag}");
-    (peer_id, device_name)
+    let start_idx = rng.random_range(0..NEARBY_CALLSIGNS.len());
+    (peer_id, start_idx)
 }
 
 async fn handle_nearby_socket(
@@ -539,16 +541,18 @@ async fn handle_nearby_socket(
     user_agent: String,
     state: Arc<AppState>,
 ) {
-    let (peer_id, device_name) = generate_device_identity(&user_agent);
+    let (peer_id, start_idx) = generate_peer_seed();
+    let platform_label = detect_platform_label(&user_agent);
     let (tx, mut rx) = mpsc::channel::<Message>(32);
 
-    let peer = NearbyPeer {
-        peer_id: peer_id.clone(),
-        device_name: device_name.clone(),
-        tx: tx.clone(),
-    };
-
-    if !state.add_nearby_peer(&ip_key, peer) {
+    let Some(device_name) = state.register_nearby_peer(
+        &ip_key,
+        peer_id.clone(),
+        platform_label,
+        NEARBY_CALLSIGNS,
+        start_idx,
+        tx.clone(),
+    ) else {
         let mut s = socket;
         let msg = serde_json::to_string(&NearbyOutbound::Error {
             error: "NEARBY_GROUP_FULL".to_string(),
@@ -557,7 +561,7 @@ async fn handle_nearby_socket(
         let _ = s.send(Message::Text(msg.into())).await;
         let _ = s.close().await;
         return;
-    }
+    };
 
     info!(peer_id = %peer_id, device = %device_name, ip = %ip_key, "nearby peer joined");
 

@@ -459,8 +459,9 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
-		padding: var(--space-md);
+		padding: var(--space-md) var(--space-lg);
 		border: 1px solid var(--accent-orange);
+		border-radius: var(--rounded-lg);
 		color: var(--accent-orange);
 		min-width: 0;
 		width: 100%;
@@ -489,8 +490,9 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
-		padding: var(--space-md);
+		padding: var(--space-md) var(--space-lg);
 		border: 1px solid var(--status-danger);
+		border-radius: var(--rounded-lg);
 		color: var(--status-danger);
 		min-width: 0;
 		width: 100%;
@@ -604,8 +606,8 @@
 
 	.clipboard-editor {
 		width: 100%;
-		padding: var(--space-md);
-		border-radius: 0px;
+		padding: var(--space-md) var(--space-lg);
+		border-radius: var(--rounded-md);
 		font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 		font-size: 13px;
 		line-height: 1.5;
@@ -629,7 +631,8 @@
 	}
 
 	.queue-row {
-		padding: 8px 12px;
+		padding: 8px 16px;
+		border-radius: var(--rounded-full);
 		display: flex;
 		align-items: center;
 		justify-content: space-between;

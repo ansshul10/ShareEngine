@@ -507,6 +507,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nearby_assigns_unique_non_browser_hardware_callsigns() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let (addr, _state) = spawn_test_server(1_000_000).await;
+        let url = format!("ws://{addr}/ws/nearby");
+        let chrome_win_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        let iphone_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+
+        let mut names = std::collections::HashSet::new();
+        let mut sockets = Vec::new();
+        for i in 0..4 {
+            let mut req = url.as_str().into_client_request().unwrap();
+            let ua = if i == 3 { iphone_ua } else { chrome_win_ua };
+            req.headers_mut()
+                .insert("user-agent", ua.parse().unwrap());
+            let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+            let welcome: serde_json::Value =
+                serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap())
+                    .unwrap();
+            let name = welcome["device_name"].as_str().unwrap().to_string();
+            for forbidden in ["CHROME", "SAFARI", "FIREFOX", "EDGE"] {
+                assert!(
+                    !name.contains(forbidden),
+                    "device_name `{name}` unexpectedly exposed browser token `{forbidden}`"
+                );
+            }
+            if i == 3 {
+                assert!(name.ends_with(" · IPHONE"), "expected IPHONE suffix, got {name}");
+            } else {
+                assert!(name.ends_with(" · WINDOWS"), "expected WINDOWS suffix, got {name}");
+            }
+            assert!(names.insert(name.clone()), "duplicate device_name generated: {name}");
+            sockets.push(ws);
+        }
+        assert_eq!(names.len(), 4);
+    }
+
+    #[tokio::test]
     async fn swarm_multi_receiver_targeted_signaling_and_fanout() {
         let (addr, _state) = spawn_test_server(1_000_000).await;
         let pin = http_post_room_opts(addr, false, true, "file", true).await;

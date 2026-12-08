@@ -136,7 +136,8 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
-		padding: var(--space-lg);
+		padding: var(--space-lg) var(--space-xl);
+		border-radius: var(--rounded-full);
 	}
 
 	.receipt-list {
@@ -148,7 +149,8 @@
 	}
 
 	.receipt-card {
-		padding: var(--space-md);
+		padding: var(--space-md) var(--space-lg);
+		border-radius: var(--rounded-md);
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-xs);
