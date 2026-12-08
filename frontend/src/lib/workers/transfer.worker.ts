@@ -9,10 +9,10 @@ const P2P_MAX_CHUNK_SIZE = 240 * 1024;
 const LAN_MAX_CHUNK_SIZE = 512 * 1024;
 const HIGH_WATER_MARK = 8 * 1024 * 1024;
 const LOW_WATER_MARK = 4 * 1024 * 1024;
-const LAN_DESKTOP_HIGH_WATER_MARK = 17 * 1024 * 1024;
-const LAN_DESKTOP_LOW_WATER_MARK = 14 * 1024 * 1024;
-const LAN_MOBILE_HIGH_WATER_MARK = 12 * 1024 * 1024;
-const LAN_MOBILE_LOW_WATER_MARK = 9 * 1024 * 1024;
+const LAN_DESKTOP_HIGH_WATER_MARK = 15 * 1024 * 1024;
+const LAN_DESKTOP_LOW_WATER_MARK = 11 * 1024 * 1024;
+const LAN_MOBILE_HIGH_WATER_MARK = 10 * 1024 * 1024;
+const LAN_MOBILE_LOW_WATER_MARK = 7 * 1024 * 1024;
 const BATCH_FLUSH_TARGET_BYTES = Math.round(1.25 * 1024 * 1024);
 const BATCH_FLUSH_MAX_AGE_MS = 6;
 const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024;
@@ -514,29 +514,48 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 	const getEffectiveBufferedAmount = (): number =>
 		workerRelay?.isActive ? workerRelay.getBufferedAmount() : mainBufferedAmount;
 
-	const shouldPauseForBackpressure = (): boolean => {
+	let drainMode: 'none' | 'water' | 'headroom' | 'relay' = 'none';
+
+	const evaluateBackpressureEntry = (): 'none' | 'water' | 'headroom' | 'relay' => {
 		if (workerRelay?.isActive) {
-			return workerRelay.getBufferedAmount() > HIGH_WATER_MARK;
+			return workerRelay.getBufferedAmount() > HIGH_WATER_MARK ? 'relay' : 'none';
 		}
 		const { high } = getActiveWatermarks();
 		if (activeRoute === 'LOCAL LAN' && availableHeadroomBytes !== null) {
-			return (
-				availableHeadroomBytes < 1.5 * 1024 * 1024 ||
-				(mainBufferedAmount > high && availableHeadroomBytes < 3 * 1024 * 1024)
-			);
+			const minPauseHeadroom = poolCount <= 2 ? 1.5 * 1024 * 1024 : 2 * 1024 * 1024;
+			if (availableHeadroomBytes < minPauseHeadroom) {
+				return 'headroom';
+			}
+			return mainBufferedAmount > high ? 'water' : 'none';
 		}
-		return mainBufferedAmount > high;
+		return mainBufferedAmount > high ? 'water' : 'none';
 	};
 
-	const shouldContinueDraining = (): boolean => {
-		if (workerRelay?.isActive) {
-			return workerRelay.getBufferedAmount() > LOW_WATER_MARK;
+	const refreshBackpressureState = (): boolean => {
+		if (drainMode === 'none') {
+			drainMode = evaluateBackpressureEntry();
+		} else if (drainMode === 'relay') {
+			if (!workerRelay?.isActive || workerRelay.getBufferedAmount() <= LOW_WATER_MARK) {
+				drainMode = 'none';
+			}
+		} else if (drainMode === 'headroom') {
+			const resumeHeadroom = poolCount <= 2 ? 4 * 1024 * 1024 : 5 * 1024 * 1024;
+			const { low } = getActiveWatermarks();
+			if (
+				activeRoute !== 'LOCAL LAN' ||
+				availableHeadroomBytes === null ||
+				availableHeadroomBytes >= resumeHeadroom ||
+				mainBufferedAmount <= low
+			) {
+				drainMode = 'none';
+			}
+		} else if (drainMode === 'water') {
+			const { low } = getActiveWatermarks();
+			if (mainBufferedAmount <= low) {
+				drainMode = 'none';
+			}
 		}
-		const { low } = getActiveWatermarks();
-		if (activeRoute === 'LOCAL LAN' && availableHeadroomBytes !== null) {
-			return mainBufferedAmount > low && availableHeadroomBytes < 3.5 * 1024 * 1024;
-		}
-		return mainBufferedAmount > low;
+		return drainMode !== 'none';
 	};
 
 	const startCeiling = getEffectiveCeiling();
@@ -743,8 +762,14 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		};
 
 		let capBlockedWaitMs = 0;
+		let lastBucketCap = getEffectiveCapMBps();
 		const tryConsumeEmitCap = (plainLen: number): number => {
 			const cap = getEffectiveCapMBps();
+			if (cap !== lastBucketCap) {
+				lastBucketCap = cap;
+				lastBucketRefill = performance.now();
+				bucketBytes = cap > 0 ? Math.min(bucketBytes, cap * 1024 * 1024 * 0.25) : 0;
+			}
 			if (cap <= 0) return 0;
 			const limitBps = cap * 1024 * 1024;
 			const bucketMax = Math.max(limitBps * 0.25, P2P_MAX_CHUNK_SIZE);
@@ -763,7 +788,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		const emitReadySlices = () => {
 			capBlockedWaitMs = 0;
 			while (completedReady.has(nextEmitChunkIndex)) {
-				if (isEffectivelyPaused() || shouldPauseForBackpressure()) {
+				if (isEffectivelyPaused() || refreshBackpressureState()) {
 					break;
 				}
 				const candidate = completedReady.get(nextEmitChunkIndex)!;
@@ -904,7 +929,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 
 				emitReadySlices();
 
-				const bpPaused = shouldPauseForBackpressure();
+				const bpPaused = refreshBackpressureState();
 				if (bpPaused) {
 					flushWebRtcBatch(true);
 					syncBackpressureSignal(true);
@@ -1101,12 +1126,12 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			workerSelf.postMessage({ type: 'aborted' });
 			return;
 		}
-		if (shouldPauseForBackpressure()) {
+		if (refreshBackpressureState()) {
 			if (!workerRelay?.isActive) {
 				workerSelf.postMessage({ type: 'backpressure_wait', active: true });
 			}
 			try {
-				while (shouldContinueDraining() && transportOpen && !aborted) {
+				while (refreshBackpressureState() && transportOpen && !aborted) {
 					await waitForWake(workerRelay?.isActive ? 8 : 10);
 				}
 			} finally {

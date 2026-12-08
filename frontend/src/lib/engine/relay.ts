@@ -236,10 +236,8 @@ let activeTextKeyRaw: ArrayBuffer | null = null;
 const MAX_PENDING_RX_CHUNKS = 512;
 const RX_PAUSE_RESUME_WATERMARK = 128;
 const RX_WRITE_COALESCE_BYTES = 2 * 1024 * 1024; // 2 MB coalesced disk + BLAKE3 batching (4 MB on LAN)
-const DIRECT_OPFS_PACE_BYTES = 56 * 1024 * 1024; // Soft pace to 60 MB/s above 56 MB unflushed
-const DIRECT_OPFS_HARD_PAUSE_BYTES = 88 * 1024 * 1024; // Emergency hard backpressure only at 88 MB
-const DIRECT_OPFS_HARD_RESUME_PACE_BYTES = 64 * 1024 * 1024; // Recover to 60 MB/s pace below 64 MB
-const DIRECT_OPFS_UNPACE_BYTES = 28 * 1024 * 1024; // Restore full unlimited rate below 28 MB
+const DIRECT_OPFS_PAUSE_BYTES = 96 * 1024 * 1024; // Emergency OPFS backlog ceiling (prevents mobile OOM without speed-capping LAN)
+const DIRECT_OPFS_RESUME_BYTES = 52 * 1024 * 1024; // Safely > MAX_RING_BYTES (32 MB) so unlimited rate resumes immediately
 let rxFileGeneration = 0;
 let opfsFileGeneration = 0;
 let rxDirectOpfsMode = false;
@@ -248,7 +246,7 @@ let rxFinalizing = false;
 let directRxPendingLengths = new Map<number, number>();
 let directRxContiguousBytes = 0;
 let directOpfsUnflushedBytes = 0;
-let directOpfsFlowState: 'full' | 'paced' | 'paused' = 'full';
+let directOpfsPaused = false;
 let activeRelayRxWorker: Worker | null = null;
 let rxDrainRunning = false;
 let rxDrainRequested = false;
@@ -545,7 +543,7 @@ export async function stopRelaySession(): Promise<void> {
 	directRxPendingLengths.clear();
 	directRxContiguousBytes = 0;
 	directOpfsUnflushedBytes = 0;
-	directOpfsFlowState = 'full';
+	directOpfsPaused = false;
 	rxDrainRunning = false;
 	rxDrainRequested = false;
 	nextWriteIndex = 0;
@@ -939,59 +937,6 @@ function openSenderSocket(
 	const sendSignal = (msg: Record<string, unknown>) => {
 		if (wire.isOpen()) {
 			wire.sendJson(msg);
-		}
-	};
-
-	let flowControlSeq = 0;
-	const sendFlowControl = (opts: { maxMbps: number | null; paused: boolean }) => {
-		const payload = {
-			type: 'flow_pace',
-			seq: ++flowControlSeq,
-			maxMbps: opts.maxMbps,
-			paused: opts.paused
-		};
-		if (activeRtc?.isOpen() && activeRtc.sendControlText(JSON.stringify(payload))) {
-			return;
-		}
-		sendSignal(payload);
-	};
-
-	const resetFlowControlState = (notifyPeer: boolean) => {
-		directOpfsUnflushedBytes = 0;
-		const hadFlowRestriction = directOpfsFlowState !== 'full' || rxPausedByBackpressure;
-		directOpfsFlowState = 'full';
-		rxPausedByBackpressure = false;
-		if (notifyPeer && hadFlowRestriction) {
-			sendFlowControl({ maxMbps: null, paused: false });
-		}
-	};
-
-	const syncDirectOpfsFlowControl = () => {
-		if (directOpfsUnflushedBytes >= DIRECT_OPFS_HARD_PAUSE_BYTES) {
-			if (directOpfsFlowState !== 'paused') {
-				directOpfsFlowState = 'paused';
-				sendFlowControl({ maxMbps: null, paused: true });
-			}
-			return;
-		}
-		if (directOpfsFlowState === 'paused') {
-			if (directOpfsUnflushedBytes < DIRECT_OPFS_UNPACE_BYTES) {
-				directOpfsFlowState = 'full';
-				sendFlowControl({ maxMbps: null, paused: false });
-			} else if (directOpfsUnflushedBytes < DIRECT_OPFS_HARD_RESUME_PACE_BYTES) {
-				directOpfsFlowState = 'paced';
-				sendFlowControl({ maxMbps: 60, paused: false });
-			}
-			return;
-		}
-		if (directOpfsFlowState === 'full' && directOpfsUnflushedBytes >= DIRECT_OPFS_PACE_BYTES) {
-			directOpfsFlowState = 'paced';
-			sendFlowControl({ maxMbps: 60, paused: false });
-			return;
-		}
-		if (directOpfsFlowState === 'paced' && directOpfsUnflushedBytes < DIRECT_OPFS_UNPACE_BYTES) {
-			directOpfsFlowState = 'full';
-			sendFlowControl({ maxMbps: null, paused: false });
 		}
 	};
 
@@ -1914,7 +1859,7 @@ export async function connectReceiverSession(
 	directRxPendingLengths.clear();
 	directRxContiguousBytes = 0;
 	directOpfsUnflushedBytes = 0;
-	directOpfsFlowState = 'full';
+	directOpfsPaused = false;
 	stopRelayRxWorker();
 	rxDrainRunning = false;
 	rxDrainRequested = false;
@@ -2072,8 +2017,8 @@ function openReceiverSocket(
 
 	const resetFlowControlState = (notifyPeer: boolean) => {
 		directOpfsUnflushedBytes = 0;
-		const hadFlowRestriction = directOpfsFlowState !== 'full' || rxPausedByBackpressure;
-		directOpfsFlowState = 'full';
+		const hadFlowRestriction = directOpfsPaused || rxPausedByBackpressure;
+		directOpfsPaused = false;
 		rxPausedByBackpressure = false;
 		if (notifyPeer && hadFlowRestriction) {
 			sendFlowControl({ maxMbps: null, paused: false });
@@ -2081,30 +2026,11 @@ function openReceiverSocket(
 	};
 
 	const syncDirectOpfsFlowControl = () => {
-		if (directOpfsUnflushedBytes >= DIRECT_OPFS_HARD_PAUSE_BYTES) {
-			if (directOpfsFlowState !== 'paused') {
-				directOpfsFlowState = 'paused';
-				sendFlowControl({ maxMbps: null, paused: true });
-			}
-			return;
-		}
-		if (directOpfsFlowState === 'paused') {
-			if (directOpfsUnflushedBytes < DIRECT_OPFS_UNPACE_BYTES) {
-				directOpfsFlowState = 'full';
-				sendFlowControl({ maxMbps: null, paused: false });
-			} else if (directOpfsUnflushedBytes < DIRECT_OPFS_HARD_RESUME_PACE_BYTES) {
-				directOpfsFlowState = 'paced';
-				sendFlowControl({ maxMbps: 60, paused: false });
-			}
-			return;
-		}
-		if (directOpfsFlowState === 'full' && directOpfsUnflushedBytes >= DIRECT_OPFS_PACE_BYTES) {
-			directOpfsFlowState = 'paced';
-			sendFlowControl({ maxMbps: 60, paused: false });
-			return;
-		}
-		if (directOpfsFlowState === 'paced' && directOpfsUnflushedBytes < DIRECT_OPFS_UNPACE_BYTES) {
-			directOpfsFlowState = 'full';
+		if (!directOpfsPaused && directOpfsUnflushedBytes >= DIRECT_OPFS_PAUSE_BYTES) {
+			directOpfsPaused = true;
+			sendFlowControl({ maxMbps: null, paused: true });
+		} else if (directOpfsPaused && directOpfsUnflushedBytes < DIRECT_OPFS_RESUME_BYTES) {
+			directOpfsPaused = false;
 			sendFlowControl({ maxMbps: null, paused: false });
 		}
 	};
@@ -2183,7 +2109,7 @@ function openReceiverSocket(
 				activeCryptoPool?.clearOpfsPorts();
 				activeCryptoPool?.setDirectRxAckHandler(null);
 				directOpfsUnflushedBytes = 0;
-				directOpfsFlowState = 'full';
+				directOpfsPaused = false;
 			} else {
 				if (activeSaver) {
 					await activeSaver.finish();
@@ -2259,7 +2185,7 @@ function openReceiverSocket(
 		activeCryptoPool?.clearOpfsPorts();
 		activeCryptoPool?.setDirectRxAckHandler(null);
 		directOpfsUnflushedBytes = 0;
-		directOpfsFlowState = 'full';
+		directOpfsPaused = false;
 		await activeSaver?.abort();
 		stopMobileKeepAlive();
 		await releaseWakeLock();
@@ -2866,7 +2792,7 @@ function openReceiverSocket(
 				lastGapRequestedAt = 0;
 				rxPausedByBackpressure = false;
 				directOpfsUnflushedBytes = 0;
-				directOpfsFlowState = 'full';
+				directOpfsPaused = false;
 				rxFileGeneration++;
 				opfsFileGeneration++;
 				rxPipelineInFlight = [];

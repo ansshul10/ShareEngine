@@ -44,7 +44,7 @@ const workerSelf = self as unknown as WorkerScope;
 
 const VERIFY_SLAB_BYTES = 4 * 1024 * 1024;
 const MAX_RING_BYTES = 32 * 1024 * 1024;
-const STALE_GAP_FLUSH_MS = 120;
+const STALE_GAP_FLUSH_MS = 300;
 const IS_MOBILE_WORKER =
 	typeof navigator !== 'undefined' &&
 	/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
@@ -249,7 +249,10 @@ function findLongestContiguousRun(): { start: number; bytes: number } | null {
 	return { start: bestStart, bytes: bestBytes };
 }
 
-function scheduleGapFlush(): void {
+function scheduleGapFlush(resetTimer = false): void {
+	if (resetTimer) {
+		clearGapTimer();
+	}
 	if (gapFlushTimer || pendingRingChunks.size === 0 || !syncHandle) return;
 	const scheduledGen = activeGeneration;
 	gapFlushTimer = setTimeout(() => {
@@ -294,26 +297,32 @@ function enqueueRingChunk(offset: number, bytes: Uint8Array): void {
 
 	fastForwardContiguousOffset();
 
+	let flushedAny = false;
+
 	// 1. Coalesce contiguous arrival stream starting at nextContiguousOffset into 4-8 MB sequential writes
 	while (measureContiguousFrom(nextContiguousOffset) >= flushTargetBytes) {
 		const flushed = flushRunFrom(nextContiguousOffset, flushTargetBytes, false);
 		if (flushed === 0) break;
+		flushedAny = true;
 	}
 
 	// 2. Bounded RAM spill safety: never let out-of-order gaps grow past MAX_RING_BYTES (32 MB)
 	while (ringQueuedBytes >= MAX_RING_BYTES) {
 		const headBytes = measureContiguousFrom(nextContiguousOffset);
 		if (headBytes > 0) {
-			flushRunFrom(nextContiguousOffset, MAX_SLAB_BYTES, false);
+			const flushed = flushRunFrom(nextContiguousOffset, MAX_SLAB_BYTES, false);
+			if (flushed > 0) flushedAny = true;
 			continue;
 		}
 		const longest = findLongestContiguousRun();
 		if (!longest || longest.bytes <= 0) break;
-		flushRunFrom(longest.start, Math.min(longest.bytes, MAX_SLAB_BYTES), true);
+		const flushed = flushRunFrom(longest.start, Math.min(longest.bytes, MAX_SLAB_BYTES), true);
+		if (flushed > 0) flushedAny = true;
+		else break;
 	}
 
 	if (pendingRingChunks.size > 0) {
-		scheduleGapFlush();
+		scheduleGapFlush(flushedAny);
 	} else {
 		clearGapTimer();
 	}

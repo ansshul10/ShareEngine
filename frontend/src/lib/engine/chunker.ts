@@ -579,13 +579,9 @@ export async function streamFileEncryptedViaWorker(
 			const poolCount = transport.getPoolCount?.() ?? 3;
 			const lowThresh =
 				route === 'LOCAL LAN'
-					? (poolCount <= 2 ? 9 * 1024 * 1024 : 14 * 1024 * 1024)
+					? (poolCount <= 2 ? 7 * 1024 * 1024 : 11 * 1024 * 1024)
 					: LOW_WATER_MARK;
-			if (
-				activeWaitPollTimer &&
-				(bufferedAmount <= lowThresh ||
-					(availableHeadroomBytes !== null && availableHeadroomBytes >= 3.5 * 1024 * 1024))
-			) {
+			if (activeWaitPollTimer && bufferedAmount <= lowThresh) {
 				stopActiveWaitPoll();
 			}
 			worker.postMessage({

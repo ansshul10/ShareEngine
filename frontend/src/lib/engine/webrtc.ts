@@ -354,24 +354,24 @@ export class WebRtcTransport implements ChunkTransport {
 			let nextChunkBytes = this.recommendedChunkBytes;
 
 			const throughputDropped =
-				this.emaThroughputBps > 15 * 1024 * 1024 &&
-				totalBuffered >= 6 * 1024 * 1024 &&
+				this.emaThroughputBps > 20 * 1024 * 1024 &&
+				totalBuffered >= 8 * 1024 * 1024 &&
 				intervalBps > 2 * 1024 * 1024 &&
-				intervalBps < this.emaThroughputBps * 0.55;
+				intervalBps < this.emaThroughputBps * 0.45;
 
-			if ((maxRttSec > 0.025 || throughputDropped) && this.stepDownCooldown === 0) {
+			if ((maxRttSec > 0.045 || throughputDropped) && this.stepDownCooldown === 0) {
 				this.cleanRttStreak = 0;
 				if (ladderIdx > 0) {
 					nextChunkBytes = LAN_CHUNK_LADDER[ladderIdx - 1];
 					this.stepDownCooldown = 1;
 				}
-			} else if (maxRttSec > 0 && maxRttSec < 0.018 && !throughputDropped) {
+			} else if (maxRttSec > 0 && maxRttSec < 0.030 && !throughputDropped) {
 				this.cleanRttStreak++;
 				if (this.cleanRttStreak >= 2 && ladderIdx < LAN_CHUNK_LADDER.length - 1) {
 					nextChunkBytes = LAN_CHUNK_LADDER[ladderIdx + 1];
 					this.cleanRttStreak = 0;
 				}
-			} else if (maxRttSec >= 0.018) {
+			} else if (maxRttSec >= 0.030) {
 				this.cleanRttStreak = 0;
 			}
 
