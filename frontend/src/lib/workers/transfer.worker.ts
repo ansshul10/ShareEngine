@@ -9,16 +9,17 @@ const P2P_MAX_CHUNK_SIZE = 240 * 1024;
 const LAN_MAX_CHUNK_SIZE = 512 * 1024;
 const HIGH_WATER_MARK = 8 * 1024 * 1024;
 const LOW_WATER_MARK = 4 * 1024 * 1024;
-const LAN_DESKTOP_HIGH_WATER_MARK = 14 * 1024 * 1024;
-const LAN_DESKTOP_LOW_WATER_MARK = 10 * 1024 * 1024;
-const LAN_MOBILE_HIGH_WATER_MARK = 10 * 1024 * 1024;
-const LAN_MOBILE_LOW_WATER_MARK = 7 * 1024 * 1024;
+const LAN_DESKTOP_HIGH_WATER_MARK = 17 * 1024 * 1024;
+const LAN_DESKTOP_LOW_WATER_MARK = 14 * 1024 * 1024;
+const LAN_MOBILE_HIGH_WATER_MARK = 12 * 1024 * 1024;
+const LAN_MOBILE_LOW_WATER_MARK = 9 * 1024 * 1024;
 const BATCH_FLUSH_TARGET_BYTES = Math.round(1.25 * 1024 * 1024);
 const BATCH_FLUSH_MAX_AGE_MS = 6;
 const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024;
 const THROUGHPUT_SCALE_WINDOW_MS = 400;
 const READ_SLAB_BYTES = 4 * 1024 * 1024;
-const MAX_INFLIGHT_SLAB_BYTES = 12 * 1024 * 1024;
+const MAX_INFLIGHT_SLAB_BYTES = 16 * 1024 * 1024;
+const PRE_ENCRYPT_DEPTH = 16;
 
 const WT_FRAME_HELLO = 0x00;
 const WT_FRAME_BINARY = 0x02;
@@ -48,6 +49,8 @@ type TransferWorkerInbound =
 			startOffset: number;
 			highestHashedChunk: number;
 			speedCapMBps: number;
+			remotePaused?: boolean;
+			remoteMaxMbps?: number | null;
 			activeRoute: ActiveRoute;
 			bufferedAmount: number;
 			maxPlainChunkBytes?: number;
@@ -72,6 +75,7 @@ type TransferWorkerInbound =
 	| { type: 'pause' }
 	| { type: 'resume' }
 	| { type: 'set_speed_cap'; mbps: number }
+	| { type: 'flow_control'; remotePaused: boolean; remoteMaxMbps: number | null }
 	| { type: 'abort' };
 
 interface WorkerScope {
@@ -97,6 +101,7 @@ const workerSelf = self as unknown as WorkerScope;
 
 let aborted = false;
 let paused = false;
+let remotePaused = false;
 let transportOpen = true;
 let mainBufferedAmount = 0;
 let availableHeadroomBytes: number | null = null;
@@ -105,8 +110,20 @@ let poolCount = 3;
 let activeRoute: ActiveRoute = 'P2P DIRECT';
 let maxPlainChunkBytes = P2P_MAX_CHUNK_SIZE;
 let speedCapMBps = 0;
+let remoteMaxMbps: number | null = null;
 let wakeSignal: (() => void) | null = null;
 let encryptPortsCache: MessagePort[] = [];
+
+function isEffectivelyPaused(): boolean {
+	return paused || remotePaused;
+}
+
+function getEffectiveCapMBps(): number {
+	if (speedCapMBps > 0 && remoteMaxMbps && remoteMaxMbps > 0) {
+		return Math.min(speedCapMBps, remoteMaxMbps);
+	}
+	return speedCapMBps > 0 ? speedCapMBps : (remoteMaxMbps ?? 0);
+}
 
 function getActiveWatermarks(): { high: number; low: number } {
 	if (activeRoute === 'LOCAL LAN') {
@@ -450,6 +467,7 @@ class WorkerRelayDataSender {
 async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'start' }>): Promise<void> {
 	aborted = false;
 	paused = false;
+	remotePaused = Boolean(msg.remotePaused);
 	transportOpen = true;
 	mainBufferedAmount = msg.bufferedAmount;
 	availableHeadroomBytes = msg.availableHeadroomBytes ?? null;
@@ -458,6 +476,8 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 	activeRoute = msg.activeRoute;
 	maxPlainChunkBytes = Math.max(16 * 1024, msg.maxPlainChunkBytes ?? P2P_MAX_CHUNK_SIZE);
 	speedCapMBps = msg.speedCapMBps;
+	remoteMaxMbps =
+		typeof msg.remoteMaxMbps === 'number' && msg.remoteMaxMbps > 0 ? msg.remoteMaxMbps : null;
 
 	const needsEncryptedCopy = Boolean(msg.needsEncryptedCopy);
 	const hashPort = msg.hashPort ?? null;
@@ -502,7 +522,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		if (activeRoute === 'LOCAL LAN' && availableHeadroomBytes !== null) {
 			return (
 				availableHeadroomBytes < 1.5 * 1024 * 1024 ||
-				(mainBufferedAmount > high && availableHeadroomBytes < 2.5 * 1024 * 1024)
+				(mainBufferedAmount > high && availableHeadroomBytes < 3 * 1024 * 1024)
 			);
 		}
 		return mainBufferedAmount > high;
@@ -514,7 +534,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		}
 		const { low } = getActiveWatermarks();
 		if (activeRoute === 'LOCAL LAN' && availableHeadroomBytes !== null) {
-			return mainBufferedAmount > low && availableHeadroomBytes < 3 * 1024 * 1024;
+			return mainBufferedAmount > low && availableHeadroomBytes < 3.5 * 1024 * 1024;
 		}
 		return mainBufferedAmount > low;
 	};
@@ -571,8 +591,10 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			if (slabReaderActive || aborted || slabReadError || fileReadCursor >= msg.file.size) {
 				return;
 			}
-			const maxSlabs = speedCapMBps > 0 ? 1 : 3;
-			const maxBuffered = speedCapMBps > 0 ? READ_SLAB_BYTES : MAX_INFLIGHT_SLAB_BYTES;
+			const cap = getEffectiveCapMBps();
+			const lowCap = cap > 0 && cap < 30;
+			const maxSlabs = lowCap ? 1 : 4;
+			const maxBuffered = lowCap ? READ_SLAB_BYTES : MAX_INFLIGHT_SLAB_BYTES;
 			if (slabQueue.length >= maxSlabs || bufferedSlabBytes >= maxBuffered) {
 				return;
 			}
@@ -580,9 +602,11 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			void (async () => {
 				try {
 					while (!aborted && fileReadCursor < msg.file.size) {
-						const curMaxSlabs = speedCapMBps > 0 ? 1 : 3;
-						const curCap = speedCapMBps > 0 ? READ_SLAB_BYTES : MAX_INFLIGHT_SLAB_BYTES;
-						if (slabQueue.length >= curMaxSlabs || bufferedSlabBytes >= curCap) {
+						const curCap = getEffectiveCapMBps();
+						const curLowCap = curCap > 0 && curCap < 30;
+						const curMaxSlabs = curLowCap ? 1 : 4;
+						const curCapBytes = curLowCap ? READ_SLAB_BYTES : MAX_INFLIGHT_SLAB_BYTES;
+						if (slabQueue.length >= curMaxSlabs || bufferedSlabBytes >= curCapBytes) {
 							break;
 						}
 						const nextEnd = Math.min(fileReadCursor + READ_SLAB_BYTES, msg.file.size);
@@ -684,7 +708,8 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				}
 				return;
 			}
-			const immediateOne = speedCapMBps > 0 || needsEncryptedCopy;
+			const cap = getEffectiveCapMBps();
+			const immediateOne = (cap > 0 && cap < 30) || needsEncryptedCopy;
 			const ageMs = outBatchFirstAt > 0 ? performance.now() - outBatchFirstAt : 0;
 			if (
 				!force &&
@@ -717,11 +742,39 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			);
 		};
 
+		let capBlockedWaitMs = 0;
+		const tryConsumeEmitCap = (plainLen: number): number => {
+			const cap = getEffectiveCapMBps();
+			if (cap <= 0) return 0;
+			const limitBps = cap * 1024 * 1024;
+			const bucketMax = Math.max(limitBps * 0.25, P2P_MAX_CHUNK_SIZE);
+			const now = performance.now();
+			const elapsed = Math.max(0, (now - lastBucketRefill) / 1000);
+			lastBucketRefill = now;
+			bucketBytes = Math.min(bucketMax, bucketBytes + elapsed * limitBps);
+			if (bucketBytes >= plainLen) {
+				bucketBytes -= plainLen;
+				return 0;
+			}
+			const deficit = plainLen - bucketBytes;
+			return Math.max(2, Math.min(40, Math.ceil((deficit / limitBps) * 1000)));
+		};
+
 		const emitReadySlices = () => {
+			capBlockedWaitMs = 0;
 			while (completedReady.has(nextEmitChunkIndex)) {
-				const item = completedReady.get(nextEmitChunkIndex)!;
+				if (isEffectivelyPaused() || shouldPauseForBackpressure()) {
+					break;
+				}
+				const candidate = completedReady.get(nextEmitChunkIndex)!;
+				const capWait = tryConsumeEmitCap(candidate.plainLen);
+				if (capWait > 0) {
+					capBlockedWaitMs = capWait;
+					break;
+				}
 				completedReady.delete(nextEmitChunkIndex);
 				nextEmitChunkIndex++;
+				const item = candidate;
 
 				totalPlainBytesSent = Math.max(totalPlainBytesSent, item.byteOffset + item.plainLen);
 				windowBytes += item.plainLen;
@@ -803,16 +856,26 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			};
 		}
 
-		const pipelineLimit = speedCapMBps > 0 ? 1 : Math.min(encryptPorts.length * 3, 24);
+		const maxPoolPipeline = Math.min(encryptPorts.length * 3, 24);
 		let portCursor = 0;
+		let backpressureWaitSent = false;
+
+		const syncBackpressureSignal = (active: boolean) => {
+			if (workerRelay?.isActive) return;
+			if (active !== backpressureWaitSent) {
+				backpressureWaitSent = active;
+				workerSelf.postMessage({ type: 'backpressure_wait', active });
+			}
+		};
 
 		try {
-			while (dispatchOffset < msg.file.size || inFlightCount > 0) {
+			while (dispatchOffset < msg.file.size || inFlightCount > 0 || completedReady.size > 0) {
 				if (fatalError) throw fatalError;
 				if (slabReadError) throw slabReadError;
 				if (aborted) {
 					slabQueue.length = 0;
 					bufferedSlabBytes = 0;
+					syncBackpressureSignal(false);
 					hashPort.postMessage({ type: 'hash_stream_abort' });
 					workerRelay?.close();
 					workerSelf.postMessage({ type: 'aborted' });
@@ -822,44 +885,31 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 					throw new Error('Transport closed before transfer completed.');
 				}
 
-				while (paused && !aborted) {
+				while (isEffectivelyPaused() && !aborted) {
 					flushWebRtcBatch(true);
-					await waitForWake(200);
+					syncBackpressureSignal(false);
+					await waitForWake(100);
 					lastBucketRefill = performance.now();
 					bucketBytes = 0;
 				}
 				if (aborted) {
 					slabQueue.length = 0;
 					bufferedSlabBytes = 0;
+					syncBackpressureSignal(false);
 					hashPort.postMessage({ type: 'hash_stream_abort' });
 					workerRelay?.close();
 					workerSelf.postMessage({ type: 'aborted' });
 					return;
 				}
 
-				if (shouldPauseForBackpressure()) {
+				emitReadySlices();
+
+				const bpPaused = shouldPauseForBackpressure();
+				if (bpPaused) {
 					flushWebRtcBatch(true);
-					if (!workerRelay?.isActive) {
-						workerSelf.postMessage({ type: 'backpressure_wait', active: true });
-					}
-					try {
-						while (shouldContinueDraining() && transportOpen && !aborted) {
-							await waitForWake(workerRelay?.isActive ? 8 : 10);
-						}
-					} finally {
-						if (!workerRelay?.isActive) {
-							workerSelf.postMessage({ type: 'backpressure_wait', active: false });
-						}
-					}
-					if (!transportOpen) throw new Error('Transport closed while draining send buffer.');
-					if (aborted) {
-						slabQueue.length = 0;
-						bufferedSlabBytes = 0;
-						hashPort.postMessage({ type: 'hash_stream_abort' });
-						workerRelay?.close();
-						workerSelf.postMessage({ type: 'aborted' });
-						return;
-					}
+					syncBackpressureSignal(true);
+				} else {
+					syncBackpressureSignal(false);
 				}
 
 				const effectiveCeiling = getEffectiveCeiling();
@@ -891,42 +941,29 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 					windowBytes = 0;
 				}
 
-				const maxActive = speedCapMBps > 0 ? 1 : pipelineLimit;
-				if (dispatchOffset < msg.file.size && inFlightCount < maxActive) {
+				const cap = getEffectiveCapMBps();
+				const lowManualCap = cap > 0 && cap < 30;
+				const maxActive = lowManualCap ? 1 : maxPoolPipeline;
+				// Allow up to PRE_ENCRYPT_DEPTH (16) chunks pre-encrypted behind backpressure for 0ms restart latency
+				const bufferedCryptoRoom =
+					bpPaused || capBlockedWaitMs > 0
+						? Math.max(0, PRE_ENCRYPT_DEPTH - (completedReady.size + inFlightCount))
+						: Math.max(0, maxActive - inFlightCount);
+
+				if (dispatchOffset < msg.file.size && bufferedCryptoRoom > 0 && inFlightCount < maxActive) {
 					const sliceLen = Math.min(chunkSize, msg.file.size - dispatchOffset);
 					if (bufferedSlabBytes < sliceLen) {
 						kickSlabReader();
-						await waitForWake(10);
+						await waitForWake(capBlockedWaitMs > 0 ? capBlockedWaitMs : 8);
 						continue;
 					}
-					if (speedCapMBps > 0) {
-						const bucketMax = Math.max(
-							speedCapMBps * 1024 * 1024 * 0.5,
-							P2P_MAX_CHUNK_SIZE
-						);
-						while (!aborted && !paused && speedCapMBps > 0) {
-							const t = performance.now();
-							const sec = Math.max(0, (t - lastBucketRefill) / 1000);
-							lastBucketRefill = t;
-							bucketBytes = Math.min(
-								bucketMax,
-								bucketBytes + sec * (speedCapMBps * 1024 * 1024)
-							);
-							if (bucketBytes >= sliceLen) {
-								bucketBytes -= sliceLen;
-								break;
-							}
-							const deficit = sliceLen - bucketBytes;
-							const waitMs = Math.max(
-								4,
-								Math.min(100, Math.ceil((deficit / (speedCapMBps * 1024 * 1024)) * 1000))
-							);
-							await waitForWake(waitMs);
-						}
-						if (aborted || paused) continue;
-					}
 
-					while (dispatchOffset < msg.file.size && inFlightCount < maxActive) {
+					let dispatched = 0;
+					while (
+						dispatchOffset < msg.file.size &&
+						inFlightCount < maxActive &&
+						dispatched < bufferedCryptoRoom
+					) {
 						const nextLen = Math.min(chunkSize, msg.file.size - dispatchOffset);
 						const plainBuffer = consumeFromSlabs(nextLen);
 						if (!plainBuffer) break;
@@ -935,6 +972,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 						const targetPort = encryptPorts[portCursor % encryptPorts.length];
 						portCursor++;
 						inFlightCount++;
+						dispatched++;
 
 						void new Promise<InFlightSlice>((resolve, reject) => {
 							pendingJobIds.set(id, { resolve, reject });
@@ -952,16 +990,24 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 
 						dispatchOffset += nextLen;
 						chunkIndex++;
-						if (speedCapMBps > 0) break;
+						if (lowManualCap) break;
 					}
 				} else {
-					flushWebRtcBatch(false);
-					await waitForWake(10);
+					flushWebRtcBatch(bpPaused);
+					const waitMs =
+						capBlockedWaitMs > 0
+							? capBlockedWaitMs
+							: bpPaused
+								? (workerRelay?.isActive ? 8 : 10)
+								: 8;
+					await waitForWake(waitMs);
+					if (!transportOpen) throw new Error('Transport closed while waiting to send.');
 				}
 			}
 
 			emitReadySlices();
 			flushWebRtcBatch(true);
+			syncBackpressureSignal(false);
 
 			if (statsChunks > 0) {
 				const c = statsChunks;
@@ -997,6 +1043,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			workerRelay?.close();
 			throw err;
 		} finally {
+			syncBackpressureSignal(false);
 			if (outBatchTimer) {
 				clearTimeout(outBatchTimer);
 				outBatchTimer = null;
@@ -1044,8 +1091,8 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		if (!transportOpen) {
 			throw new Error('Transport closed before transfer completed.');
 		}
-		while (paused && !aborted) {
-			await waitForWake(200);
+		while (isEffectivelyPaused() && !aborted) {
+			await waitForWake(100);
 			lastBucketRefill = performance.now();
 			bucketBytes = 0;
 		}
@@ -1102,19 +1149,21 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		const plainBuf = await msg.file.slice(offset, end).arrayBuffer();
 		const plainLen = plainBuf.byteLength;
 
-		if (speedCapMBps > 0) {
-			const bucketMax = Math.max(speedCapMBps * 1024 * 1024 * 0.5, P2P_MAX_CHUNK_SIZE);
-			while (!aborted && !paused && speedCapMBps > 0) {
+		const pathBCap = getEffectiveCapMBps();
+		if (pathBCap > 0) {
+			const bucketMax = Math.max(pathBCap * 1024 * 1024 * 0.5, P2P_MAX_CHUNK_SIZE);
+			while (!aborted && !isEffectivelyPaused() && getEffectiveCapMBps() > 0) {
+				const liveCap = getEffectiveCapMBps();
 				const t = performance.now();
 				const elapsedSec = Math.max(0, (t - lastBucketRefill) / 1000);
 				lastBucketRefill = t;
-				bucketBytes = Math.min(bucketMax, bucketBytes + elapsedSec * (speedCapMBps * 1024 * 1024));
+				bucketBytes = Math.min(bucketMax, bucketBytes + elapsedSec * (liveCap * 1024 * 1024));
 				if (bucketBytes >= plainLen) {
 					bucketBytes -= plainLen;
 					break;
 				}
 				await waitForWake(
-					Math.max(4, Math.min(100, Math.ceil(((plainLen - bucketBytes) / (speedCapMBps * 1024 * 1024)) * 1000)))
+					Math.max(4, Math.min(100, Math.ceil(((plainLen - bucketBytes) / (liveCap * 1024 * 1024)) * 1000)))
 				);
 			}
 		}
@@ -1226,9 +1275,18 @@ workerSelf.onmessage = (event: MessageEvent<TransferWorkerInbound>) => {
 		return;
 	}
 
+	if (msg.type === 'flow_control') {
+		remotePaused = msg.remotePaused;
+		remoteMaxMbps =
+			typeof msg.remoteMaxMbps === 'number' && msg.remoteMaxMbps > 0 ? msg.remoteMaxMbps : null;
+		wakeLoop();
+		return;
+	}
+
 	if (msg.type === 'abort') {
 		aborted = true;
 		paused = false;
+		remotePaused = false;
 		wakeLoop();
 		return;
 	}

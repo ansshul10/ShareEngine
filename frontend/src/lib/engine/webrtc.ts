@@ -10,10 +10,10 @@ const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
 const CHANNELS_PER_PC = 2; // 2 unordered channels per PC across 2-3 independent UDP/DTLS/SCTP associations
 const WAN_CHANNEL_BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB native wakeup on WAN/P2P
 const LAN_CHANNEL_BUFFER_LOW_THRESHOLD = 1536 * 1024; // 1.5 MB wakeup threshold on LOCAL LAN
-const PC_SLOT_MAX_BUFFERED = 5 * 1024 * 1024; // Per-PC 5 MB isolation ceiling
-const PC_SLOT_HEADROOM_CAP = 5.5 * 1024 * 1024; // Per-PC headroom cap (~16.5 MB total across 3 PCs)
+const PC_SLOT_MAX_BUFFERED = 6 * 1024 * 1024; // Per-PC 6 MB isolation ceiling
+const PC_SLOT_HEADROOM_CAP = 7 * 1024 * 1024; // Per-PC headroom cap (21 MB across 3 PCs / 14 MB across 2 PCs)
 const LAN_STATS_POLL_MS = 600;
-const LAN_CHUNK_LADDER = [96 * 1024, 128 * 1024, 240 * 1024] as const;
+const LAN_CHUNK_LADDER = [128 * 1024, 192 * 1024, 240 * 1024] as const;
 
 let cachedIceServers: RTCIceServer[] | null = null;
 let cachedIceExpiresAt = 0;
@@ -70,6 +70,7 @@ export interface WebRtcCallbacks {
 	sendSignal: (msg: Record<string, unknown>) => void;
 	onRouteDetected?: (route: 'LOCAL LAN' | 'P2P DIRECT') => void;
 	onBinaryChunk?: (buffer: ArrayBuffer) => void;
+	onControlText?: (text: string) => void;
 	onDisconnect?: () => void;
 }
 
@@ -156,8 +157,16 @@ export class WebRtcTransport implements ChunkTransport {
 			const state = pc.connectionState;
 			if (state === 'connected') {
 				void this.inspectSelectedRoute(pc);
-			} else if (state === 'failed' || state === 'disconnected' || state === 'closed') {
+			} else if (state === 'failed' || state === 'closed') {
 				this.markSlotFailed(slot);
+			} else if (state === 'disconnected') {
+				// Allow transient Wi-Fi micro-disconnects ~1.2s to self-recover before failing the PC slot
+				setTimeout(() => {
+					if (this.closed || slot.failed) return;
+					if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+						this.markSlotFailed(slot);
+					}
+				}, 1200);
 			}
 		};
 
@@ -345,23 +354,24 @@ export class WebRtcTransport implements ChunkTransport {
 			let nextChunkBytes = this.recommendedChunkBytes;
 
 			const throughputDropped =
-				this.emaThroughputBps > 5 * 1024 * 1024 &&
-				totalBuffered >= 4 * 1024 * 1024 &&
-				intervalBps < this.emaThroughputBps * 0.7;
+				this.emaThroughputBps > 15 * 1024 * 1024 &&
+				totalBuffered >= 6 * 1024 * 1024 &&
+				intervalBps > 2 * 1024 * 1024 &&
+				intervalBps < this.emaThroughputBps * 0.55;
 
-			if ((maxRttSec > 0.005 || throughputDropped) && this.stepDownCooldown === 0) {
+			if ((maxRttSec > 0.025 || throughputDropped) && this.stepDownCooldown === 0) {
 				this.cleanRttStreak = 0;
 				if (ladderIdx > 0) {
 					nextChunkBytes = LAN_CHUNK_LADDER[ladderIdx - 1];
 					this.stepDownCooldown = 1;
 				}
-			} else if (maxRttSec > 0 && maxRttSec < 0.003 && !throughputDropped) {
+			} else if (maxRttSec > 0 && maxRttSec < 0.018 && !throughputDropped) {
 				this.cleanRttStreak++;
 				if (this.cleanRttStreak >= 2 && ladderIdx < LAN_CHUNK_LADDER.length - 1) {
 					nextChunkBytes = LAN_CHUNK_LADDER[ladderIdx + 1];
 					this.cleanRttStreak = 0;
 				}
-			} else if (maxRttSec >= 0.003) {
+			} else if (maxRttSec >= 0.018) {
 				this.cleanRttStreak = 0;
 			}
 
@@ -413,6 +423,8 @@ export class WebRtcTransport implements ChunkTransport {
 			if (this.closed) return;
 			if (event.data instanceof ArrayBuffer) {
 				this.callbacks.onBinaryChunk?.(event.data);
+			} else if (typeof event.data === 'string') {
+				this.callbacks.onControlText?.(event.data);
 			} else if (event.data instanceof Blob) {
 				void event.data.arrayBuffer().then((buf) => {
 					if (!this.closed) this.callbacks.onBinaryChunk?.(buf);
@@ -652,6 +664,23 @@ export class WebRtcTransport implements ChunkTransport {
 		}
 		this.cursor++;
 		chosen.send(buffer);
+	}
+
+	sendControlText(text: string): boolean {
+		const open = this.getOpenChannels();
+		if (open.length === 0) return false;
+		let chosen = open[0];
+		for (let i = 1; i < open.length; i++) {
+			if (open[i].bufferedAmount < chosen.bufferedAmount) {
+				chosen = open[i];
+			}
+		}
+		try {
+			chosen.send(text);
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	getAvailableHeadroomBytes(): number {

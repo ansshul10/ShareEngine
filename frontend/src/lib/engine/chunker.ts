@@ -32,11 +32,18 @@ function getTransportMaxPlainChunkBytes(transport: ChunkTransport): number {
 	return Math.max(16 * 1024, Math.min(routeCap, peerCap));
 }
 
+export type WorkerControllerCmd =
+	| { type: 'pause' | 'resume' }
+	| { type: 'set_speed_cap'; mbps: number }
+	| { type: 'flow_control'; remotePaused: boolean; remoteMaxMbps: number | null };
+
 export class TransferController {
 	private _paused = false;
+	private _remotePaused = false;
 	private _speedCapMBps = 0;
+	private _remoteMaxMbps: number | null = null;
 	private listeners = new Set<() => void>();
-	private workerHooks = new Set<(cmd: { type: 'pause' | 'resume' | 'set_speed_cap'; mbps?: number }) => void>();
+	private workerHooks = new Set<(cmd: WorkerControllerCmd) => void>();
 	private bucketBytes = 0;
 	private lastRefillTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
@@ -44,8 +51,23 @@ export class TransferController {
 		return this._paused;
 	}
 
+	get remotePaused(): boolean {
+		return this._remotePaused;
+	}
+
 	get speedCapMBps(): number {
 		return this._speedCapMBps;
+	}
+
+	get remoteMaxMbps(): number | null {
+		return this._remoteMaxMbps;
+	}
+
+	get effectiveCapMBps(): number {
+		if (this._speedCapMBps > 0 && this._remoteMaxMbps && this._remoteMaxMbps > 0) {
+			return Math.min(this._speedCapMBps, this._remoteMaxMbps);
+		}
+		return this._speedCapMBps > 0 ? this._speedCapMBps : (this._remoteMaxMbps ?? 0);
 	}
 
 	pause(): void {
@@ -70,9 +92,28 @@ export class TransferController {
 		this.notify();
 	}
 
-	attachWorkerHook(
-		fn: (cmd: { type: 'pause' | 'resume' | 'set_speed_cap'; mbps?: number }) => void
-	): () => void {
+	setRemoteFlowControl(opts: { paused?: boolean; maxMbps?: number | null }): void {
+		const nextPaused = Boolean(opts.paused);
+		const nextMaxMbps =
+			typeof opts.maxMbps === 'number' && opts.maxMbps > 0 ? opts.maxMbps : null;
+		if (nextPaused === this._remotePaused && nextMaxMbps === this._remoteMaxMbps) {
+			return;
+		}
+		this._remotePaused = nextPaused;
+		this._remoteMaxMbps = nextMaxMbps;
+		this.lastRefillTime = performance.now();
+		this.bucketBytes = 0;
+		for (const hook of this.workerHooks) {
+			hook({
+				type: 'flow_control',
+				remotePaused: this._remotePaused,
+				remoteMaxMbps: this._remoteMaxMbps
+			});
+		}
+		this.notify();
+	}
+
+	attachWorkerHook(fn: (cmd: WorkerControllerCmd) => void): () => void {
 		this.workerHooks.add(fn);
 		return () => this.workerHooks.delete(fn);
 	}
@@ -87,7 +128,7 @@ export class TransferController {
 	}
 
 	async waitIfPaused(signal?: AbortSignal): Promise<void> {
-		while (this._paused) {
+		while (this._paused || this._remotePaused) {
 			if (signal?.aborted) {
 				throw new DOMException('Transfer aborted', 'AbortError');
 			}
@@ -111,11 +152,11 @@ export class TransferController {
 	}
 
 	async consumeBandwidth(bytes: number, signal?: AbortSignal): Promise<void> {
-		while (this._speedCapMBps > 0 && !this._paused) {
+		while (this.effectiveCapMBps > 0 && !this._paused && !this._remotePaused) {
 			if (signal?.aborted) {
 				throw new DOMException('Transfer aborted', 'AbortError');
 			}
-			const limitBps = this._speedCapMBps * 1024 * 1024;
+			const limitBps = this.effectiveCapMBps * 1024 * 1024;
 			const bucketMax = Math.max(limitBps * 0.5, P2P_MAX_CHUNK_SIZE);
 			const now = performance.now();
 			const elapsed = Math.max(0, (now - this.lastRefillTime) / 1000);
@@ -507,13 +548,26 @@ export async function streamFileEncryptedViaWorker(
 		if (controller) {
 			detachHook = controller.attachWorkerHook((cmd) => {
 				if (cmd.type === 'set_speed_cap') {
-					worker.postMessage({ type: 'set_speed_cap', mbps: cmd.mbps ?? 0 });
+					worker.postMessage({ type: 'set_speed_cap', mbps: cmd.mbps });
+				} else if (cmd.type === 'flow_control') {
+					worker.postMessage({
+						type: 'flow_control',
+						remotePaused: cmd.remotePaused,
+						remoteMaxMbps: cmd.remoteMaxMbps
+					});
 				} else {
 					worker.postMessage({ type: cmd.type });
 				}
 			});
 			if (controller.paused) {
 				worker.postMessage({ type: 'pause' });
+			}
+			if (controller.remotePaused || controller.remoteMaxMbps) {
+				worker.postMessage({
+					type: 'flow_control',
+					remotePaused: controller.remotePaused,
+					remoteMaxMbps: controller.remoteMaxMbps
+				});
 			}
 		}
 
@@ -525,12 +579,12 @@ export async function streamFileEncryptedViaWorker(
 			const poolCount = transport.getPoolCount?.() ?? 3;
 			const lowThresh =
 				route === 'LOCAL LAN'
-					? (poolCount <= 2 ? 7 * 1024 * 1024 : 10 * 1024 * 1024)
+					? (poolCount <= 2 ? 9 * 1024 * 1024 : 14 * 1024 * 1024)
 					: LOW_WATER_MARK;
 			if (
 				activeWaitPollTimer &&
 				(bufferedAmount <= lowThresh ||
-					(availableHeadroomBytes !== null && availableHeadroomBytes >= 3 * 1024 * 1024))
+					(availableHeadroomBytes !== null && availableHeadroomBytes >= 3.5 * 1024 * 1024))
 			) {
 				stopActiveWaitPoll();
 			}
@@ -725,6 +779,8 @@ export async function streamFileEncryptedViaWorker(
 				startOffset,
 				highestHashedChunk,
 				speedCapMBps: controller?.speedCapMBps ?? 0,
+				remotePaused: controller?.remotePaused ?? false,
+				remoteMaxMbps: controller?.remoteMaxMbps ?? null,
 				activeRoute: transport.getActiveRoute(),
 				bufferedAmount: transport.getBufferedAmount(),
 				maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport),

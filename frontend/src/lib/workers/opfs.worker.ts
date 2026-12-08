@@ -43,7 +43,8 @@ interface WorkerScope {
 const workerSelf = self as unknown as WorkerScope;
 
 const VERIFY_SLAB_BYTES = 4 * 1024 * 1024;
-const MAX_RING_BYTES = 28 * 1024 * 1024;
+const MAX_RING_BYTES = 32 * 1024 * 1024;
+const STALE_GAP_FLUSH_MS = 120;
 const IS_MOBILE_WORKER =
 	typeof navigator !== 'undefined' &&
 	/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
@@ -72,6 +73,14 @@ let ringQueuedBytes = 0;
 const pendingRingChunks = new Map<number, Uint8Array>();
 const spilledRanges: ByteRange[] = [];
 let scratchSlab: Uint8Array | null = null;
+let gapFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearGapTimer(): void {
+	if (gapFlushTimer) {
+		clearTimeout(gapFlushTimer);
+		gapFlushTimer = null;
+	}
+}
 
 function getScratchSlab(): Uint8Array {
 	if (!scratchSlab) {
@@ -81,6 +90,7 @@ function getScratchSlab(): Uint8Array {
 }
 
 function resetRingState(startOffset = 0): void {
+	clearGapTimer();
 	pendingRingChunks.clear();
 	spilledRanges.length = 0;
 	nextContiguousOffset = Math.max(0, startOffset);
@@ -239,6 +249,39 @@ function findLongestContiguousRun(): { start: number; bytes: number } | null {
 	return { start: bestStart, bytes: bestBytes };
 }
 
+function scheduleGapFlush(): void {
+	if (gapFlushTimer || pendingRingChunks.size === 0 || !syncHandle) return;
+	const scheduledGen = activeGeneration;
+	gapFlushTimer = setTimeout(() => {
+		gapFlushTimer = null;
+		if (!syncHandle || scheduledGen !== activeGeneration || pendingRingChunks.size === 0) {
+			return;
+		}
+		try {
+			fastForwardContiguousOffset();
+			const headBytes = measureContiguousFrom(nextContiguousOffset);
+			if (headBytes > 0) {
+				flushRunFrom(nextContiguousOffset, MAX_SLAB_BYTES, false);
+			} else {
+				const longest = findLongestContiguousRun();
+				if (longest && longest.bytes > 0) {
+					flushRunFrom(longest.start, Math.min(longest.bytes, MAX_SLAB_BYTES), true);
+				}
+			}
+		} catch (err) {
+			workerSelf.postMessage({
+				type: 'error',
+				id: 0,
+				message: err instanceof Error ? err.message : 'OPFS gap flush failed.'
+			});
+			return;
+		}
+		if (pendingRingChunks.size > 0) {
+			scheduleGapFlush();
+		}
+	}, STALE_GAP_FLUSH_MS);
+}
+
 function enqueueRingChunk(offset: number, bytes: Uint8Array): void {
 	if (bytes.byteLength === 0) return;
 
@@ -257,7 +300,7 @@ function enqueueRingChunk(offset: number, bytes: Uint8Array): void {
 		if (flushed === 0) break;
 	}
 
-	// 2. Bounded RAM spill safety: never let out-of-order gaps grow past MAX_RING_BYTES (28 MB)
+	// 2. Bounded RAM spill safety: never let out-of-order gaps grow past MAX_RING_BYTES (32 MB)
 	while (ringQueuedBytes >= MAX_RING_BYTES) {
 		const headBytes = measureContiguousFrom(nextContiguousOffset);
 		if (headBytes > 0) {
@@ -268,9 +311,16 @@ function enqueueRingChunk(offset: number, bytes: Uint8Array): void {
 		if (!longest || longest.bytes <= 0) break;
 		flushRunFrom(longest.start, Math.min(longest.bytes, MAX_SLAB_BYTES), true);
 	}
+
+	if (pendingRingChunks.size > 0) {
+		scheduleGapFlush();
+	} else {
+		clearGapTimer();
+	}
 }
 
 function flushAllPendingRingWrites(): void {
+	clearGapTimer();
 	if (!syncHandle || pendingRingChunks.size === 0) {
 		fastForwardContiguousOffset();
 		return;
