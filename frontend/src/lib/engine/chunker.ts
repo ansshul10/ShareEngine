@@ -519,6 +519,7 @@ export async function streamFileEncryptedViaWorker(
 
 	let detachHook: (() => void) | null = null;
 	let pollTimer: ReturnType<typeof setInterval> | null = null;
+	let safetyPollTimer: ReturnType<typeof setInterval> | null = null;
 	let activeWaitPollTimer: ReturnType<typeof setInterval> | null = null;
 
 	return new Promise((resolve, reject) => {
@@ -534,6 +535,10 @@ export async function streamFileEncryptedViaWorker(
 			if (pollTimer) {
 				clearInterval(pollTimer);
 				pollTimer = null;
+			}
+			if (safetyPollTimer) {
+				clearInterval(safetyPollTimer);
+				safetyPollTimer = null;
 			}
 			transport.setBufferLowListener?.(null);
 			detachHook?.();
@@ -673,6 +678,12 @@ export async function streamFileEncryptedViaWorker(
 
 		if (typeof transport.setBufferLowListener === 'function') {
 			transport.setBufferLowListener(pushTransportState);
+			// Gentle 250ms missed-wakeup safety net if a browser/WebKit omits onbufferedamountlow
+			safetyPollTimer = setInterval(() => {
+				if (!settled && !activeWaitPollTimer && transport.getBufferedAmount() > 0) {
+					pushTransportState();
+				}
+			}, 250);
 		} else {
 			// Fallback lightweight poll ONLY for transports without native onbufferedamountlow (WebSocket / WebTransport)
 			pollTimer = setInterval(pushTransportState, 50);

@@ -1252,7 +1252,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 					const bps = (windowBytes / elapsedMs) * 1000;
 					if (
 						bps > THROUGHPUT_SCALE_THRESHOLD_BPS &&
-						getEffectiveBufferedAmount() <= HIGH_WATER_MARK &&
+						!bpPaused &&
 						chunkSize < effectiveCeiling
 					) {
 						chunkSize = Math.min(chunkSize * 2, effectiveCeiling);

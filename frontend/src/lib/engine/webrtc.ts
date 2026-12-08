@@ -5,6 +5,11 @@ import {
 	signDtlsBindProof,
 	verifyDtlsBindProof
 } from '#lib/engine/crypto.ts';
+import {
+	classifyIceRoute,
+	extractSrflxIp,
+	type IceCandidateLike
+} from '#lib/engine/lanDetect.ts';
 import type { ActiveRoute } from '#lib/stores/room.svelte.ts';
 
 const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
@@ -193,6 +198,8 @@ export class WebRtcTransport implements ChunkTransport {
 	private stepDownCooldown = 0;
 	private dtlsAuthKey: CryptoKey | null = null;
 	private requireDtlsBound = false;
+	private localSrflxIps = new Set<string>();
+	private remoteSrflxIps = new Set<string>();
 
 	constructor(
 		role: 'sender' | 'receiver',
@@ -296,6 +303,10 @@ export class WebRtcTransport implements ChunkTransport {
 		pc.onicecandidate = (event) => {
 			if (!event.candidate || this.closed || slot.failed) return;
 			const candJson = event.candidate.toJSON();
+			const localSrflx = extractSrflxIp(candJson as IceCandidateLike);
+			if (localSrflx) {
+				this.localSrflxIps.add(localSrflx);
+			}
 			if (isVirtualOrLinkLocalCandidate(candJson)) {
 				if (slot.hasPrimaryLanCandidate) {
 					return;
@@ -544,14 +555,21 @@ export class WebRtcTransport implements ChunkTransport {
 		}
 	}
 
-	private startLanStatsPoller(): void {
-		if (this.detectedRoute !== 'LOCAL LAN' || this.closed || this.statsTimer) {
+	private hasMatchingPublicNatIp(): boolean {
+		for (const ip of this.localSrflxIps) {
+			if (this.remoteSrflxIps.has(ip)) return true;
+		}
+		return false;
+	}
+
+	private startStatsPoller(): void {
+		if (this.closed || this.statsTimer) {
 			return;
 		}
 		this.lastStatsAt = performance.now();
 		this.lastStatsBytesSent = 0;
 		this.statsTimer = setInterval(() => {
-			void this.sampleLanStats();
+			void this.sampleStats();
 		}, LAN_STATS_POLL_MS);
 	}
 
@@ -572,15 +590,15 @@ export class WebRtcTransport implements ChunkTransport {
 		return this.waitForDtlsBinding(1200);
 	}
 
-	private stopLanStatsPoller(): void {
+	private stopStatsPoller(): void {
 		if (this.statsTimer) {
 			clearInterval(this.statsTimer);
 			this.statsTimer = null;
 		}
 	}
 
-	private async sampleLanStats(): Promise<void> {
-		if (this.closed || this.detectedRoute !== 'LOCAL LAN') {
+	private async sampleStats(): Promise<void> {
+		if (this.closed) {
 			return;
 		}
 		try {
@@ -692,6 +710,7 @@ export class WebRtcTransport implements ChunkTransport {
 			const totalHeadroom = this.getAvailableHeadroomBytes();
 
 			if (
+				this.detectedRoute === 'LOCAL LAN' &&
 				this.role === 'sender' &&
 				intervalBps > 120 * 1024 * 1024 &&
 				this.poolSize < this.maxLanPoolSize &&
@@ -705,7 +724,9 @@ export class WebRtcTransport implements ChunkTransport {
 				networkType:
 					netTypes.size > 0
 						? Array.from(netTypes).join('+').toUpperCase()
-						: 'LAN HOST',
+						: this.detectedRoute === 'LOCAL LAN'
+							? 'LAN HOST'
+							: 'P2P ICE',
 				activePcs: activeSlots.length,
 				chunkBytes: this.getRecommendedChunkBytes(),
 				rttMs: Math.round(maxRttSec * 1000 * 10) / 10,
@@ -717,7 +738,9 @@ export class WebRtcTransport implements ChunkTransport {
 				minSlotBufferedBytes: Number.isFinite(minSlotBuf) ? minSlotBuf : 0
 			});
 
-			if (this.role !== 'sender' || dtSec < 0.2 || deltaBytes === 0) return;
+			if (this.detectedRoute !== 'LOCAL LAN' || this.role !== 'sender' || dtSec < 0.2 || deltaBytes === 0) {
+				return;
+			}
 			if (this.stepDownCooldown > 0) this.stepDownCooldown--;
 
 			const currentIdx = LAN_CHUNK_LADDER.indexOf(
@@ -885,6 +908,10 @@ export class WebRtcTransport implements ChunkTransport {
 
 	async addIceCandidate(candidate: RTCIceCandidateInit, pcIndex = 0): Promise<void> {
 		if (this.closed) return;
+		const remoteSrflx = extractSrflxIp(candidate as IceCandidateLike);
+		if (remoteSrflx) {
+			this.remoteSrflxIps.add(remoteSrflx);
+		}
 		const slot = this.role === 'receiver' ? this.getOrCreateSlot(pcIndex) : this.peers.get(pcIndex);
 		if (!slot || slot.failed) return;
 		if (!slot.remoteDescSet) {
@@ -938,7 +965,13 @@ export class WebRtcTransport implements ChunkTransport {
 			let selectedPair: Record<string, unknown> | null = null;
 
 			stats.forEach((report) => {
-				if (report.type === 'transport' && report.selectedCandidatePairId) {
+				if (report.type === 'local-candidate') {
+					const ip = extractSrflxIp(report as IceCandidateLike);
+					if (ip) this.localSrflxIps.add(ip);
+				} else if (report.type === 'remote-candidate') {
+					const ip = extractSrflxIp(report as IceCandidateLike);
+					if (ip) this.remoteSrflxIps.add(ip);
+				} else if (report.type === 'transport' && report.selectedCandidatePairId) {
 					const pair = stats.get(report.selectedCandidatePairId) as
 						| Record<string, unknown>
 						| undefined;
@@ -976,8 +1009,11 @@ export class WebRtcTransport implements ChunkTransport {
 
 			const localType = local?.candidateType;
 			const remoteType = remote?.candidateType;
-			const nextRoute: 'LOCAL LAN' | 'P2P DIRECT' =
-				localType === 'host' && remoteType === 'host' ? 'LOCAL LAN' : 'P2P DIRECT';
+			const nextRoute = classifyIceRoute({
+				localType,
+				remoteType,
+				samePublicNat: this.hasMatchingPublicNatIp()
+			});
 
 			if (nextRoute === 'LOCAL LAN') {
 				this.auditSlotNetworkParity();
@@ -992,10 +1028,8 @@ export class WebRtcTransport implements ChunkTransport {
 					if (this.role === 'sender' && this.poolSize < initialLanTarget) {
 						this.expandPoolTo(initialLanTarget);
 					}
-					this.startLanStatsPoller();
-				} else {
-					this.stopLanStatsPoller();
 				}
+				this.startStatsPoller();
 				this.callbacks.onRouteDetected?.(nextRoute);
 				if (!this.closed) {
 					this.bufferLowListener?.();
@@ -1191,7 +1225,7 @@ export class WebRtcTransport implements ChunkTransport {
 
 	close(): void {
 		this.closed = true;
-		this.stopLanStatsPoller();
+		this.stopStatsPoller();
 		this.bufferLowListener = null;
 		for (const resolve of this.openWaiters.splice(0)) {
 			resolve();

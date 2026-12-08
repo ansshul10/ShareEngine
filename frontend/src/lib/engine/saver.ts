@@ -118,6 +118,9 @@ export class DiskSaver {
 	private opfsNextId = 1;
 	private swPort: MessagePort | null = null;
 	private swIframe: HTMLIFrameElement | null = null;
+	private swUnackedBytes = 0;
+	private swCancelled = false;
+	private swFlowHandler: ((unackedBytes: number) => void) | null = null;
 	private blobParts: Uint8Array<ArrayBuffer>[] = [];
 	private writeQueue: Uint8Array[] = [];
 	private writeQueuedBytes = 0;
@@ -183,6 +186,10 @@ export class DiskSaver {
 
 	setWorkerErrorHandler(handler: ((message: string) => void) | null): void {
 		this.workerErrorHandler = handler;
+	}
+
+	setSwFlowHandler(handler: ((unackedBytes: number) => void) | null): void {
+		this.swFlowHandler = handler;
 	}
 
 	setOpfsStartOffset(startOffset: number, generation?: number): void {
@@ -549,6 +556,8 @@ export class DiskSaver {
 		}
 		this.writable = null;
 		this.swPort = null;
+		this.swUnackedBytes = 0;
+		this.swCancelled = false;
 		this.opfsMainWritable = null;
 		this.opfsTempName = null;
 
@@ -594,18 +603,35 @@ export class DiskSaver {
 		if (sw && typeof MessageChannel !== 'undefined') {
 			const channel = new MessageChannel();
 			const urlPath = `/__shareengine_stream/${crypto.randomUUID()}`;
+			this.swCancelled = false;
+			this.swUnackedBytes = 0;
+			let ackResolved = false;
 			const ackPromise = new Promise<void>((resolve) => {
 				const timer = setTimeout(() => {
-					channel.port1.onmessage = null;
-					resolve();
+					if (!ackResolved) {
+						ackResolved = true;
+						resolve();
+					}
 				}, 2000);
 				channel.port1.onmessage = (
-					event: MessageEvent<{ type?: string; ok?: boolean }>
+					event: MessageEvent<{ type?: string; ok?: boolean; bytes?: number }>
 				) => {
-					if (event.data?.type === 'ack' && event.data?.ok) {
+					const data = event.data;
+					if (!data) return;
+					if (data.type === 'ack' && data.ok && !ackResolved) {
+						ackResolved = true;
 						clearTimeout(timer);
-						channel.port1.onmessage = null;
 						resolve();
+						return;
+					}
+					if (data.type === 'sw_ack' && typeof data.bytes === 'number') {
+						this.swUnackedBytes = Math.max(0, this.swUnackedBytes - data.bytes);
+						this.swFlowHandler?.(this.swUnackedBytes);
+						return;
+					}
+					if (data.type === 'cancelled') {
+						this.swCancelled = true;
+						this.workerErrorHandler?.('Browser download stream was cancelled or interrupted.');
 					}
 				};
 			});
@@ -649,10 +675,17 @@ export class DiskSaver {
 		}
 
 		if (this.mode === 'sw-stream') {
-			if (!this.swPort) {
-				throw new Error('Service Worker download stream is not open.');
+			if (this.swCancelled || !this.swPort) {
+				throw new Error(
+					this.swCancelled
+						? 'Browser download stream was cancelled or interrupted.'
+						: 'Service Worker download stream is not open.'
+				);
 			}
+			const chunkBytes = chunk.byteLength;
+			this.swUnackedBytes += chunkBytes;
 			this.swPort.postMessage({ type: 'chunk', buffer: chunk }, [chunk]);
+			this.swFlowHandler?.(this.swUnackedBytes);
 			return;
 		}
 
@@ -768,6 +801,9 @@ export class DiskSaver {
 		this.opfsWriteAckHandler = null;
 		this.directIngestAckHandler = null;
 		this.workerErrorHandler = null;
+		this.swFlowHandler = null;
+		this.swUnackedBytes = 0;
+		this.swCancelled = false;
 		this.writeQueue = [];
 		this.writeQueuedBytes = 0;
 		if (this.rxIngressWorker) {

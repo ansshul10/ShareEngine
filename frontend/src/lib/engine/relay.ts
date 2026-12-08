@@ -170,6 +170,7 @@ class SpeedTracker {
 	private initialBytes = 0;
 	private lastSampleTime = 0;
 	private lastSampleBytes = 0;
+	private lastAdvanceAt = 0;
 	private smoothedBytesPerSec = 0;
 
 	start(initialBytes = 0): void {
@@ -178,6 +179,7 @@ class SpeedTracker {
 		this.initialBytes = initialBytes;
 		this.lastSampleTime = now;
 		this.lastSampleBytes = initialBytes;
+		this.lastAdvanceAt = now;
 		this.smoothedBytesPerSec = 0;
 	}
 
@@ -185,6 +187,10 @@ class SpeedTracker {
 		const now = performance.now();
 		const elapsedSec = Math.max((now - this.startTime) / 1000, 0.001);
 		transferStore.elapsedSeconds = Math.floor(elapsedSec);
+
+		if (totalBytes > this.lastSampleBytes) {
+			this.lastAdvanceAt = now;
+		}
 
 		const deltaMs = now - this.lastSampleTime;
 		const isComplete = fileSize > 0 && totalBytes >= fileSize;
@@ -214,6 +220,29 @@ class SpeedTracker {
 			transferStore.etaSeconds = Math.ceil(
 				(fileSize - totalBytes) / this.smoothedBytesPerSec
 			);
+		}
+	}
+
+	tickIdle(totalBytes: number, fileSize: number): void {
+		if (this.startTime === 0) return;
+		const now = performance.now();
+		const elapsedSec = Math.max((now - this.startTime) / 1000, 0.001);
+		transferStore.elapsedSeconds = Math.floor(elapsedSec);
+
+		if (totalBytes > this.lastSampleBytes || (fileSize > 0 && totalBytes >= fileSize)) {
+			this.update(totalBytes, fileSize);
+			return;
+		}
+
+		const idleMs = now - this.lastAdvanceAt;
+		if (idleMs >= 3000) {
+			this.smoothedBytesPerSec = 0;
+			transferStore.speedMBps = 0;
+			transferStore.etaSeconds = null;
+		} else if (idleMs >= 1500 && this.smoothedBytesPerSec > 0) {
+			this.smoothedBytesPerSec *= 0.4;
+			transferStore.speedMBps =
+				Math.round((this.smoothedBytesPerSec / (1024 * 1024)) * 10) / 10;
 		}
 	}
 }
@@ -336,6 +365,8 @@ const RX_PAUSE_RESUME_WATERMARK = 128;
 const RX_WRITE_COALESCE_BYTES = 2 * 1024 * 1024; // 2 MB coalesced disk + BLAKE3 batching (4 MB on LAN)
 const DIRECT_OPFS_PAUSE_BYTES = 96 * 1024 * 1024; // Emergency OPFS backlog ceiling (prevents mobile OOM without speed-capping LAN)
 const DIRECT_OPFS_RESUME_BYTES = 52 * 1024 * 1024; // Safely > MAX_RING_BYTES (32 MB) so unlimited rate resumes immediately
+const SW_STREAM_PAUSE_BYTES = 32 * 1024 * 1024; // Service Worker ReadableStream backpressure watermark
+const SW_STREAM_RESUME_BYTES = 12 * 1024 * 1024;
 let rxFileGeneration = 0;
 let opfsFileGeneration = 0;
 let rxDirectOpfsMode = false;
@@ -345,6 +376,7 @@ let directRxPendingLengths = new Map<number, number>();
 let directRxContiguousBytes = 0;
 let directOpfsUnflushedBytes = 0;
 let directOpfsPaused = false;
+let swStreamPaused = false;
 let activeRelayRxWorker: Worker | null = null;
 let rxDrainRunning = false;
 let rxDrainRequested = false;
@@ -1385,6 +1417,51 @@ function openSenderSocket(
 		}
 		speed.start(startOffset);
 
+		let lastWatchdogBytes =
+			payload.kind === 'queue' ? transferStore.queueBytesCompleted : transferStore.bytesTransferred;
+		let lastWatchdogAdvanceAt = performance.now();
+		const senderWatchdogTimer = setInterval(() => {
+			if (abortController.signal.aborted || sessionId !== activeSessionId || myRunId !== streamRunId) {
+				return;
+			}
+			const curBytes =
+				payload.kind === 'queue' ? transferStore.queueBytesCompleted : transferStore.bytesTransferred;
+			const targetTotal =
+				payload.kind === 'queue' ? transferStore.queueTotalBytes : transferStore.fileSize;
+			speed.tickIdle(curBytes, targetTotal);
+
+			if (
+				curBytes !== lastWatchdogBytes ||
+				transferController.paused ||
+				transferController.remotePaused ||
+				roomStore.status !== 'transferring'
+			) {
+				lastWatchdogBytes = curBytes;
+				lastWatchdogAdvanceAt = performance.now();
+				return;
+			}
+
+			// Recover automatically if WebRTC SCTP stays silently wedged for 15s without ICE disconnect
+			if (
+				!roomStore.stealthMode &&
+				!roomStore.swarmMode &&
+				activeRtc &&
+				wire.isOpen() &&
+				performance.now() - lastWatchdogAdvanceAt >= 15_000
+			) {
+				lastWatchdogAdvanceAt = performance.now();
+				activeRtc.close();
+				activeRtc = null;
+				roomStore.stealthMode = true;
+				roomStore.dtlsNativeActive = false;
+				roomStore.activeRoute = wire.getActiveRoute();
+				streamRunId++;
+				isStreaming = false;
+				abortController.abort();
+				sendSignal({ type: 'route_selected', route: roomStore.activeRoute });
+			}
+		}, 1000);
+
 		try {
 			const transport = await prepareSenderTransport(abortController, myRunId);
 			if (!transport) return;
@@ -1694,6 +1771,7 @@ function openSenderSocket(
 				roomStore.resumeFromChunk = transferStore.chunksTransferred;
 			}
 		} finally {
+			clearInterval(senderWatchdogTimer);
 			if (myRunId === streamRunId) {
 				isStreaming = false;
 				transferController.setRemoteFlowControl({ paused: false, maxMbps: null });
@@ -2347,7 +2425,9 @@ function openReceiverSocket(
 	};
 
 	let flowControlSeq = 0;
+	let effectiveRxPauseSent = false;
 	const sendFlowControl = (opts: { maxMbps: number | null; paused: boolean }) => {
+		effectiveRxPauseSent = opts.paused;
 		const payload = {
 			type: 'flow_pace',
 			seq: ++flowControlSeq,
@@ -2360,11 +2440,20 @@ function openReceiverSocket(
 		sendSignal(payload);
 	};
 
+	const publishCombinedFlowPause = () => {
+		const wantPaused = directOpfsPaused || rxPausedByBackpressure || swStreamPaused;
+		if (wantPaused !== effectiveRxPauseSent) {
+			sendFlowControl({ maxMbps: null, paused: wantPaused });
+		}
+	};
+
 	const resetFlowControlState = (notifyPeer: boolean) => {
 		directOpfsUnflushedBytes = 0;
-		const hadFlowRestriction = directOpfsPaused || rxPausedByBackpressure;
+		const hadFlowRestriction =
+			effectiveRxPauseSent || directOpfsPaused || rxPausedByBackpressure || swStreamPaused;
 		directOpfsPaused = false;
 		rxPausedByBackpressure = false;
+		swStreamPaused = false;
 		if (notifyPeer && hadFlowRestriction) {
 			sendFlowControl({ maxMbps: null, paused: false });
 		}
@@ -2373,11 +2462,19 @@ function openReceiverSocket(
 	const syncDirectOpfsFlowControl = () => {
 		if (!directOpfsPaused && directOpfsUnflushedBytes >= DIRECT_OPFS_PAUSE_BYTES) {
 			directOpfsPaused = true;
-			sendFlowControl({ maxMbps: null, paused: true });
 		} else if (directOpfsPaused && directOpfsUnflushedBytes < DIRECT_OPFS_RESUME_BYTES) {
 			directOpfsPaused = false;
-			sendFlowControl({ maxMbps: null, paused: false });
 		}
+		publishCombinedFlowPause();
+	};
+
+	const syncSwStreamFlowControl = (unackedBytes: number) => {
+		if (!swStreamPaused && unackedBytes >= SW_STREAM_PAUSE_BYTES) {
+			swStreamPaused = true;
+		} else if (swStreamPaused && unackedBytes < SW_STREAM_RESUME_BYTES) {
+			swStreamPaused = false;
+		}
+		publishCombinedFlowPause();
 	};
 
 	triggerVisibilityReconnect = () => {
@@ -2455,15 +2552,22 @@ function openReceiverSocket(
 				await activeSaver.finish();
 				activeSaver.setWriteAckHandler(null);
 				activeSaver.setDirectIngestAckHandler(null);
+				activeSaver.setSwFlowHandler(null);
 				activeSaver.setWorkerErrorHandler(null);
 				activeCryptoPool?.clearOpfsPorts();
 				activeCryptoPool?.setDirectRxAckHandler(null);
 				directOpfsUnflushedBytes = 0;
 				directOpfsPaused = false;
+				swStreamPaused = false;
+				effectiveRxPauseSent = false;
 			} else {
 				if (activeSaver) {
 					await activeSaver.finish();
+					activeSaver.setSwFlowHandler(null);
+					activeSaver.setWorkerErrorHandler(null);
 				}
+				swStreamPaused = false;
+				effectiveRxPauseSent = false;
 				if (activeCryptoPool) {
 					digest = await activeCryptoPool.digestHash();
 				}
@@ -2537,11 +2641,14 @@ function openReceiverSocket(
 		stopRelayRxWorker();
 		activeSaver?.setWriteAckHandler(null);
 		activeSaver?.setDirectIngestAckHandler(null);
+		activeSaver?.setSwFlowHandler(null);
 		activeSaver?.setWorkerErrorHandler(null);
 		activeCryptoPool?.clearOpfsPorts();
 		activeCryptoPool?.setDirectRxAckHandler(null);
 		directOpfsUnflushedBytes = 0;
 		directOpfsPaused = false;
+		swStreamPaused = false;
+		effectiveRxPauseSent = false;
 		await activeSaver?.abort();
 		stopMobileKeepAlive();
 		await releaseWakeLock();
@@ -2594,13 +2701,19 @@ function openReceiverSocket(
 
 		resetFlowControlState(true);
 
+		if (activeSaver) {
+			activeSaver.setWorkerErrorHandler((errMsg) => {
+				void handleRxError(new Error(errMsg));
+			});
+			activeSaver.setSwFlowHandler(
+				activeSaver.activeMode === 'sw-stream' ? syncSwStreamFlowControl : null
+			);
+		}
+
 		if (canDirect && activeCryptoPool && activeSaver) {
 			rxDirectOpfsMode = true;
 			directRxPendingLengths.clear();
 			directRxContiguousBytes = 0;
-			activeSaver.setWorkerErrorHandler((errMsg) => {
-				void handleRxError(new Error(errMsg));
-			});
 			activeSaver.setWriteAckHandler((bytesWritten, ackGen, tel) => {
 				if (rxFailed || sessionId !== activeSessionId || ackGen !== opfsFileGeneration) {
 					return;
@@ -2800,7 +2913,7 @@ function openReceiverSocket(
 
 		if (rxPausedByBackpressure && pendingRxChunks.size <= RX_PAUSE_RESUME_WATERMARK) {
 			rxPausedByBackpressure = false;
-			sendFlowControl({ maxMbps: null, paused: false });
+			publishCombinedFlowPause();
 		}
 
 		if (pendingRxChunks.size > 0) {
@@ -2931,9 +3044,10 @@ function openReceiverSocket(
 				) {
 					if (!rxPausedByBackpressure) {
 						rxPausedByBackpressure = true;
-						sendFlowControl({ maxMbps: null, paused: true });
+						publishCombinedFlowPause();
 					}
-					if (chunkIndex >= nextWriteIndex + MAX_PENDING_RX_CHUNKS) {
+					// Only drop ahead-of-window chunks in Swarm mode (has gap recovery); in 1-to-1 reliable streams keep every chunk
+					if (roomStore.swarmMode && chunkIndex >= nextWriteIndex + MAX_PENDING_RX_CHUNKS) {
 						scheduleSwarmGapRecovery();
 						return;
 					}
@@ -2976,6 +3090,8 @@ function openReceiverSocket(
 		syncRxUiProgress(true);
 		const switchedFromP2p = !roomStore.stealthMode;
 		roomStore.stealthMode = true;
+		roomStore.dtlsNativeActive = false;
+		receiverDtlsNativeArmed = false;
 		const relayRoute = wire.getActiveRoute();
 		roomStore.activeRoute = relayRoute;
 		activeSaver?.setWriteBatchBytes(2 * 1024 * 1024);
@@ -3133,6 +3249,58 @@ function openReceiverSocket(
 
 		return pendingRtcPromise;
 	};
+
+	let rxWatchdogBytes = 0;
+	let rxWatchdogAdvanceAt = performance.now();
+	const rxWatchdogTimer = setInterval(() => {
+		if (
+			rxFailed ||
+			sessionId !== activeSessionId ||
+			roomStore.status === 'done' ||
+			roomStore.status === 'error'
+		) {
+			clearInterval(rxWatchdogTimer);
+			return;
+		}
+		if (!rxDownloadStarted || roomStore.status !== 'transferring') {
+			rxWatchdogAdvanceAt = performance.now();
+			return;
+		}
+		syncRxUiProgress(false);
+		const curBytes = rxQueueActive
+			? transferStore.queueBytesCompleted
+			: transferStore.bytesTransferred;
+		const totalTarget = rxQueueActive
+			? Math.max(transferStore.queueTotalBytes, curBytes)
+			: Math.max(transferStore.fileSize, curBytes);
+		speed.tickIdle(curBytes, totalTarget);
+
+		if (curBytes !== rxWatchdogBytes || transferStore.isPaused) {
+			rxWatchdogBytes = curBytes;
+			rxWatchdogAdvanceAt = performance.now();
+			return;
+		}
+
+		// Auto-clear stuck non-direct backpressure flag if reorder map already drained below low watermark
+		if (rxPausedByBackpressure && pendingRxChunks.size <= RX_PAUSE_RESUME_WATERMARK) {
+			rxPausedByBackpressure = false;
+			publishCombinedFlowPause();
+		}
+
+		if (
+			!roomStore.stealthMode &&
+			!roomStore.swarmMode &&
+			activeRtc &&
+			!directOpfsPaused &&
+			!rxPausedByBackpressure &&
+			!swStreamPaused &&
+			wire.isOpen() &&
+			performance.now() - rxWatchdogAdvanceAt >= 15_000
+		) {
+			rxWatchdogAdvanceAt = performance.now();
+			fallbackToRelayAndResume();
+		}
+	}, 1000);
 
 	wire.onopen = () => {
 		if (activeWire !== wire || sessionId !== activeSessionId) return;
@@ -3599,6 +3767,7 @@ function openReceiverSocket(
 	};
 
 	wire.onclose = () => {
+		clearInterval(rxWatchdogTimer);
 		if (activeWire !== wire || sessionId !== activeSessionId) return;
 		activeWire = null;
 		clearHeartbeatTimer();

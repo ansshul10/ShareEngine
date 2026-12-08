@@ -10,17 +10,18 @@ import {
 	decodeRawLanFrame
 } from '#lib/engine/wireFrame.ts';
 import {
+	deriveDtlsBindAuthKey,
+	extractDtlsFingerprint,
+	signDtlsBindProof,
+	verifyDtlsBindProof,
 	generatePqKeyPair,
 	encapsulatePqSecret,
 	decapsulatePqSecret,
 	deriveSignalingKey,
 	sealSignalingPayload,
-	unsealSignalingPayload,
-	deriveDtlsBindAuthKey,
-	extractDtlsFingerprint,
-	signDtlsBindProof,
-	verifyDtlsBindProof
+	unsealSignalingPayload
 } from '#lib/engine/crypto.ts';
+import { classifyIceRoute, extractSrflxIp } from '#lib/engine/lanDetect.ts';
 
 test('v3.0 13B DTLS-Native frame encoding/decoding preserves >4GB offsets and rejects bad flags', () => {
 	assert.equal(RAW_LAN_HEADER_LENGTH, 13);
@@ -197,5 +198,58 @@ test('v3.0 in-flight contiguous BLAKE3 matches partial-spill + tail readback equ
 	}
 	const hybridDigest = hybridHasher.digest('hex');
 	assert.equal(hybridDigest, expectedOneShot);
+});
+
+test('v3.0 LAN detection matches same public NAT srflx IPs for iOS mDNS/hairpin peers', () => {
+	assert.equal(
+		extractSrflxIp({
+			candidate:
+				'candidate:12345 1 udp 1686052607 27.60.8.188 54321 typ srflx raddr 192.168.1.40 rport 54321'
+		}),
+		'27.60.8.188'
+	);
+	assert.equal(
+		extractSrflxIp({ candidateType: 'srflx', address: '27.60.8.188' }),
+		'27.60.8.188'
+	);
+	// Rejects private, loopback, mDNS .local, and non-srflx candidates
+	assert.equal(extractSrflxIp({ candidateType: 'srflx', address: '192.168.1.5' }), null);
+	assert.equal(extractSrflxIp({ candidateType: 'srflx', address: 'abc.local' }), null);
+	assert.equal(
+		extractSrflxIp({
+			candidate: 'candidate:1 1 udp 2122260223 127.0.0.1 9999 typ srflx raddr 0.0.0.0 rport 0'
+		}),
+		null
+	);
+	assert.equal(
+		extractSrflxIp({
+			candidate: 'candidate:1 1 udp 2122260223 27.60.8.188 9999 typ host'
+		}),
+		null
+	);
+
+	// Direct host+host => LOCAL LAN
+	assert.equal(
+		classifyIceRoute({ localType: 'host', remoteType: 'host', samePublicNat: false }),
+		'LOCAL LAN'
+	);
+	// iOS hairpin prflx/srflx with matching public NAT => LOCAL LAN
+	assert.equal(
+		classifyIceRoute({ localType: 'prflx', remoteType: 'srflx', samePublicNat: true }),
+		'LOCAL LAN'
+	);
+	assert.equal(
+		classifyIceRoute({ localType: 'host', remoteType: 'prflx', samePublicNat: true }),
+		'LOCAL LAN'
+	);
+	// Relayed TURN or mismatched WAN peers remain P2P DIRECT
+	assert.equal(
+		classifyIceRoute({ localType: 'relay', remoteType: 'srflx', samePublicNat: true }),
+		'P2P DIRECT'
+	);
+	assert.equal(
+		classifyIceRoute({ localType: 'srflx', remoteType: 'srflx', samePublicNat: false }),
+		'P2P DIRECT'
+	);
 });
 

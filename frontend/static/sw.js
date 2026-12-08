@@ -116,28 +116,59 @@ self.addEventListener('message', (event) => {
 	const port = event.ports && event.ports[0];
 	if (!port) return;
 
-	const stream = new ReadableStream({
-		start(controller) {
-			port.onmessage = (msgEvent) => {
-				const payload = msgEvent.data;
-				if (!payload) return;
-
-				if (payload.type === 'chunk' && payload.buffer) {
-					controller.enqueue(new Uint8Array(payload.buffer));
-				} else if (payload.type === 'end') {
-					controller.close();
-					port.close();
-				} else if (payload.type === 'abort') {
-					controller.error(new Error('Stream aborted'));
-					port.close();
-				}
-			};
-		},
-		cancel() {
-			port.postMessage({ type: 'cancelled' });
-			port.close();
+	let deferredAckBytes = 0;
+	let streamClosed = false;
+	const flushSwAck = (ctrl) => {
+		if (streamClosed || deferredAckBytes <= 0) return;
+		if (ctrl.desiredSize === null || ctrl.desiredSize > 0) {
+			const ack = deferredAckBytes;
+			deferredAckBytes = 0;
+			try {
+				port.postMessage({ type: 'sw_ack', bytes: ack });
+			} catch {
+				// Ignore if port already closed
+			}
 		}
-	});
+	};
+
+	const stream = new ReadableStream(
+		{
+			start(controller) {
+				port.onmessage = (msgEvent) => {
+					const payload = msgEvent.data;
+					if (!payload || streamClosed) return;
+
+					if (payload.type === 'chunk' && payload.buffer) {
+						const view = new Uint8Array(payload.buffer);
+						controller.enqueue(view);
+						deferredAckBytes += view.byteLength;
+						flushSwAck(controller);
+					} else if (payload.type === 'end') {
+						streamClosed = true;
+						controller.close();
+						port.close();
+					} else if (payload.type === 'abort') {
+						streamClosed = true;
+						controller.error(new Error('Stream aborted'));
+						port.close();
+					}
+				};
+			},
+			pull(controller) {
+				flushSwAck(controller);
+			},
+			cancel() {
+				streamClosed = true;
+				try {
+					port.postMessage({ type: 'cancelled' });
+					port.close();
+				} catch {
+					// Ignore closed port errors on cancel
+				}
+			}
+		},
+		new ByteLengthQueuingStrategy({ highWaterMark: 4 * 1024 * 1024 })
+	);
 
 	const safeName = String(data.fileName || 'download.bin').replace(/["\\\r\n]/g, '_');
 	const encodedName = encodeURIComponent(data.fileName || 'download.bin');

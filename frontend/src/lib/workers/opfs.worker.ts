@@ -526,6 +526,14 @@ function scheduleGapFlush(resetTimer = false): void {
 	}, STALE_GAP_FLUSH_MS);
 }
 
+function reportWorkerError(err: unknown, id = 0, fallback = 'OPFS worker operation failed.'): void {
+	workerSelf.postMessage({
+		type: 'error',
+		id,
+		message: err instanceof Error ? err.message : fallback
+	});
+}
+
 let ringDrainChain: Promise<void> = Promise.resolve();
 
 function enqueueRingChunkSync(offset: number, entry: PendingRingEntry): void {
@@ -576,36 +584,40 @@ function enqueueRingChunkSync(offset: number, entry: PendingRingEntry): void {
 	}
 
 	// Desktop worker-offloaded FileSystemWritableFileStream path (16 MB coalesced writes)
-	ringDrainChain = ringDrainChain.then(async () => {
-		let flushedAny = false;
-		while (measureContiguousFrom(nextContiguousOffset) >= flushTargetBytes) {
-			const flushed = await flushRunAsyncWritable(nextContiguousOffset, flushTargetBytes, false);
-			if (flushed === 0) break;
-			flushedAny = true;
-		}
-		while (ringQueuedBytes >= MAX_RING_BYTES) {
-			const headBytes = measureContiguousFrom(nextContiguousOffset);
-			if (headBytes > 0) {
-				const flushed = await flushRunAsyncWritable(nextContiguousOffset, MAX_SLAB_BYTES, false);
-				if (flushed > 0) flushedAny = true;
-				continue;
+	ringDrainChain = ringDrainChain
+		.then(async () => {
+			let flushedAny = false;
+			while (measureContiguousFrom(nextContiguousOffset) >= flushTargetBytes) {
+				const flushed = await flushRunAsyncWritable(nextContiguousOffset, flushTargetBytes, false);
+				if (flushed === 0) break;
+				flushedAny = true;
 			}
-			const longest = findLongestContiguousRun();
-			if (!longest || longest.bytes <= 0) break;
-			const flushed = await flushRunAsyncWritable(
-				longest.start,
-				Math.min(longest.bytes, MAX_SLAB_BYTES),
-				true
-			);
-			if (flushed > 0) flushedAny = true;
-			else break;
-		}
-		if (pendingRingChunks.size > 0) {
-			scheduleGapFlush(flushedAny);
-		} else {
-			clearGapTimer();
-		}
-	});
+			while (ringQueuedBytes >= MAX_RING_BYTES) {
+				const headBytes = measureContiguousFrom(nextContiguousOffset);
+				if (headBytes > 0) {
+					const flushed = await flushRunAsyncWritable(nextContiguousOffset, MAX_SLAB_BYTES, false);
+					if (flushed > 0) flushedAny = true;
+					continue;
+				}
+				const longest = findLongestContiguousRun();
+				if (!longest || longest.bytes <= 0) break;
+				const flushed = await flushRunAsyncWritable(
+					longest.start,
+					Math.min(longest.bytes, MAX_SLAB_BYTES),
+					true
+				);
+				if (flushed > 0) flushedAny = true;
+				else break;
+			}
+			if (pendingRingChunks.size > 0) {
+				scheduleGapFlush(flushedAny);
+			} else {
+				clearGapTimer();
+			}
+		})
+		.catch((err) => {
+			reportWorkerError(err, 0, 'Async disk ring flush failed.');
+		});
 }
 
 function drainSabSlotsPass(): number {
@@ -663,6 +675,8 @@ async function runRxSabConsumerLoop(): Promise<void> {
 				await new Promise((r) => setTimeout(r, 0));
 			}
 		}
+	} catch (err) {
+		reportWorkerError(err, 0, 'OPFS RX ring consumer failed (storage quota or disk I/O error).');
 	} finally {
 		rxSabLoopRunning = false;
 	}
