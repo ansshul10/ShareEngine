@@ -1,11 +1,11 @@
 /* ShareEngine Enterprise Service Worker
- * - Versioned App Shell Cache (shareengine-app-v3.0.0)
+ * - Versioned App Shell Cache (shareengine-app-v3.0.1)
  * - Virtual Streaming Downloads (/__shareengine_stream/* + REGISTER_STREAM ACK)
  * - OS Share Target Interception (POST /share-target + CLAIM_SHARED_PAYLOAD)
  * - Graceful SKIP_WAITING update lifecycle & COOP/COEP header parity
  */
 
-const CACHE_NAME = 'shareengine-app-v3.0.0';
+const CACHE_NAME = 'shareengine-app-v3.0.1';
 const PRECACHE_URLS = [
 	'/offline.html',
 	'/manifest.json',

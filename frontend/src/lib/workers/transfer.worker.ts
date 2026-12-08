@@ -12,10 +12,10 @@ const P2P_MAX_CHUNK_SIZE = 240 * 1024;
 const LAN_MAX_CHUNK_SIZE = 512 * 1024;
 const HIGH_WATER_MARK = 8 * 1024 * 1024;
 const LOW_WATER_MARK = 4 * 1024 * 1024;
-const LAN_DESKTOP_HIGH_WATER_MARK = 36 * 1024 * 1024;
-const LAN_DESKTOP_LOW_WATER_MARK = 24 * 1024 * 1024;
-const LAN_MOBILE_HIGH_WATER_MARK = 18 * 1024 * 1024;
-const LAN_MOBILE_LOW_WATER_MARK = 12 * 1024 * 1024;
+const LAN_DESKTOP_HIGH_WATER_MARK = 15 * 1024 * 1024;
+const LAN_DESKTOP_LOW_WATER_MARK = 11 * 1024 * 1024;
+const LAN_MOBILE_HIGH_WATER_MARK = 10 * 1024 * 1024;
+const LAN_MOBILE_LOW_WATER_MARK = 7 * 1024 * 1024;
 const BATCH_FLUSH_TARGET_BYTES = Math.round(1.5 * 1024 * 1024);
 const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024;
 const THROUGHPUT_SCALE_WINDOW_MS = 400;
@@ -540,7 +540,6 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			if (availableHeadroomBytes < Math.max(512 * 1024, chunkSize)) {
 				return 'headroom';
 			}
-			return 'none';
 		}
 		return mainBufferedAmount > high ? 'water' : 'none';
 	};
@@ -553,13 +552,14 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				drainMode = 'none';
 			}
 		} else if (drainMode === 'headroom') {
-			const resumeHeadroom = poolCount <= 2 ? 2 * 1024 * 1024 : 3 * 1024 * 1024;
-			const { low } = getActiveWatermarks();
+			const resumeHeadroom = poolCount <= 2 ? 4 * 1024 * 1024 : 5 * 1024 * 1024;
+			const { high, low } = getActiveWatermarks();
 			if (
-				activeRoute !== 'LOCAL LAN' ||
-				availableHeadroomBytes === null ||
-				availableHeadroomBytes >= resumeHeadroom ||
-				mainBufferedAmount <= low
+				(activeRoute !== 'LOCAL LAN' ||
+					availableHeadroomBytes === null ||
+					availableHeadroomBytes >= resumeHeadroom ||
+					mainBufferedAmount <= low) &&
+				mainBufferedAmount <= high
 			) {
 				drainMode = 'none';
 			}
@@ -948,6 +948,9 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				}
 
 				mainBufferedAmount += item.buffer.byteLength;
+				if (availableHeadroomBytes !== null) {
+					availableHeadroomBytes = Math.max(0, availableHeadroomBytes - item.buffer.byteLength);
+				}
 				outBatchBytes += item.buffer.byteLength;
 				outBatch.push({
 					chunkIndex: item.chunkIndex,
@@ -1084,6 +1087,9 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				totalPlainBytesSent = Math.max(totalPlainBytesSent, offsetPos + plainLen);
 				windowBytes += plainLen;
 				mainBufferedAmount += frameLen;
+				if (availableHeadroomBytes !== null) {
+					availableHeadroomBytes = Math.max(0, availableHeadroomBytes - frameLen);
+				}
 				statsChunks++;
 				maybeEmitStats(false);
 				return 'sent';
@@ -1107,6 +1113,9 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			totalPlainBytesSent = Math.max(totalPlainBytesSent, offsetPos + plainLen);
 			windowBytes += plainLen;
 			mainBufferedAmount += frameLen;
+			if (availableHeadroomBytes !== null) {
+				availableHeadroomBytes = Math.max(0, availableHeadroomBytes - frameLen);
+			}
 			outBatchBytes += frameLen;
 			outBatch.push({
 				chunkIndex: cIdx,

@@ -72,8 +72,8 @@ const IS_MOBILE_WORKER =
 	typeof navigator !== 'undefined' &&
 	/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 const MAX_RING_BYTES = IS_MOBILE_WORKER ? 32 * 1024 * 1024 : 48 * 1024 * 1024;
-const MAX_SLAB_BYTES = IS_MOBILE_WORKER ? 8 * 1024 * 1024 : 16 * 1024 * 1024;
-const DEFAULT_FLUSH_TARGET_BYTES = IS_MOBILE_WORKER ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
+const MAX_SLAB_BYTES = 8 * 1024 * 1024;
+const DEFAULT_FLUSH_TARGET_BYTES = 4 * 1024 * 1024;
 
 interface ByteRange {
 	start: number;
@@ -228,6 +228,10 @@ function writeSyncBuffer(buffer: ArrayBuffer, atOffset: number): void {
 	writeSyncView(new Uint8Array(buffer), atOffset, false);
 }
 
+async function waitAllWritableFlushed(): Promise<void> {
+	await Promise.all([writableQueue, writableSlabPromises[0], writableSlabPromises[1]]);
+}
+
 function scheduleAsyncWritableWrite(
 	slabIndex: number,
 	len: number,
@@ -236,7 +240,8 @@ function scheduleAsyncWritableWrite(
 ): Promise<void> {
 	const slabs = getWritablePingSlabs();
 	const view = slabs[slabIndex].subarray(0, len);
-	const writePromise = writableQueue.then(async () => {
+	// Pipeline up to 2 concurrent FileSystemWritableFileStream writes across alternating ping-pong slabs
+	const writePromise = (async () => {
 		if (!writableStream || gen !== activeGeneration) return;
 		const t0 = performance.now();
 		await writableStream.write({
@@ -248,9 +253,10 @@ function scheduleAsyncWritableWrite(
 		const endPos = atOffset + len;
 		if (endPos > maxWrittenEnd) maxWrittenEnd = endPos;
 		emitWriteAck(len);
+	})();
+	writableSlabPromises[slabIndex] = writePromise.catch((err) => {
+		reportWorkerError(err, 0, 'Async FileSystemWritable write failed.');
 	});
-	writableQueue = writePromise.catch(() => {});
-	writableSlabPromises[slabIndex] = writePromise;
 	return writePromise;
 }
 
@@ -699,7 +705,7 @@ async function flushAllPendingRingWrites(): Promise<void> {
 	await ringDrainChain;
 	if ((!syncHandle && !writableStream) || pendingRingChunks.size === 0) {
 		fastForwardContiguousOffset();
-		await writableQueue;
+		await waitAllWritableFlushed();
 		return;
 	}
 	while (pendingRingChunks.size > 0) {
@@ -720,7 +726,7 @@ async function flushAllPendingRingWrites(): Promise<void> {
 			await flushRunAsyncWritable(sorted[0], MAX_SLAB_BYTES, true);
 		}
 	}
-	await writableQueue;
+	await waitAllWritableFlushed();
 	spilledRanges.length = 0;
 }
 
@@ -1027,7 +1033,7 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 					typeof msg.fileSize === 'number' && msg.fileSize >= 0 ? msg.fileSize : handleSize;
 			} else if (activeFsHandle) {
 				if (writableStream) {
-					await writableQueue;
+					await waitAllWritableFlushed();
 					await writableStream.close();
 					writableStream = null;
 				}
@@ -1113,7 +1119,7 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 				syncHandle = null;
 			}
 			if (writableStream) {
-				await writableQueue;
+				await waitAllWritableFlushed();
 				await writableStream.close();
 				writableStream = null;
 			}

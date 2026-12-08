@@ -18,14 +18,14 @@ const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
 ];
 
 const CHANNELS_PER_PC = 2; // 2 unordered channels per PC across parallel UDP/DTLS/SCTP associations
-const MAX_LAN_POOL_SIZE = 6;
+const MAX_LAN_POOL_SIZE = 3;
 const WAN_CHANNEL_BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB native wakeup on WAN/P2P
-// 1.5 MB per-channel threshold keeps continuous C++ onbufferedamountlow wakeups well before 5 MB cap fills
+// 1.5 MB per-channel threshold on 3.5 MB/channel keeps continuous C++ onbufferedamountlow wakeups (~2 MB drain)
 const LAN_CHANNEL_BUFFER_LOW_THRESHOLD = Math.round(1.5 * 1024 * 1024);
 const WAN_PC_SLOT_MAX_BUFFERED = 5 * 1024 * 1024;
 const WAN_PC_SLOT_HEADROOM_CAP = 5 * 1024 * 1024;
-const LAN_PC_SLOT_MAX_BUFFERED = Math.round(9.5 * 1024 * 1024);
-const LAN_PC_SLOT_HEADROOM_CAP = 10 * 1024 * 1024; // Keeps 6 MB safety margin under Chromium's 16 MiB dcsctp limit
+const LAN_PC_SLOT_MAX_BUFFERED = 6 * 1024 * 1024;
+const LAN_PC_SLOT_HEADROOM_CAP = 7 * 1024 * 1024; // Proven v2.3.2 headroom cap across 3 PCs (~21 MB total window)
 const LAN_STATS_POLL_MS = 500;
 const LAN_CHUNK_LADDER = [128 * 1024, 192 * 1024, 240 * 1024] as const;
 const DTLS_BIND_PREFIX = '__se_dtls_bind:';
@@ -68,15 +68,8 @@ function detectEnvironment(): { isMobile: boolean; isSafari: boolean; cores: num
 }
 
 export function getLocalDeviceCapabilities(): PeerCapabilities {
-	const { isMobile, isSafari, cores } = detectEnvironment();
-	let maxPcs = 3;
-	if (isSafari) {
-		maxPcs = 2;
-	} else if (isMobile) {
-		maxPcs = cores >= 6 ? 3 : 2;
-	} else {
-		maxPcs = cores >= 6 ? 6 : 3;
-	}
+	const { isMobile, isSafari } = detectEnvironment();
+	const maxPcs = isMobile || isSafari ? 2 : 3;
 	const sab =
 		typeof self !== 'undefined' &&
 		Boolean((self as { crossOriginIsolated?: boolean }).crossOriginIsolated);
@@ -89,13 +82,12 @@ export function getLocalDeviceCapabilities(): PeerCapabilities {
 }
 
 /**
- * Bootstrap parallel RTCPeerConnection count (3 PCs / 6 channels on Desktop, 2 on Mobile/Safari);
- * dynamically scales up to 4 -> 6 PCs (Desktop) or 3 (Android Chrome) once LOCAL LAN is confirmed.
+ * Fixed proven parallel RTCPeerConnection pool (3 PCs / 6 channels on Desktop, 2 on Mobile/Safari);
+ * avoids mid-handshake expansion races and Wi-Fi CSMA/CA collision stalls.
  */
 export function getRecommendedWebRtcPoolSize(): number {
-	const { isMobile, isSafari, cores } = detectEnvironment();
-	if (isMobile || isSafari) return 2;
-	return cores >= 4 ? 3 : 2;
+	const { isMobile, isSafari } = detectEnvironment();
+	return isMobile || isSafari ? 2 : 3;
 }
 
 /**
@@ -352,12 +344,14 @@ export class WebRtcTransport implements ChunkTransport {
 			if (state === 'connected') {
 				void this.inspectSelectedRoute(pc);
 			} else if (state === 'failed' || state === 'closed') {
-				this.markSlotFailed(slot);
+				this.markSlotFailed(slot, true);
 			} else if (state === 'disconnected') {
 				setTimeout(() => {
 					if (this.closed || slot.failed) return;
-					if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-						this.markSlotFailed(slot);
+					if (pc.connectionState === 'disconnected') {
+						this.markSlotFailed(slot, false);
+					} else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+						this.markSlotFailed(slot, true);
 					}
 				}, 1200);
 			}
@@ -366,7 +360,7 @@ export class WebRtcTransport implements ChunkTransport {
 		pc.oniceconnectionstatechange = () => {
 			if (this.closed || slot.failed) return;
 			if (pc.iceConnectionState === 'failed') {
-				this.markSlotFailed(slot);
+				this.markSlotFailed(slot, true);
 			}
 		};
 
@@ -385,32 +379,7 @@ export class WebRtcTransport implements ChunkTransport {
 		return slot;
 	}
 
-	private expandPoolTo(targetSize: number): void {
-		if (this.role !== 'sender' || this.closed || this.detectedRoute !== 'LOCAL LAN') {
-			return;
-		}
-		const target = Math.max(this.poolSize, Math.min(this.maxLanPoolSize, Math.floor(targetSize)));
-		if (target <= this.poolSize) return;
-		const addedSlots: PeerSlot[] = [];
-		for (let i = this.poolSize; i < target; i++) {
-			if (!this.peers.has(i)) {
-				addedSlots.push(this.getOrCreateSlot(i));
-			}
-		}
-		this.poolSize = target;
-		for (const slot of addedSlots) {
-			void this.startOfferForSlot(slot);
-		}
-	}
-
-	private markSlotFailed(slot: PeerSlot): void {
-		if (slot.failed || this.closed) return;
-		slot.failed = true;
-		if (slot.virtualFlushTimer) {
-			clearTimeout(slot.virtualFlushTimer);
-			slot.virtualFlushTimer = null;
-		}
-		slot.deferredVirtualCandidates = [];
+	private finalizeSlotTeardown(slot: PeerSlot): void {
 		for (const dc of slot.channels) {
 			dc.onopen = null;
 			dc.onmessage = null;
@@ -427,6 +396,48 @@ export class WebRtcTransport implements ChunkTransport {
 			slot.pc.close();
 		} catch {
 			// ignore
+		}
+	}
+
+	private markSlotFailed(slot: PeerSlot, fatal = false): void {
+		if (slot.failed || this.closed) return;
+		slot.failed = true;
+		if (slot.virtualFlushTimer) {
+			clearTimeout(slot.virtualFlushTimer);
+			slot.virtualFlushTimer = null;
+		}
+		slot.deferredVirtualCandidates = [];
+
+		const pcFatal =
+			fatal ||
+			slot.pc.connectionState === 'failed' ||
+			slot.pc.connectionState === 'closed';
+		const hasBufferedData = slot.channels.some(
+			(dc) => dc.readyState === 'open' && dc.bufferedAmount > 0
+		);
+
+		if (!pcFatal && hasBufferedData) {
+			// Allow already-queued in-flight chunks to finish draining before closing DataChannels
+			const deadline = performance.now() + 3000;
+			const drainAndClose = () => {
+				if (this.closed) return;
+				const stillOpenAndBuffered = slot.channels.some(
+					(dc) => dc.readyState === 'open' && dc.bufferedAmount > 0
+				);
+				if (
+					!stillOpenAndBuffered ||
+					slot.pc.connectionState === 'failed' ||
+					slot.pc.connectionState === 'closed' ||
+					performance.now() >= deadline
+				) {
+					this.finalizeSlotTeardown(slot);
+					return;
+				}
+				setTimeout(drainAndClose, 25);
+			};
+			setTimeout(drainAndClose, 25);
+		} else {
+			this.finalizeSlotTeardown(slot);
 		}
 
 		const hasRemainingHealthy = Array.from(this.peers.values()).some((s) => !s.failed);
@@ -536,7 +547,7 @@ export class WebRtcTransport implements ChunkTransport {
 			const expectedReceiver =
 				this.role === 'sender' ? slot.remoteFingerprint : slot.localFingerprint;
 			if (payload.fpSender !== expectedSender || payload.fpReceiver !== expectedReceiver) {
-				this.markSlotFailed(slot);
+				this.markSlotFailed(slot, true);
 				return;
 			}
 			const ok = await verifyDtlsBindProof(
@@ -547,7 +558,7 @@ export class WebRtcTransport implements ChunkTransport {
 				payload.mac
 			);
 			if (!ok) {
-				this.markSlotFailed(slot);
+				this.markSlotFailed(slot, true);
 				return;
 			}
 			slot.dtlsBound = true;
@@ -710,16 +721,6 @@ export class WebRtcTransport implements ChunkTransport {
 			const intervalBps = dtSec >= 0.2 ? deltaBytes / dtSec : 0;
 			const totalBuffered = this.getBufferedAmount();
 			const totalHeadroom = this.getAvailableHeadroomBytes();
-
-			if (
-				this.detectedRoute === 'LOCAL LAN' &&
-				this.role === 'sender' &&
-				intervalBps > 120 * 1024 * 1024 &&
-				this.poolSize < this.maxLanPoolSize &&
-				totalBuffered >= activeSlots.length * LAN_PC_SLOT_HEADROOM_CAP * 0.5
-			) {
-				this.expandPoolTo(Math.min(6, this.maxLanPoolSize));
-			}
 
 			this.callbacks.onStatsTelemetry?.({
 				dtlsCipher: dtlsCipher || 'DTLS-AES-GCM',
@@ -1024,13 +1025,6 @@ export class WebRtcTransport implements ChunkTransport {
 			if (nextRoute !== this.detectedRoute || this.isOpen()) {
 				this.detectedRoute = nextRoute;
 				this.applyChannelLowThresholds();
-				if (nextRoute === 'LOCAL LAN') {
-					// Dynamically scale initial 2 PCs -> 4 (Desktop) or 3 (Android flagship) on LOCAL LAN
-					const initialLanTarget = Math.min(4, this.maxLanPoolSize);
-					if (this.role === 'sender' && this.poolSize < initialLanTarget) {
-						this.expandPoolTo(initialLanTarget);
-					}
-				}
 				this.startStatsPoller();
 				this.callbacks.onRouteDetected?.(nextRoute);
 				if (!this.closed) {

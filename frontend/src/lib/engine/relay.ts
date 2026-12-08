@@ -364,8 +364,12 @@ let activeTextKeyRaw: ArrayBuffer | null = null;
 const MAX_PENDING_RX_CHUNKS = 512;
 const RX_PAUSE_RESUME_WATERMARK = 128;
 const RX_WRITE_COALESCE_BYTES = 2 * 1024 * 1024; // 2 MB coalesced disk + BLAKE3 batching (4 MB on LAN)
-const DIRECT_OPFS_PAUSE_BYTES = 96 * 1024 * 1024; // Emergency OPFS backlog ceiling (prevents mobile OOM without speed-capping LAN)
-const DIRECT_OPFS_RESUME_BYTES = 52 * 1024 * 1024; // Safely > MAX_RING_BYTES (32 MB) so unlimited rate resumes immediately
+const IS_MOBILE_RX =
+	typeof navigator !== 'undefined' &&
+	/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+// Thresholds stay below rxSab 240 KB LAN capacity (18.75 MB Mobile / 30 MB Desktop) so flow_pace fires proactively
+const DIRECT_OPFS_PAUSE_BYTES = (IS_MOBILE_RX ? 14 : 24) * 1024 * 1024;
+const DIRECT_OPFS_RESUME_BYTES = (IS_MOBILE_RX ? 6 : 10) * 1024 * 1024;
 const SW_STREAM_PAUSE_BYTES = 32 * 1024 * 1024; // Service Worker ReadableStream backpressure watermark
 const SW_STREAM_RESUME_BYTES = 12 * 1024 * 1024;
 let rxFileGeneration = 0;
@@ -375,6 +379,8 @@ let directRxInFlight = 0;
 let rxFinalizing = false;
 let directRxPendingLengths = new Map<number, number>();
 let directRxContiguousBytes = 0;
+let rxContiguousBytes = 0;
+let totalUniqueRxBytes = 0;
 let directOpfsUnflushedBytes = 0;
 let directOpfsPaused = false;
 let swStreamPaused = false;
@@ -712,6 +718,8 @@ export async function stopRelaySession(silent = false): Promise<void> {
 	rxFinalizing = false;
 	directRxPendingLengths.clear();
 	directRxContiguousBytes = 0;
+	rxContiguousBytes = 0;
+	totalUniqueRxBytes = 0;
 	directOpfsUnflushedBytes = 0;
 	directOpfsPaused = false;
 	rxDrainRunning = false;
@@ -2012,10 +2020,20 @@ function openSenderSocket(
 			transferController.resume();
 			transferStore.isPaused = false;
 		} else if (msg.type === 'file_ready') {
+			if (msg.caps) {
+				remoteCaps = msg.caps;
+				peerCapsKnown = true;
+				resolvePeerCapsWaiters();
+			}
 			if (!msg.file_id || msg.file_id === waitingFileReadyId) {
 				resolveFileReady?.();
 			}
 		} else if (msg.type === 'queue_select' && Array.isArray(msg.file_ids)) {
+			if (msg.caps) {
+				remoteCaps = msg.caps;
+				peerCapsKnown = true;
+				resolvePeerCapsWaiters();
+			}
 			if (!roomStore.swarmMode && classicalSessionKeyRaw) {
 				if (msg.pq_active === true && pqCandidateKeyRaw) {
 					activeTransferKeyRaw = pqCandidateKeyRaw;
@@ -2045,6 +2063,11 @@ function openSenderSocket(
 				void runEncryptedStream(0, 0, msg.file_ids, 0);
 			}
 		} else if (msg.type === 'ready_to_receive') {
+			if (msg.caps) {
+				remoteCaps = msg.caps;
+				peerCapsKnown = true;
+				resolvePeerCapsWaiters();
+			}
 			if (!roomStore.swarmMode && classicalSessionKeyRaw) {
 				if (msg.pq_active === true && pqCandidateKeyRaw) {
 					activeTransferKeyRaw = pqCandidateKeyRaw;
@@ -2293,6 +2316,8 @@ export async function connectReceiverSession(
 	rxFinalizing = false;
 	directRxPendingLengths.clear();
 	directRxContiguousBytes = 0;
+	rxContiguousBytes = 0;
+	totalUniqueRxBytes = 0;
 	directOpfsUnflushedBytes = 0;
 	directOpfsPaused = false;
 	stopRelayRxWorker();
@@ -2430,7 +2455,7 @@ function openReceiverSocket(
 		if (rxPendingUiChunks > 0) {
 			transferStore.lastContiguousChunkIndex = rxPendingContiguousIdx;
 			transferStore.chunksTransferred += rxPendingUiChunks;
-			transferStore.bytesTransferred += rxPendingUiBytes;
+			transferStore.bytesTransferred = Math.max(transferStore.bytesTransferred, totalUniqueRxBytes);
 			if (rxQueueActive) {
 				transferStore.queueBytesCompleted += rxPendingUiBytes;
 			}
@@ -2751,6 +2776,9 @@ function openReceiverSocket(
 		}
 		directRxPendingLengths.set(ack.chunkIndex, ack.byteLength);
 		directOpfsUnflushedBytes += ack.byteLength;
+		totalUniqueRxBytes += ack.byteLength;
+		rxPendingUiChunks++;
+		rxPendingUiBytes += ack.byteLength;
 		syncDirectOpfsFlowControl();
 
 		while (directRxPendingLengths.has(nextWriteIndex)) {
@@ -2759,8 +2787,7 @@ function openReceiverSocket(
 			rxPendingContiguousIdx = nextWriteIndex;
 			nextWriteIndex++;
 			directRxContiguousBytes += len;
-			rxPendingUiChunks++;
-			rxPendingUiBytes += len;
+			rxContiguousBytes += len;
 		}
 		syncRxUiProgress(false);
 		void tryFinalizeIfComplete();
@@ -2964,6 +2991,8 @@ function openReceiverSocket(
 						return;
 					}
 					rxPendingContiguousIdx = batchLastIdx;
+					rxContiguousBytes += batchBytes;
+					totalUniqueRxBytes += batchBytes;
 					rxPendingUiChunks += batchChunks;
 					rxPendingUiBytes += batchBytes;
 					syncRxUiProgress(false);
@@ -3172,6 +3201,14 @@ function openReceiverSocket(
 		activeCryptoPool?.setActiveRoute(relayRoute);
 		startRelayRxWorkerIfNeeded();
 		if (rxDownloadStarted && wire.isOpen() && switchedFromP2p) {
+			if (rxQueueActive) {
+				transferStore.queueBytesCompleted = Math.max(
+					0,
+					transferStore.queueBytesCompleted - Math.max(0, transferStore.bytesTransferred - rxContiguousBytes)
+				);
+			}
+			totalUniqueRxBytes = rxContiguousBytes;
+			transferStore.bytesTransferred = rxContiguousBytes;
 			rxFileGeneration++;
 			rxPipelineInFlight = [];
 			rxDiskWriteTail = Promise.resolve();
@@ -3179,17 +3216,17 @@ function openReceiverSocket(
 			pendingRxChunks.clear();
 			directRxPendingLengths.clear();
 			resetFlowControlState(true);
-			activeSaver?.setOpfsStartOffset(transferStore.bytesTransferred, opfsFileGeneration);
+			activeSaver?.setOpfsStartOffset(rxContiguousBytes, opfsFileGeneration);
 			const resumeChunk = transferStore.lastContiguousChunkIndex + 1;
 			nextWriteIndex = resumeChunk;
 			roomStore.resumeFromChunk = resumeChunk;
 			roomStore.status = 'transferring';
-			speed.start(transferStore.bytesTransferred);
+			speed.start(rxContiguousBytes);
 			sendSignal({ type: 'route_selected', route: relayRoute });
 			sendSignal({
 				type: 'resume_from',
 				chunkIndex: resumeChunk,
-				byteOffset: transferStore.bytesTransferred,
+				byteOffset: rxContiguousBytes,
 				file_id: roomStore.activeFileId ?? undefined
 			});
 		}
@@ -3418,6 +3455,14 @@ function openReceiverSocket(
 
 		if (isReconnect && rxDownloadStarted) {
 			syncRxUiProgress(true);
+			if (rxQueueActive) {
+				transferStore.queueBytesCompleted = Math.max(
+					0,
+					transferStore.queueBytesCompleted - Math.max(0, transferStore.bytesTransferred - rxContiguousBytes)
+				);
+			}
+			totalUniqueRxBytes = rxContiguousBytes;
+			transferStore.bytesTransferred = rxContiguousBytes;
 			rxFileGeneration++;
 			rxPipelineInFlight = [];
 			rxDiskWriteTail = Promise.resolve();
@@ -3425,12 +3470,12 @@ function openReceiverSocket(
 			pendingRxChunks.clear();
 			directRxPendingLengths.clear();
 			resetFlowControlState(true);
-			activeSaver?.setOpfsStartOffset(transferStore.bytesTransferred, opfsFileGeneration);
+			activeSaver?.setOpfsStartOffset(rxContiguousBytes, opfsFileGeneration);
 			const resumeChunk = transferStore.lastContiguousChunkIndex + 1;
 			nextWriteIndex = resumeChunk;
 			roomStore.resumeFromChunk = resumeChunk;
 			roomStore.status = 'transferring';
-			speed.start(transferStore.bytesTransferred);
+			speed.start(rxContiguousBytes);
 			if (
 				!roomStore.swarmMode &&
 				(roomStore.stealthMode ||
@@ -3443,7 +3488,7 @@ function openReceiverSocket(
 			sendSignal({
 				type: 'resume_from',
 				chunkIndex: resumeChunk,
-				byteOffset: transferStore.bytesTransferred,
+				byteOffset: rxContiguousBytes,
 				file_id: roomStore.activeFileId ?? undefined
 			});
 		} else {
@@ -3599,6 +3644,8 @@ function openReceiverSocket(
 				rxFinalizing = false;
 				directRxPendingLengths.clear();
 				directRxContiguousBytes = 0;
+				rxContiguousBytes = 0;
+				totalUniqueRxBytes = 0;
 				rxPendingUiChunks = 0;
 				rxPendingUiBytes = 0;
 				rxPendingContiguousIdx = -1;
@@ -3654,7 +3701,14 @@ function openReceiverSocket(
 					startRelayRxWorkerIfNeeded();
 				}
 
-				sendSignal({ type: 'file_ready', file_id: nextFileId ?? undefined });
+				sendSignal({
+					type: 'file_ready',
+					file_id: nextFileId ?? undefined,
+					caps: {
+						...getLocalDeviceCapabilities(),
+						dtlsNative: Boolean(activeSaver?.supportsDirectOpfs && !activePreviewer)
+					}
+				});
 			});
 		} else if (msg.type === 'pq_ciphertext' && msg.pq_ciphertext && rxPqKeyPair && classicalSessionKeyRaw) {
 			try {
@@ -3716,6 +3770,14 @@ function openReceiverSocket(
 			roomStore.peerConnected = true;
 			if (rxDownloadStarted) {
 				syncRxUiProgress(true);
+				if (rxQueueActive) {
+					transferStore.queueBytesCompleted = Math.max(
+						0,
+						transferStore.queueBytesCompleted - Math.max(0, transferStore.bytesTransferred - rxContiguousBytes)
+					);
+				}
+				totalUniqueRxBytes = rxContiguousBytes;
+				transferStore.bytesTransferred = rxContiguousBytes;
 				rxFileGeneration++;
 				rxPipelineInFlight = [];
 				rxDiskWriteTail = Promise.resolve();
@@ -3723,14 +3785,14 @@ function openReceiverSocket(
 				pendingRxChunks.clear();
 				directRxPendingLengths.clear();
 				resetFlowControlState(true);
-				activeSaver?.setOpfsStartOffset(transferStore.bytesTransferred, opfsFileGeneration);
+				activeSaver?.setOpfsStartOffset(rxContiguousBytes, opfsFileGeneration);
 				const resumeChunk = transferStore.lastContiguousChunkIndex + 1;
 				nextWriteIndex = resumeChunk;
 				roomStore.status = 'transferring';
 				sendSignal({
 					type: 'resume_from',
 					chunkIndex: resumeChunk,
-					byteOffset: transferStore.bytesTransferred,
+					byteOffset: rxContiguousBytes,
 					file_id: roomStore.activeFileId ?? undefined
 				});
 			}
@@ -3982,13 +4044,17 @@ export async function beginReceiverDownload(selectedIds?: string[]): Promise<voi
 	}
 	onReceiverDownloadActivated?.();
 	await acquireWakeLock();
+	const receiverCaps = {
+		...getLocalDeviceCapabilities(),
+		dtlsNative: Boolean(activeSaver.supportsDirectOpfs && !activePreviewer)
+	};
 	if (isQueue) {
 		activeWire.sendJson({
 			type: 'queue_select',
 			file_ids: chosenIds,
 			stealth: roomStore.stealthMode,
 			pq_active: roomStore.pqProtected,
-			caps: getLocalDeviceCapabilities(),
+			caps: receiverCaps,
 			dtls_double_lock: roomStore.pqDoubleLock
 		});
 	} else {
@@ -3996,7 +4062,7 @@ export async function beginReceiverDownload(selectedIds?: string[]): Promise<voi
 			type: 'ready_to_receive',
 			stealth: roomStore.stealthMode,
 			pq_active: roomStore.pqProtected,
-			caps: getLocalDeviceCapabilities(),
+			caps: receiverCaps,
 			dtls_double_lock: roomStore.pqDoubleLock
 		});
 	}

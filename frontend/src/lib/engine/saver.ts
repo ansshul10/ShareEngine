@@ -451,7 +451,7 @@ export class DiskSaver {
 				fileHandle: handle,
 				expectedFileSize: fileSize,
 				startOffset: 0,
-				flushTargetBytes: 16 * 1024 * 1024,
+				flushTargetBytes: 4 * 1024 * 1024,
 				generation
 			})) as { supportsDirectSeek?: boolean };
 			this.opfsDirectSeek = Boolean(openRes?.supportsDirectSeek);

@@ -596,8 +596,18 @@ export async function streamFileEncryptedViaWorker(
 		let txChunkCtrl: Int32Array | null = null;
 		let txChunkU8: Uint8Array | null = null;
 		let txChunkReadSlot = 0;
+		let maxReportedPlainBytesSent = startOffset;
 		// Strictly non-shared single reusable 256 KB staging buffer for synchronous dc.send()
 		let dcStaging: Uint8Array<ArrayBuffer> | null = null;
+
+		const computeWireFlushedBytes = (rawTotalPlainBytesSent: number): number => {
+			const flushed = Math.max(0, rawTotalPlainBytesSent - transport.getBufferedAmount());
+			maxReportedPlainBytesSent = Math.max(
+				maxReportedPlainBytesSent,
+				Math.min(file.size, flushed)
+			);
+			return maxReportedPlainBytesSent;
+		};
 
 		const drainSabTxRing = (): number => {
 			if (settled || !txChunkCtrl || !txChunkU8 || !transport.isOpen()) return 0;
@@ -642,11 +652,12 @@ export async function streamFileEncryptedViaWorker(
 			const route = transport.getActiveRoute();
 			const availableHeadroomBytes = transport.getAvailableHeadroomBytes?.() ?? null;
 			const poolCount = transport.getPoolCount?.() ?? 3;
-			const lowThresh =
-				route === 'LOCAL LAN'
-					? (poolCount <= 2 ? 7 * 1024 * 1024 : 11 * 1024 * 1024)
-					: LOW_WATER_MARK;
-			if (activeWaitPollTimer && bufferedAmount <= lowThresh) {
+			let hasQueuedSabSlots = false;
+			if (txChunkCtrl) {
+				const headSlot = txChunkReadSlot % TX_CHUNK_SLOTS;
+				hasQueuedSabSlots = Atomics.load(txChunkCtrl, headSlot) === 1;
+			}
+			if (activeWaitPollTimer && bufferedAmount <= LOW_WATER_MARK && !hasQueuedSabSlots) {
 				stopActiveWaitPoll();
 			}
 			worker.postMessage({
@@ -751,10 +762,11 @@ export async function streamFileEncryptedViaWorker(
 				if (msg.telemetry) {
 					options.onWorkerTelemetry?.(msg.telemetry);
 				}
+				const flushedBytes = computeWireFlushedBytes(msg.totalPlainBytesSent ?? 0);
 				if (options.onStatsProgress) {
 					options.onStatsProgress({
 						chunksDelta: msg.chunksDelta ?? 0,
-						totalPlainBytesSent: msg.totalPlainBytesSent ?? 0,
+						totalPlainBytesSent: flushedBytes,
 						chunkSize: msg.chunkSize ?? INITIAL_CHUNK_SIZE,
 						telemetry: msg.telemetry
 					});
@@ -762,7 +774,7 @@ export async function streamFileEncryptedViaWorker(
 					onChunkSent({
 						chunkIndex: 0,
 						plainBytesInChunk: 0,
-						totalPlainBytesSent: msg.totalPlainBytesSent ?? 0,
+						totalPlainBytesSent: flushedBytes,
 						chunkSize: msg.chunkSize ?? INITIAL_CHUNK_SIZE,
 						hashedNewChunk: true
 					});
@@ -807,7 +819,7 @@ export async function streamFileEncryptedViaWorker(
 					onChunkSent({
 						chunkIndex: item.chunkIndex,
 						plainBytesInChunk: item.plainBytesInChunk,
-						totalPlainBytesSent: item.totalPlainBytesSent,
+						totalPlainBytesSent: computeWireFlushedBytes(item.totalPlainBytesSent),
 						chunkSize: item.chunkSize,
 						hashedNewChunk: item.hashedNewChunk,
 						encryptedCopy: encryptedCopies[i]
@@ -836,7 +848,7 @@ export async function streamFileEncryptedViaWorker(
 				onChunkSent({
 					chunkIndex: msg.chunkIndex ?? 0,
 					plainBytesInChunk: msg.plainBytesInChunk ?? 0,
-					totalPlainBytesSent: msg.totalPlainBytesSent ?? 0,
+					totalPlainBytesSent: computeWireFlushedBytes(msg.totalPlainBytesSent ?? 0),
 					chunkSize: msg.chunkSize ?? INITIAL_CHUNK_SIZE,
 					hashedNewChunk: Boolean(msg.hashedNewChunk),
 					encryptedCopy
@@ -852,6 +864,28 @@ export async function streamFileEncryptedViaWorker(
 						drainSabTxRing();
 						if (Atomics.load(txChunkCtrl, slot) !== 1) break;
 						await new Promise((r) => setTimeout(r, 4));
+					}
+					const drainDeadline = performance.now() + 15_000;
+					while (
+						!settled &&
+						transport.isOpen() &&
+						transport.getBufferedAmount() > 0 &&
+						performance.now() < drainDeadline
+					) {
+						const wireFlushed = computeWireFlushedBytes(file.size);
+						options.onStatsProgress?.({
+							chunksDelta: 0,
+							totalPlainBytesSent: wireFlushed,
+							chunkSize: transport.getRecommendedChunkBytes?.() ?? INITIAL_CHUNK_SIZE
+						});
+						await new Promise((r) => setTimeout(r, 20));
+					}
+					if (!settled && transport.getBufferedAmount() === 0) {
+						options.onStatsProgress?.({
+							chunksDelta: 0,
+							totalPlainBytesSent: file.size,
+							chunkSize: transport.getRecommendedChunkBytes?.() ?? INITIAL_CHUNK_SIZE
+						});
 					}
 					if (settled) return;
 					settled = true;
