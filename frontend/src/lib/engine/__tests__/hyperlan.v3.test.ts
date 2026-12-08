@@ -198,3 +198,4 @@ test('v3.0 in-flight contiguous BLAKE3 matches partial-spill + tail readback equ
 	const hybridDigest = hybridHasher.digest('hex');
 	assert.equal(hybridDigest, expectedOneShot);
 });
+

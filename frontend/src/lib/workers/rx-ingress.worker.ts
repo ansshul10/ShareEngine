@@ -98,7 +98,7 @@ async function waitForFreeSlot(): Promise<number> {
 		}
 		// Ring temporarily saturated during severe flash flush stall -> wait on flushedAckCounter
 		const seq = Atomics.load(ctrl, 3);
-		if ('waitAsync' in Atomics) {
+		if (typeof (Atomics as { waitAsync?: unknown }).waitAsync === 'function') {
 			const res = (
 				Atomics as unknown as {
 					waitAsync(arr: Int32Array, idx: number, val: number, timeout?: number): {

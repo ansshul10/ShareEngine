@@ -661,18 +661,61 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		let bpStallStartAt = 0;
 
 		// Adaptive zero-alloc BYOB reader when starting from offset 0 (falls back seamlessly if browser ignores {min} and yields tiny reads)
-		let byobReader: ReadableStreamBYOBReader | null = null;
+		interface ByobReaderCompat {
+			read(
+				view: Uint8Array,
+				options?: { min?: number }
+			): Promise<ReadableStreamReadResult<Uint8Array>>;
+			cancel(reason?: unknown): Promise<void>;
+		}
+		let byobReader: ByobReaderCompat | null = null;
 		let byobReusableBuf: ArrayBuffer | null = null;
 		let byobSmallReads = 0;
 		if (msg.startOffset === 0 && typeof msg.file.stream === 'function') {
 			try {
-				byobReader = msg.file.stream().getReader({ mode: 'byob' });
+				byobReader = msg.file
+					.stream()
+					.getReader({ mode: 'byob' }) as unknown as ByobReaderCompat;
 				byobReusableBuf = new ArrayBuffer(READ_SLAB_BYTES);
 			} catch {
 				byobReader = null;
 				byobReusableBuf = null;
 			}
 		}
+
+		const enqueueReadSlab = (
+			slabView: Uint8Array,
+			ownedBuf: ArrayBuffer | null,
+			chosenSabSlot: number
+		) => {
+			if (txSab && txCtrl && txDataU8 && chosenSabSlot >= 0) {
+				const dstBase = TX_SAB_DATA_BASE + chosenSabSlot * READ_SLAB_BYTES;
+				txDataU8.set(slabView, dstBase);
+				slabInUseByQueue[chosenSabSlot] = true;
+				Atomics.store(txCtrl, 4 + chosenSabSlot, slabView.byteLength);
+				Atomics.store(txCtrl, chosenSabSlot, 1);
+				Atomics.add(txCtrl, 8, 1);
+				Atomics.notify(txCtrl, 8, 1);
+
+				slabQueue.push({
+					bytes: txDataU8.subarray(dstBase, dstBase + slabView.byteLength),
+					pos: 0,
+					sabSlot: chosenSabSlot
+				});
+				bufferedSlabBytes += slabView.byteLength;
+			} else {
+				const slabBuf = ownedBuf ?? slabView.slice().buffer;
+				const slabHashCopy = slabBuf.slice(0);
+				hashPort.postMessage(
+					{ type: 'hash_stream_slab', buffer: slabHashCopy },
+					[slabHashCopy]
+				);
+				const bytes = new Uint8Array(slabBuf);
+				slabQueue.push({ bytes, pos: 0, sabSlot: -1 });
+				bufferedSlabBytes += bytes.byteLength;
+			}
+			fileReadCursor += slabView.byteLength;
+		};
 
 		const releaseSlabQueueHead = (head: { sabSlot: number }) => {
 			if (head.sabSlot >= 0) {
@@ -725,7 +768,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 							try {
 								const res = await byobReader.read(
 									new Uint8Array(byobReusableBuf, 0, wantLen),
-									{ min: wantLen } as unknown as undefined
+									{ min: wantLen }
 								);
 								if (res.done || !res.value) {
 									byobReader = null;
@@ -736,23 +779,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 										byobSmallReads++;
 										// If browser ignores {min} and splits into tiny pipe chunks, switch to direct 4MB slice()
 										if (byobSmallReads >= 3) {
-											fileReadCursor += rawSlabView.byteLength;
-											if (txSab && txCtrl && txDataU8 && chosenSabSlot >= 0) {
-												const dstBase = TX_SAB_DATA_BASE + chosenSabSlot * READ_SLAB_BYTES;
-												txDataU8.set(rawSlabView, dstBase);
-												slabInUseByQueue[chosenSabSlot] = true;
-												Atomics.store(txCtrl, 4 + chosenSabSlot, rawSlabView.byteLength);
-												Atomics.store(txCtrl, chosenSabSlot, 1);
-												Atomics.add(txCtrl, 8, 1);
-												Atomics.notify(txCtrl, 8, 1);
-												slabQueue.push({
-													bytes: txDataU8.subarray(dstBase, dstBase + rawSlabView.byteLength),
-													pos: 0,
-													sabSlot: chosenSabSlot
-												});
-												bufferedSlabBytes += rawSlabView.byteLength;
-											}
-											byobReusableBuf = rawSlabView.buffer as ArrayBuffer;
+											enqueueReadSlab(rawSlabView, null, chosenSabSlot);
 											try {
 												await byobReader.cancel();
 											} catch {
@@ -780,35 +807,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 						diskReadMsAcc += performance.now() - tRead0;
 						if (aborted) return;
 
-						if (txSab && txCtrl && txDataU8 && chosenSabSlot >= 0) {
-							const dstBase = TX_SAB_DATA_BASE + chosenSabSlot * READ_SLAB_BYTES;
-							txDataU8.set(rawSlabView, dstBase);
-							slabInUseByQueue[chosenSabSlot] = true;
-							Atomics.store(txCtrl, 4 + chosenSabSlot, rawSlabView.byteLength);
-							Atomics.store(txCtrl, chosenSabSlot, 1);
-							Atomics.add(txCtrl, 8, 1);
-							Atomics.notify(txCtrl, 8, 1);
-
-							slabQueue.push({
-								bytes: txDataU8.subarray(dstBase, dstBase + rawSlabView.byteLength),
-								pos: 0,
-								sabSlot: chosenSabSlot
-							});
-							bufferedSlabBytes += rawSlabView.byteLength;
-							fileReadCursor += rawSlabView.byteLength;
-						} else {
-							const slabBuf =
-								transferSlabBuf ?? rawSlabView.slice().buffer;
-							const slabHashCopy = slabBuf.slice(0);
-							hashPort.postMessage(
-								{ type: 'hash_stream_slab', buffer: slabHashCopy },
-								[slabHashCopy]
-							);
-							const bytes = new Uint8Array(slabBuf);
-							slabQueue.push({ bytes, pos: 0, sabSlot: -1 });
-							bufferedSlabBytes += bytes.byteLength;
-							fileReadCursor += bytes.byteLength;
-						}
+						enqueueReadSlab(rawSlabView, transferSlabBuf, chosenSabSlot);
 						wakeLoop();
 					}
 				} catch (err) {
