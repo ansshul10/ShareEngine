@@ -667,8 +667,7 @@ export async function streamFileEncryptedViaWorker(
 				// Rely on native unthrottled C++ onbufferedamountlow for LOCAL LAN so minimized desktop
 				// tabs never stall on 1000ms main-thread setInterval clamping; keep gentle 100ms safety net.
 				if (!activeWaitPollTimer && typeof transport.setBufferLowListener === 'function') {
-					const fallbackMs = transport.getActiveRoute() === 'LOCAL LAN' ? 100 : 10;
-					activeWaitPollTimer = setInterval(pushTransportState, fallbackMs);
+					activeWaitPollTimer = setInterval(pushTransportState, 10);
 					pushTransportState();
 				}
 			} else {

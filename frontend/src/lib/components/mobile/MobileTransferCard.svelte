@@ -86,6 +86,8 @@
 			case 'done':
 				return 'TRANSFER COMPLETE';
 			case 'error':
+				if (roomStore.cancelledBy === 'receiver') return 'CANCELLED BY RECEIVER';
+				if (roomStore.cancelledBy === 'sender') return 'CANCELLED BY SENDER';
 				return 'ERROR';
 			default:
 				return 'STANDBY';

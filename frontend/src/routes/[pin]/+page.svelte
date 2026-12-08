@@ -184,6 +184,8 @@
 			case 'done':
 				return 'DECRYPTED & SAVED';
 			case 'error':
+				if (roomStore.cancelledBy === 'sender') return 'CANCELLED BY SENDER';
+				if (roomStore.cancelledBy === 'receiver') return 'CANCELLED BY RECEIVER';
 				return 'CONNECTION ERROR';
 			default:
 				return 'INITIALIZING';
@@ -642,7 +644,9 @@
 							<span class="pill-badge type-caption-sm">{saverLabel}</span>
 						</div>
 					{:else if roomStore.status === 'error'}
-						<h2 class="type-heading-xl">UNABLE TO JOIN ROOM</h2>
+						<h2 class="type-heading-xl">
+							{roomStore.cancelledBy ? 'TRANSFER CANCELLED' : 'UNABLE TO JOIN ROOM'}
+						</h2>
 					{:else}
 						<h2 class="type-heading-xl">WAITING FOR SENDER METADATA…</h2>
 						<p class="type-body-md body-copy">

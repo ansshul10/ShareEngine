@@ -660,28 +660,40 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		let bpStallMsAcc = 0;
 		let bpStallStartAt = 0;
 
-		// Adaptive zero-alloc BYOB reader when starting from offset 0 (falls back seamlessly if browser ignores {min} and yields tiny reads)
-		interface ByobReaderCompat {
-			read(
-				view: Uint8Array,
-				options?: { min?: number }
-			): Promise<ReadableStreamReadResult<Uint8Array>>;
-			cancel(reason?: unknown): Promise<void>;
-		}
-		let byobReader: ByobReaderCompat | null = null;
-		let byobReusableBuf: ArrayBuffer | null = null;
-		let byobSmallReads = 0;
-		if (msg.startOffset === 0 && typeof msg.file.stream === 'function') {
-			try {
-				byobReader = msg.file
-					.stream()
-					.getReader({ mode: 'byob' }) as unknown as ByobReaderCompat;
-				byobReusableBuf = new ArrayBuffer(READ_SLAB_BYTES);
-			} catch {
-				byobReader = null;
-				byobReusableBuf = null;
+		const releaseSlabQueueHead = (head: { sabSlot: number }) => {
+			if (head.sabSlot >= 0) {
+				slabInUseByQueue[head.sabSlot] = false;
 			}
-		}
+		};
+
+		const waitForTxSabSlot = async (slotIdx: number): Promise<boolean> => {
+			while (!aborted && txSab && txCtrl) {
+				if (Atomics.load(txCtrl, slotIdx) !== 1 && !slabInUseByQueue[slotIdx]) {
+					return true;
+				}
+				if (
+					Atomics.load(txCtrl, slotIdx) === 1 &&
+					typeof (Atomics as { waitAsync?: unknown }).waitAsync === 'function'
+				) {
+					const res = (
+						Atomics as unknown as {
+							waitAsync(
+								arr: Int32Array,
+								idx: number,
+								val: number,
+								timeout?: number
+							): { async: boolean; value: Promise<string> };
+						}
+					).waitAsync(txCtrl, slotIdx, 1, 4);
+					if (res.async) {
+						await res.value;
+						continue;
+					}
+				}
+				await new Promise((r) => setTimeout(r, 1));
+			}
+			return false;
+		};
 
 		const enqueueReadSlab = (
 			slabView: Uint8Array,
@@ -717,12 +729,6 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			fileReadCursor += slabView.byteLength;
 		};
 
-		const releaseSlabQueueHead = (head: { sabSlot: number }) => {
-			if (head.sabSlot >= 0) {
-				slabInUseByQueue[head.sabSlot] = false;
-			}
-		};
-
 		const kickSlabReader = () => {
 			if (slabReaderActive || aborted || slabReadError || fileReadCursor >= msg.file.size) {
 				return;
@@ -746,66 +752,21 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 							break;
 						}
 
+						const tRead0 = performance.now();
+						const nextEnd = Math.min(fileReadCursor + READ_SLAB_BYTES, msg.file.size);
+						// Overlap disk slice read with previous slab's BLAKE3 hashing before awaiting free SAB slot
+						const transferSlabBuf = await msg.file.slice(fileReadCursor, nextEnd).arrayBuffer();
+						const rawSlabView = new Uint8Array(transferSlabBuf);
+						diskReadMsAcc += performance.now() - tRead0;
+						if (aborted) return;
+
 						let chosenSabSlot = -1;
 						if (txSab && txCtrl) {
 							const candidate = txSlotCursor % TX_SAB_SLOTS;
-							const hashState = Atomics.load(txCtrl, candidate);
-							if (hashState === 1 || slabInUseByQueue[candidate]) {
-								await new Promise((r) => setTimeout(r, 1));
-								continue;
-							}
+							if (!(await waitForTxSabSlot(candidate))) return;
 							chosenSabSlot = candidate;
 							txSlotCursor++;
 						}
-
-						const tRead0 = performance.now();
-						const nextEnd = Math.min(fileReadCursor + READ_SLAB_BYTES, msg.file.size);
-						const wantLen = nextEnd - fileReadCursor;
-						let rawSlabView: Uint8Array | null = null;
-						let transferSlabBuf: ArrayBuffer | null = null;
-
-						if (byobReader && byobReusableBuf && byobReusableBuf.byteLength >= wantLen) {
-							try {
-								const res = await byobReader.read(
-									new Uint8Array(byobReusableBuf, 0, wantLen),
-									{ min: wantLen }
-								);
-								if (res.done || !res.value) {
-									byobReader = null;
-									byobReusableBuf = null;
-								} else {
-									rawSlabView = res.value;
-									if (rawSlabView.byteLength < Math.min(512 * 1024, wantLen)) {
-										byobSmallReads++;
-										// If browser ignores {min} and splits into tiny pipe chunks, switch to direct 4MB slice()
-										if (byobSmallReads >= 3) {
-											enqueueReadSlab(rawSlabView, null, chosenSabSlot);
-											try {
-												await byobReader.cancel();
-											} catch {
-												// ignore
-											}
-											byobReader = null;
-											byobReusableBuf = null;
-											diskReadMsAcc += performance.now() - tRead0;
-											wakeLoop();
-											continue;
-										}
-									}
-									byobReusableBuf = rawSlabView.buffer as ArrayBuffer;
-								}
-							} catch {
-								byobReader = null;
-								byobReusableBuf = null;
-							}
-						}
-
-						if (!rawSlabView) {
-							transferSlabBuf = await msg.file.slice(fileReadCursor, nextEnd).arrayBuffer();
-							rawSlabView = new Uint8Array(transferSlabBuf);
-						}
-						diskReadMsAcc += performance.now() - tRead0;
-						if (aborted) return;
 
 						enqueueReadSlab(rawSlabView, transferSlabBuf, chosenSabSlot);
 						wakeLoop();
@@ -1274,7 +1235,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 						dispatchOffset < msg.file.size &&
 						!refreshBackpressureState() &&
 						!isEffectivelyPaused() &&
-						sabEmitted < 16
+						sabEmitted < 32
 					) {
 						const nextLen = Math.min(chunkSize, msg.file.size - dispatchOffset);
 						if (bufferedSlabBytes < nextLen) {
@@ -1296,7 +1257,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 						flushWebRtcBatch(sabEmitted > 0);
 					}
 					if (dispatchOffset < msg.file.size && (sabEmitted === 0 || stalledOnRing || capBlockedWaitMs > 0)) {
-						await waitForWake(capBlockedWaitMs > 0 ? capBlockedWaitMs : stalledOnRing ? 4 : 8);
+						await waitForWake(capBlockedWaitMs > 0 ? capBlockedWaitMs : stalledOnRing ? 2 : 4);
 					}
 					continue;
 				}

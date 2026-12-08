@@ -63,6 +63,7 @@ class RoomStore {
 	burnAfterRead = $state<boolean>(false);
 	status = $state<RoomStatus>('idle');
 	peerConnected = $state<boolean>(false);
+	cancelledBy = $state<'sender' | 'receiver' | null>(null);
 	resumeFromChunk = $state<number>(0);
 	errorMessage = $state<string | null>(null);
 
@@ -94,6 +95,7 @@ class RoomStore {
 		this.activeRoute = this.stealthMode ? 'STEALTH RELAY' : 'P2P DIRECT';
 		this.status = 'idle';
 		this.peerConnected = false;
+		this.cancelledBy = null;
 		this.resumeFromChunk = 0;
 		this.errorMessage = null;
 	}

@@ -20,14 +20,14 @@ const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
 const CHANNELS_PER_PC = 2; // 2 unordered channels per PC across parallel UDP/DTLS/SCTP associations
 const MAX_LAN_POOL_SIZE = 6;
 const WAN_CHANNEL_BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB native wakeup on WAN/P2P
-// ~75% of 5 MB per-channel half of 10 MB per-PC headroom -> C++ onbufferedamountlow fires continuously
-const LAN_CHANNEL_BUFFER_LOW_THRESHOLD = Math.round(3.75 * 1024 * 1024);
+// 1.5 MB per-channel threshold keeps continuous C++ onbufferedamountlow wakeups well before 5 MB cap fills
+const LAN_CHANNEL_BUFFER_LOW_THRESHOLD = Math.round(1.5 * 1024 * 1024);
 const WAN_PC_SLOT_MAX_BUFFERED = 5 * 1024 * 1024;
 const WAN_PC_SLOT_HEADROOM_CAP = 5 * 1024 * 1024;
 const LAN_PC_SLOT_MAX_BUFFERED = Math.round(9.5 * 1024 * 1024);
 const LAN_PC_SLOT_HEADROOM_CAP = 10 * 1024 * 1024; // Keeps 6 MB safety margin under Chromium's 16 MiB dcsctp limit
 const LAN_STATS_POLL_MS = 500;
-const LAN_CHUNK_LADDER = [64 * 1024, 128 * 1024, 192 * 1024, 240 * 1024] as const;
+const LAN_CHUNK_LADDER = [128 * 1024, 192 * 1024, 240 * 1024] as const;
 const DTLS_BIND_PREFIX = '__se_dtls_bind:';
 
 let cachedIceServers: RTCIceServer[] | null = null;
@@ -89,11 +89,13 @@ export function getLocalDeviceCapabilities(): PeerCapabilities {
 }
 
 /**
- * Bootstrap parallel RTCPeerConnection count for instant handshake (~2 PCs);
+ * Bootstrap parallel RTCPeerConnection count (3 PCs / 6 channels on Desktop, 2 on Mobile/Safari);
  * dynamically scales up to 4 -> 6 PCs (Desktop) or 3 (Android Chrome) once LOCAL LAN is confirmed.
  */
 export function getRecommendedWebRtcPoolSize(): number {
-	return 2;
+	const { isMobile, isSafari, cores } = detectEnvironment();
+	if (isMobile || isSafari) return 2;
+	return cores >= 4 ? 3 : 2;
 }
 
 /**
@@ -761,7 +763,7 @@ export class WebRtcTransport implements ChunkTransport {
 					nextChunkBytes = LAN_CHUNK_LADDER[ladderIdx - 1];
 					this.stepDownCooldown = 1;
 				}
-			} else if (maxRttSec > 0 && maxRttSec < 0.030 && !throughputDropped) {
+			} else if (maxRttSec >= 0 && maxRttSec < 0.030 && !throughputDropped) {
 				this.cleanRttStreak++;
 				if (this.cleanRttStreak >= 2 && ladderIdx < LAN_CHUNK_LADDER.length - 1) {
 					nextChunkBytes = LAN_CHUNK_LADDER[ladderIdx + 1];

@@ -125,6 +125,7 @@ interface ControlEnvelope {
 	active?: boolean;
 	seq?: number;
 	paused?: boolean;
+	by?: 'sender' | 'receiver';
 	maxMbps?: number | null;
 	files?: QueueFileMeta[];
 	file_ids?: string[];
@@ -597,7 +598,34 @@ export function clearAndBurnTextRoom(): void {
 	}, 80);
 }
 
-export async function stopRelaySession(): Promise<void> {
+export async function stopRelaySession(silent = false): Promise<void> {
+	const shouldNotifyPeerCancel =
+		!silent &&
+		roomStore.status !== 'idle' &&
+		roomStore.status !== 'done' &&
+		roomStore.status !== 'error';
+
+	if (shouldNotifyPeerCancel) {
+		const cancelObj = {
+			type: 'transfer_cancelled',
+			by: roomStore.role === 'receiver' ? 'receiver' : 'sender'
+		};
+		try {
+			activeRtc?.sendControlText(JSON.stringify(cancelObj));
+		} catch {
+			// ignore
+		}
+		if (activeWire?.isOpen()) {
+			try {
+				activeWire.sendJson(cancelObj);
+				// Brief flush so peer receives transfer_cancelled cleanly before TCP close triggers peer_reconnecting
+				await new Promise((r) => setTimeout(r, 60));
+			} catch {
+				// ignore
+			}
+		}
+	}
+
 	activeSessionId++;
 	clearReconnectTimer();
 	clearHeartbeatTimer();
@@ -725,7 +753,7 @@ export async function startSenderSession(
 	}
 ): Promise<void> {
 	const preserveKeepAlive = isMobileKeepAliveActive() || roomStore.keepAliveEnabled;
-	await stopRelaySession();
+	await stopRelaySession(true);
 	roomStore.reset();
 	transferStore.reset();
 
@@ -1030,6 +1058,14 @@ export async function startTextSyncSession(
 				} else if (msg.type === 'transfer_complete' && roomStore.burnAfterRead) {
 					roomStore.status = 'done';
 					wire.close(1000, 'text synced');
+				} else if (msg.type === 'transfer_cancelled') {
+					roomStore.cancelledBy = msg.by === 'sender' ? 'sender' : 'receiver';
+					roomStore.status = 'error';
+					roomStore.errorMessage =
+						roomStore.cancelledBy === 'sender'
+							? 'Sender cancelled the transfer.'
+							: 'Receiver cancelled the transfer.';
+					wire.close(1000, 'peer cancelled');
 				} else if (msg.type === 'error') {
 					roomStore.errorMessage = msg.message || mapServerError(msg.code || msg.error);
 				}
@@ -1166,6 +1202,33 @@ function openSenderSocket(
 		wire.close(1000, 'transfer complete');
 	};
 
+	const handlePeerCancelledOnSender = async () => {
+		if (roomStore.status === 'done' || roomStore.status === 'error') return;
+		clearHeartbeatTimer();
+		clearReconnectTimer();
+		streamRunId++;
+		isStreaming = false;
+		if (activeAbort) {
+			activeAbort.abort();
+			activeAbort = null;
+		}
+		if (activeRtc) {
+			activeRtc.close();
+			activeRtc = null;
+		}
+		transferStore.speedMBps = 0;
+		transferStore.etaSeconds = null;
+		roomStore.peerConnected = false;
+		roomStore.cancelledBy = 'receiver';
+		roomStore.status = 'error';
+		roomStore.errorMessage = 'Receiver cancelled the transfer.';
+		stopMobileKeepAlive();
+		await releaseWakeLock();
+		if (activeWire === wire && wire.isOpen()) {
+			wire.close(1000, 'peer cancelled');
+		}
+	};
+
 	if (roomStore.swarmMode && !activeSwarm) {
 		activeSwarm = new SwarmManager({
 			myPeerId: 'sender',
@@ -1220,6 +1283,8 @@ function openSenderSocket(
 						const parsed = JSON.parse(rawText) as ControlEnvelope;
 						if (parsed.type === 'flow_pace') {
 							applyIncomingFlowPace(parsed);
+						} else if (parsed.type === 'transfer_cancelled' && !roomStore.swarmMode) {
+							void handlePeerCancelledOnSender();
 						}
 					} catch {
 						// Ignore malformed P2P control text
@@ -2103,6 +2168,15 @@ function openSenderSocket(
 				completedPeerIds.add(msg.from_peer_id ?? 'rx-1');
 				await maybeFinalizeSwarmSender();
 			}
+		} else if (msg.type === 'transfer_cancelled') {
+			if (roomStore.swarmMode && msg.from_peer_id) {
+				swarmConnectedPeers.delete(msg.from_peer_id);
+				roomStore.swarmPeerCount = swarmConnectedPeers.size;
+				activeSwarm?.removePeer(msg.from_peer_id);
+				await maybeFinalizeSwarmSender();
+			} else {
+				await handlePeerCancelledOnSender();
+			}
 		} else if (msg.type === 'room_destroyed') {
 			if (roomStore.status !== 'done') {
 				if (activeAbort) activeAbort.abort();
@@ -2177,7 +2251,7 @@ export async function connectReceiverSession(
 	hashKey: string,
 	stealthOverride?: boolean
 ): Promise<void> {
-	await stopRelaySession();
+	await stopRelaySession(true);
 	roomStore.reset();
 	transferStore.reset();
 
@@ -3196,6 +3270,8 @@ function openReceiverSocket(
 									roomStore.dtlsNativeActive = true;
 									transferStore.telemetry.activeMode = 'DTLS-NATIVE E2EE';
 								}
+							} else if (parsed.type === 'transfer_cancelled') {
+								void handleSenderCancelledOnReceiver();
 							}
 						} catch {
 							// Ignore malformed P2P control text
@@ -3301,6 +3377,39 @@ function openReceiverSocket(
 			fallbackToRelayAndResume();
 		}
 	}, 1000);
+
+	const handleSenderCancelledOnReceiver = async () => {
+		if (rxFailed || roomStore.status === 'done' || roomStore.status === 'error') return;
+		rxFailed = true;
+		clearInterval(rxWatchdogTimer);
+		clearHeartbeatTimer();
+		clearReconnectTimer();
+		rxRawMicroBatch = [];
+		rxRawBatchScheduled = false;
+		rxFastPathPendingQueue = [];
+		rxFastPathVerifyPromise = null;
+		stopRelayRxWorker();
+		activeSaver?.setWriteAckHandler(null);
+		activeSaver?.setDirectIngestAckHandler(null);
+		activeSaver?.setSwFlowHandler(null);
+		activeSaver?.setWorkerErrorHandler(null);
+		await activeSaver?.abort();
+		if (activeRtc) {
+			activeRtc.close();
+			activeRtc = null;
+		}
+		transferStore.speedMBps = 0;
+		transferStore.etaSeconds = null;
+		roomStore.peerConnected = false;
+		roomStore.cancelledBy = 'sender';
+		roomStore.status = 'error';
+		roomStore.errorMessage = 'Sender cancelled the transfer.';
+		stopMobileKeepAlive();
+		await releaseWakeLock();
+		if (activeWire === wire && wire.isOpen()) {
+			wire.close(1000, 'peer cancelled');
+		}
+	};
 
 	wire.onopen = () => {
 		if (activeWire !== wire || sessionId !== activeSessionId) return;
@@ -3727,6 +3836,8 @@ function openReceiverSocket(
 			} else {
 				void triggerRxDrain();
 			}
+		} else if (msg.type === 'transfer_cancelled') {
+			await handleSenderCancelledOnReceiver();
 		} else if (msg.type === 'room_destroyed') {
 			if (roomStore.status !== 'done') {
 				rxFailed = true;
