@@ -17,6 +17,9 @@ export interface ChunkTransport {
 	isOpen(): boolean;
 	getActiveRoute(): ActiveRoute;
 	getMaxPlainChunkBytes?: () => number;
+	getAvailableHeadroomBytes?: () => number;
+	getRecommendedChunkBytes?: () => number;
+	getPoolCount?: () => number;
 	setBufferLowListener?: (cb: (() => void) | null) => void;
 }
 
@@ -461,10 +464,18 @@ export async function streamFileEncryptedViaWorker(
 
 	let detachHook: (() => void) | null = null;
 	let pollTimer: ReturnType<typeof setInterval> | null = null;
+	let activeWaitPollTimer: ReturnType<typeof setInterval> | null = null;
 
 	return new Promise((resolve, reject) => {
 		let settled = false;
+		const stopActiveWaitPoll = () => {
+			if (activeWaitPollTimer) {
+				clearInterval(activeWaitPollTimer);
+				activeWaitPollTimer = null;
+			}
+		};
 		const cleanup = () => {
+			stopActiveWaitPoll();
 			if (pollTimer) {
 				clearInterval(pollTimer);
 				pollTimer = null;
@@ -508,13 +519,43 @@ export async function streamFileEncryptedViaWorker(
 
 		const pushTransportState = () => {
 			if (settled) return;
+			const bufferedAmount = transport.getBufferedAmount();
+			const route = transport.getActiveRoute();
+			const availableHeadroomBytes = transport.getAvailableHeadroomBytes?.() ?? null;
+			const poolCount = transport.getPoolCount?.() ?? 3;
+			const lowThresh =
+				route === 'LOCAL LAN'
+					? (poolCount <= 2 ? 7 * 1024 * 1024 : 10 * 1024 * 1024)
+					: LOW_WATER_MARK;
+			if (
+				activeWaitPollTimer &&
+				(bufferedAmount <= lowThresh ||
+					(availableHeadroomBytes !== null && availableHeadroomBytes >= 3 * 1024 * 1024))
+			) {
+				stopActiveWaitPoll();
+			}
 			worker.postMessage({
 				type: 'transport_state',
-				bufferedAmount: transport.getBufferedAmount(),
-				activeRoute: transport.getActiveRoute(),
+				bufferedAmount,
+				activeRoute: route,
 				open: transport.isOpen(),
-				maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport)
+				maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport),
+				availableHeadroomBytes,
+				recommendedChunkBytes: transport.getRecommendedChunkBytes?.() ?? null,
+				poolCount
 			});
+		};
+
+		const setActiveWaitPolling = (active: boolean) => {
+			if (settled) return;
+			if (active) {
+				if (!activeWaitPollTimer && typeof transport.setBufferLowListener === 'function') {
+					activeWaitPollTimer = setInterval(pushTransportState, 10);
+					pushTransportState();
+				}
+			} else {
+				stopActiveWaitPoll();
+			}
 		};
 
 		if (typeof transport.setBufferLowListener === 'function') {
@@ -527,6 +568,7 @@ export async function streamFileEncryptedViaWorker(
 		worker.onmessage = (
 			event: MessageEvent<{
 				type: string;
+				active?: boolean;
 				chunkIndex?: number;
 				plainBytesInChunk?: number;
 				totalPlainBytesSent?: number;
@@ -549,6 +591,11 @@ export async function streamFileEncryptedViaWorker(
 		) => {
 			if (settled) return;
 			const msg = event.data;
+
+			if (msg.type === 'backpressure_wait') {
+				setActiveWaitPolling(Boolean(msg.active));
+				return;
+			}
 
 			if (msg.type === 'stats_progress') {
 				if (options.onStatsProgress) {
@@ -589,13 +636,7 @@ export async function streamFileEncryptedViaWorker(
 					reject(err instanceof Error ? err : new Error('Transport send failed.'));
 					return;
 				}
-				worker.postMessage({
-					type: 'transport_state',
-					bufferedAmount: transport.getBufferedAmount(),
-					activeRoute: transport.getActiveRoute(),
-					open: transport.isOpen(),
-					maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport)
-				});
+				pushTransportState();
 				for (let i = 0; i < msg.items.length; i++) {
 					const item = msg.items[i];
 					onChunkSent({
@@ -626,13 +667,7 @@ export async function streamFileEncryptedViaWorker(
 					reject(err instanceof Error ? err : new Error('Transport send failed.'));
 					return;
 				}
-				worker.postMessage({
-					type: 'transport_state',
-					bufferedAmount: transport.getBufferedAmount(),
-					activeRoute: transport.getActiveRoute(),
-					open: transport.isOpen(),
-					maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport)
-				});
+				pushTransportState();
 				onChunkSent({
 					chunkIndex: msg.chunkIndex ?? 0,
 					plainBytesInChunk: msg.plainBytesInChunk ?? 0,
@@ -693,6 +728,9 @@ export async function streamFileEncryptedViaWorker(
 				activeRoute: transport.getActiveRoute(),
 				bufferedAmount: transport.getBufferedAmount(),
 				maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport),
+				availableHeadroomBytes: transport.getAvailableHeadroomBytes?.() ?? null,
+				recommendedChunkBytes: transport.getRecommendedChunkBytes?.() ?? null,
+				poolCount: transport.getPoolCount?.() ?? 3,
 				hashPort: senderPorts?.hashPort,
 				encryptPorts: senderPorts?.encryptPorts,
 				relayConfig: options.relayConfig ?? null,

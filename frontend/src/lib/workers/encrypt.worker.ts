@@ -25,6 +25,7 @@ let hashAborted = false;
 let hashFinishRequested = false;
 let hashFinishId = 0;
 let hashGen = 0;
+let hashStreamChain: Promise<void> = Promise.resolve();
 
 type WorkerInbound =
 	| {
@@ -56,7 +57,18 @@ type TransferPortInbound =
 			byteOffset: number;
 			length: number;
 	  }
+	| {
+			type: 'encrypt_plain';
+			id: number;
+			chunkIndex: number;
+			byteOffset: number;
+			plainBuffer: ArrayBuffer;
+	  }
 	| { type: 'set_route'; activeRoute: string }
+	| { type: 'hash_stream_init'; prehashFile?: File; prehashBytes?: number }
+	| { type: 'hash_stream_slab'; buffer: ArrayBuffer }
+	| { type: 'hash_stream_finish'; id: number }
+	| { type: 'hash_stream_abort' }
 	| { type: 'hash_file_init'; file: File; targetOffset: number }
 	| { type: 'hash_file_advance'; targetOffset: number }
 	| { type: 'hash_file_finish'; id: number }
@@ -182,6 +194,33 @@ function attachTransferPort(port: MessagePort): void {
 				return;
 			}
 
+			if (msg.type === 'encrypt_plain') {
+				if (!activeKey) {
+					throw new Error('Encrypt worker missing AES-GCM key.');
+				}
+				const plainLen = msg.plainBuffer.byteLength;
+				const shouldCompress = baseCompressible && activeRoute !== 'LOCAL LAN';
+				const encrypted = await encryptWireFrame(
+					activeKey,
+					msg.chunkIndex,
+					msg.byteOffset,
+					msg.plainBuffer,
+					shouldCompress
+				);
+				port.postMessage(
+					{
+						type: 'encrypted_slice',
+						id: msg.id,
+						chunkIndex: msg.chunkIndex,
+						byteOffset: msg.byteOffset,
+						plainLen,
+						buffer: encrypted
+					},
+					[encrypted]
+				);
+				return;
+			}
+
 			if (msg.type === 'encrypt_slice') {
 				if (!activeKey || !senderFile) {
 					throw new Error('Encrypt worker missing key or bound File.');
@@ -208,6 +247,59 @@ function attachTransferPort(port: MessagePort): void {
 					},
 					[encrypted]
 				);
+				return;
+			}
+
+			if (msg.type === 'hash_stream_init') {
+				hashGen++;
+				const myGen = hashGen;
+				hashAborted = false;
+				hashStreamChain = hashStreamChain.then(async () => {
+					if (hashAborted || myGen !== hashGen) return;
+					if (!blake3Hasher) {
+						blake3Hasher = await createBLAKE3(256);
+					}
+					blake3Hasher.init();
+					if (msg.prehashFile && typeof msg.prehashBytes === 'number' && msg.prehashBytes > 0) {
+						let prePos = 0;
+						while (prePos < msg.prehashBytes && !hashAborted && myGen === hashGen) {
+							const preEnd = Math.min(prePos + HASH_SLAB_BYTES, msg.prehashBytes);
+							const buf = await msg.prehashFile.slice(prePos, preEnd).arrayBuffer();
+							if (hashAborted || myGen !== hashGen) return;
+							blake3Hasher.update(new Uint8Array(buf));
+							prePos = preEnd;
+						}
+					}
+				});
+				return;
+			}
+
+			if (msg.type === 'hash_stream_slab') {
+				const myGen = hashGen;
+				const slabBuf = msg.buffer;
+				hashStreamChain = hashStreamChain.then(() => {
+					if (hashAborted || myGen !== hashGen || !blake3Hasher) return;
+					blake3Hasher.update(new Uint8Array(slabBuf));
+				});
+				return;
+			}
+
+			if (msg.type === 'hash_stream_finish') {
+				const myGen = hashGen;
+				const replyId = msg.id;
+				hashStreamChain = hashStreamChain.then(() => {
+					if (hashAborted || myGen !== hashGen || !blake3Hasher) return;
+					const digest = blake3Hasher.digest('hex');
+					port.postMessage({ type: 'hash_file_digest', id: replyId, digest });
+				});
+				return;
+			}
+
+			if (msg.type === 'hash_stream_abort') {
+				hashGen++;
+				hashAborted = true;
+				hashFileObj = null;
+				hashFinishRequested = false;
 				return;
 			}
 

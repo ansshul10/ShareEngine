@@ -42,7 +42,7 @@ async function sweepStaleOpfsEntries(): Promise<void> {
 		}).entries;
 		if (typeof iter !== 'function') return;
 
-		const cutoff = Date.now() - 30 * 60 * 1000;
+		const cutoff = Date.now() - 45 * 60 * 1000;
 		for await (const [name] of iter.call(root)) {
 			if (!name.startsWith(OPFS_PREFIX)) continue;
 			const parts = name.slice(OPFS_PREFIX.length).split('-');
@@ -120,7 +120,9 @@ export class DiskSaver {
 	private writeQueuedBytes = 0;
 	private writeBatchThresholdBytes = 2 * 1024 * 1024; // 2 MB default (4 MB on LOCAL LAN)
 	private fileName = 'download.bin';
+	private expectedSize = 0;
 	private mimeType = 'application/octet-stream';
+	private opfsWriteAckHandler: ((bytesWritten: number, generation: number) => void) | null = null;
 
 	get activeMode(): SaverMode | null {
 		return this.mode;
@@ -128,6 +130,14 @@ export class DiskSaver {
 
 	get supportsDirectOpfs(): boolean {
 		return this.mode === 'opfs-staging' && this.opfsWorker !== null && this.opfsDirectSeek;
+	}
+
+	setWriteAckHandler(handler: ((bytesWritten: number, generation: number) => void) | null): void {
+		this.opfsWriteAckHandler = handler;
+	}
+
+	setOpfsStartOffset(startOffset: number, generation?: number): void {
+		this.opfsWorker?.postMessage({ type: 'set_start_offset', startOffset, generation });
 	}
 
 	attachDecryptPort(port: MessagePort): void {
@@ -252,11 +262,17 @@ export class DiskSaver {
 						type: string;
 						id: number;
 						supportsDirectSeek?: boolean;
+						bytesWritten?: number;
+						generation?: number;
 						digest?: string;
 						message?: string;
 					}>
 				) => {
 					const data = event.data;
+					if (data.type === 'write_acked') {
+						this.opfsWriteAckHandler?.(data.bytesWritten ?? 0, data.generation ?? 0);
+						return;
+					}
 					const job = this.opfsPending.get(data.id);
 					if (!job) return;
 					this.opfsPending.delete(data.id);
@@ -326,6 +342,7 @@ export class DiskSaver {
 		} = {}
 	): Promise<SaverMode> {
 		this.fileName = fileName || 'download.bin';
+		this.expectedSize = Math.max(0, fileSize || 0);
 		this.mimeType = mimeType || 'application/octet-stream';
 		this.blobParts = [];
 		this.writeQueue = [];
@@ -481,10 +498,14 @@ export class DiskSaver {
 				link.click();
 				document.body.removeChild(link);
 
+				const cleanupDelayMs = Math.min(
+					30 * 60 * 1000,
+					Math.max(90_000, Math.ceil(this.expectedSize / (8 * 1024 * 1024)) * 1000)
+				);
 				setTimeout(() => {
 					URL.revokeObjectURL(url);
 					void root.removeEntry(tempName).catch(() => {});
-				}, 60_000);
+				}, cleanupDelayMs);
 			}
 			this.opfsTempName = null;
 			return;
@@ -520,6 +541,7 @@ export class DiskSaver {
 	}
 
 	async abort(): Promise<void> {
+		this.opfsWriteAckHandler = null;
 		this.writeQueue = [];
 		this.writeQueuedBytes = 0;
 		if (this.writable) {

@@ -9,8 +9,16 @@ const P2P_MAX_CHUNK_SIZE = 240 * 1024;
 const LAN_MAX_CHUNK_SIZE = 512 * 1024;
 const HIGH_WATER_MARK = 8 * 1024 * 1024;
 const LOW_WATER_MARK = 4 * 1024 * 1024;
+const LAN_DESKTOP_HIGH_WATER_MARK = 14 * 1024 * 1024;
+const LAN_DESKTOP_LOW_WATER_MARK = 10 * 1024 * 1024;
+const LAN_MOBILE_HIGH_WATER_MARK = 10 * 1024 * 1024;
+const LAN_MOBILE_LOW_WATER_MARK = 7 * 1024 * 1024;
+const BATCH_FLUSH_TARGET_BYTES = Math.round(1.25 * 1024 * 1024);
+const BATCH_FLUSH_MAX_AGE_MS = 6;
 const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024;
 const THROUGHPUT_SCALE_WINDOW_MS = 400;
+const READ_SLAB_BYTES = 4 * 1024 * 1024;
+const MAX_INFLIGHT_SLAB_BYTES = 12 * 1024 * 1024;
 
 const WT_FRAME_HELLO = 0x00;
 const WT_FRAME_BINARY = 0x02;
@@ -43,6 +51,9 @@ type TransferWorkerInbound =
 			activeRoute: ActiveRoute;
 			bufferedAmount: number;
 			maxPlainChunkBytes?: number;
+			availableHeadroomBytes?: number | null;
+			recommendedChunkBytes?: number | null;
+			poolCount?: number;
 			hashPort?: MessagePort;
 			encryptPorts?: MessagePort[];
 			relayConfig?: WorkerRelayConfig | null;
@@ -54,6 +65,9 @@ type TransferWorkerInbound =
 			activeRoute: ActiveRoute;
 			open: boolean;
 			maxPlainChunkBytes?: number;
+			availableHeadroomBytes?: number | null;
+			recommendedChunkBytes?: number | null;
+			poolCount?: number;
 	  }
 	| { type: 'pause' }
 	| { type: 'resume' }
@@ -85,11 +99,23 @@ let aborted = false;
 let paused = false;
 let transportOpen = true;
 let mainBufferedAmount = 0;
+let availableHeadroomBytes: number | null = null;
+let recommendedChunkBytes: number | null = null;
+let poolCount = 3;
 let activeRoute: ActiveRoute = 'P2P DIRECT';
 let maxPlainChunkBytes = P2P_MAX_CHUNK_SIZE;
 let speedCapMBps = 0;
 let wakeSignal: (() => void) | null = null;
 let encryptPortsCache: MessagePort[] = [];
+
+function getActiveWatermarks(): { high: number; low: number } {
+	if (activeRoute === 'LOCAL LAN') {
+		return poolCount <= 2
+			? { high: LAN_MOBILE_HIGH_WATER_MARK, low: LAN_MOBILE_LOW_WATER_MARK }
+			: { high: LAN_DESKTOP_HIGH_WATER_MARK, low: LAN_DESKTOP_LOW_WATER_MARK };
+	}
+	return { high: HIGH_WATER_MARK, low: LOW_WATER_MARK };
+}
 
 function wakeLoop(): void {
 	if (wakeSignal) {
@@ -426,6 +452,9 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 	paused = false;
 	transportOpen = true;
 	mainBufferedAmount = msg.bufferedAmount;
+	availableHeadroomBytes = msg.availableHeadroomBytes ?? null;
+	recommendedChunkBytes = msg.recommendedChunkBytes ?? null;
+	poolCount = msg.poolCount ?? 3;
 	activeRoute = msg.activeRoute;
 	maxPlainChunkBytes = Math.max(16 * 1024, msg.maxPlainChunkBytes ?? P2P_MAX_CHUNK_SIZE);
 	speedCapMBps = msg.speedCapMBps;
@@ -465,29 +494,51 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 	const getEffectiveBufferedAmount = (): number =>
 		workerRelay?.isActive ? workerRelay.getBufferedAmount() : mainBufferedAmount;
 
+	const shouldPauseForBackpressure = (): boolean => {
+		if (workerRelay?.isActive) {
+			return workerRelay.getBufferedAmount() > HIGH_WATER_MARK;
+		}
+		const { high } = getActiveWatermarks();
+		if (activeRoute === 'LOCAL LAN' && availableHeadroomBytes !== null) {
+			return (
+				availableHeadroomBytes < 1.5 * 1024 * 1024 ||
+				(mainBufferedAmount > high && availableHeadroomBytes < 2.5 * 1024 * 1024)
+			);
+		}
+		return mainBufferedAmount > high;
+	};
+
+	const shouldContinueDraining = (): boolean => {
+		if (workerRelay?.isActive) {
+			return workerRelay.getBufferedAmount() > LOW_WATER_MARK;
+		}
+		const { low } = getActiveWatermarks();
+		if (activeRoute === 'LOCAL LAN' && availableHeadroomBytes !== null) {
+			return mainBufferedAmount > low && availableHeadroomBytes < 3 * 1024 * 1024;
+		}
+		return mainBufferedAmount > low;
+	};
+
 	const startCeiling = getEffectiveCeiling();
 	const isInstantMaxRoute =
 		activeRoute === 'LOCAL LAN' ||
 		activeRoute === 'STEALTH RELAY' ||
 		activeRoute === 'WEBTRANSPORT QUIC';
 	let chunkSize =
-		isInstantMaxRoute && speedCapMBps === 0
-			? startCeiling
-			: Math.min(INITIAL_CHUNK_SIZE, startCeiling);
+		activeRoute === 'LOCAL LAN' && speedCapMBps === 0
+			? Math.max(16 * 1024, Math.min(startCeiling, recommendedChunkBytes ?? startCeiling))
+			: isInstantMaxRoute && speedCapMBps === 0
+				? startCeiling
+				: Math.min(INITIAL_CHUNK_SIZE, startCeiling);
 	let chunkIndex = msg.startChunkIndex;
 	let dispatchOffset = msg.startOffset;
 
-	// Path A: Multi-core direct File.slice pool + dedicated workers[0] BLAKE3 parallel pipeline
+	// Path A: Single-read sequential 4 MB slab reader -> parallel encrypt_plain workers + workers[0] BLAKE3
 	if (useMultiCorePool && hashPort) {
 		for (const p of encryptPorts) {
 			p.postMessage({ type: 'bind_file', file: msg.file, activeRoute });
 		}
 
-		const hashHorizonInit = Math.min(
-			msg.file.size,
-			Math.max(msg.startOffset, 32 * 1024 * 1024)
-		);
-		let lastHashGoal = hashHorizonInit;
 		let hashResolveFn: ((digest: string) => void) | null = null;
 		let hashRejectFn: ((err: Error) => void) | null = null;
 		const hashDonePromise = new Promise<string>((resolve, reject) => {
@@ -505,10 +556,88 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			}
 		};
 		hashPort.postMessage({
-			type: 'hash_file_init',
-			file: msg.file,
-			targetOffset: hashHorizonInit
+			type: 'hash_stream_init',
+			prehashFile: msg.startOffset > 0 ? msg.file : undefined,
+			prehashBytes: msg.startOffset
 		});
+
+		let fileReadCursor = msg.startOffset;
+		let bufferedSlabBytes = 0;
+		const slabQueue: { bytes: Uint8Array; pos: number }[] = [];
+		let slabReaderActive = false;
+		let slabReadError: Error | null = null;
+
+		const kickSlabReader = () => {
+			if (slabReaderActive || aborted || slabReadError || fileReadCursor >= msg.file.size) {
+				return;
+			}
+			const maxSlabs = speedCapMBps > 0 ? 1 : 3;
+			const maxBuffered = speedCapMBps > 0 ? READ_SLAB_BYTES : MAX_INFLIGHT_SLAB_BYTES;
+			if (slabQueue.length >= maxSlabs || bufferedSlabBytes >= maxBuffered) {
+				return;
+			}
+			slabReaderActive = true;
+			void (async () => {
+				try {
+					while (!aborted && fileReadCursor < msg.file.size) {
+						const curMaxSlabs = speedCapMBps > 0 ? 1 : 3;
+						const curCap = speedCapMBps > 0 ? READ_SLAB_BYTES : MAX_INFLIGHT_SLAB_BYTES;
+						if (slabQueue.length >= curMaxSlabs || bufferedSlabBytes >= curCap) {
+							break;
+						}
+						const nextEnd = Math.min(fileReadCursor + READ_SLAB_BYTES, msg.file.size);
+						const slabBuf = await msg.file.slice(fileReadCursor, nextEnd).arrayBuffer();
+						if (aborted) return;
+						const slabHashCopy = slabBuf.slice(0);
+						hashPort.postMessage(
+							{ type: 'hash_stream_slab', buffer: slabHashCopy },
+							[slabHashCopy]
+						);
+						const bytes = new Uint8Array(slabBuf);
+						slabQueue.push({ bytes, pos: 0 });
+						bufferedSlabBytes += bytes.byteLength;
+						fileReadCursor = nextEnd;
+						wakeLoop();
+					}
+				} catch (err) {
+					slabReadError =
+						err instanceof Error ? err : new Error('Sequential file slab read failed.');
+					wakeLoop();
+				} finally {
+					slabReaderActive = false;
+					wakeLoop();
+				}
+			})();
+		};
+
+		const consumeFromSlabs = (targetLen: number): ArrayBuffer | null => {
+			if (bufferedSlabBytes < targetLen) {
+				return null;
+			}
+			while (slabQueue.length > 0 && slabQueue[0].pos >= slabQueue[0].bytes.byteLength) {
+				slabQueue.shift();
+			}
+			if (slabQueue.length === 0) return null;
+
+			const out = new Uint8Array(targetLen);
+			let written = 0;
+			while (written < targetLen && slabQueue.length > 0) {
+				const head = slabQueue[0];
+				const avail = head.bytes.byteLength - head.pos;
+				const take = Math.min(avail, targetLen - written);
+				out.set(head.bytes.subarray(head.pos, head.pos + take), written);
+				head.pos += take;
+				written += take;
+				bufferedSlabBytes -= take;
+				if (head.pos >= head.bytes.byteLength) {
+					slabQueue.shift();
+				}
+			}
+			kickSlabReader();
+			return out.buffer;
+		};
+
+		kickSlabReader();
 
 		interface InFlightSlice {
 			chunkIndex: number;
@@ -536,6 +665,9 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			hashedNewChunk: boolean;
 			buffer: ArrayBuffer;
 		}[] = [];
+		let outBatchBytes = 0;
+		let outBatchFirstAt = 0;
+		let outBatchTimer: ReturnType<typeof setTimeout> | null = null;
 
 		let statsChunks = 0;
 		let statsLastUiAt = performance.now();
@@ -545,10 +677,36 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		let lastBucketRefill = performance.now();
 
 		const flushWebRtcBatch = (force: boolean) => {
-			if (outBatch.length === 0) return;
-			const targetBatch = speedCapMBps > 0 || needsEncryptedCopy ? 1 : 6;
-			if (!force && outBatch.length < targetBatch) return;
+			if (outBatch.length === 0) {
+				if (outBatchTimer) {
+					clearTimeout(outBatchTimer);
+					outBatchTimer = null;
+				}
+				return;
+			}
+			const immediateOne = speedCapMBps > 0 || needsEncryptedCopy;
+			const ageMs = outBatchFirstAt > 0 ? performance.now() - outBatchFirstAt : 0;
+			if (
+				!force &&
+				!immediateOne &&
+				outBatchBytes < BATCH_FLUSH_TARGET_BYTES &&
+				ageMs < BATCH_FLUSH_MAX_AGE_MS
+			) {
+				if (!outBatchTimer) {
+					outBatchTimer = setTimeout(() => {
+						outBatchTimer = null;
+						flushWebRtcBatch(true);
+					}, BATCH_FLUSH_MAX_AGE_MS);
+				}
+				return;
+			}
+			if (outBatchTimer) {
+				clearTimeout(outBatchTimer);
+				outBatchTimer = null;
+			}
 			const batch = outBatch.splice(0, outBatch.length);
+			outBatchBytes = 0;
+			outBatchFirstAt = 0;
 			const transfers = batch.map((b) => b.buffer);
 			workerSelf.postMessage(
 				{
@@ -591,6 +749,10 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				}
 
 				mainBufferedAmount += item.buffer.byteLength;
+				if (outBatch.length === 0) {
+					outBatchFirstAt = performance.now();
+				}
+				outBatchBytes += item.buffer.byteLength;
 				outBatch.push({
 					chunkIndex: item.chunkIndex,
 					plainBytesInChunk: item.plainLen,
@@ -647,8 +809,11 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 		try {
 			while (dispatchOffset < msg.file.size || inFlightCount > 0) {
 				if (fatalError) throw fatalError;
+				if (slabReadError) throw slabReadError;
 				if (aborted) {
-					hashPort.postMessage({ type: 'hash_file_abort' });
+					slabQueue.length = 0;
+					bufferedSlabBytes = 0;
+					hashPort.postMessage({ type: 'hash_stream_abort' });
 					workerRelay?.close();
 					workerSelf.postMessage({ type: 'aborted' });
 					return;
@@ -664,21 +829,33 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 					bucketBytes = 0;
 				}
 				if (aborted) {
-					hashPort.postMessage({ type: 'hash_file_abort' });
+					slabQueue.length = 0;
+					bufferedSlabBytes = 0;
+					hashPort.postMessage({ type: 'hash_stream_abort' });
 					workerRelay?.close();
 					workerSelf.postMessage({ type: 'aborted' });
 					return;
 				}
 
-				const curBuf = getEffectiveBufferedAmount();
-				if (curBuf > HIGH_WATER_MARK) {
+				if (shouldPauseForBackpressure()) {
 					flushWebRtcBatch(true);
-					while (getEffectiveBufferedAmount() > LOW_WATER_MARK && transportOpen && !aborted) {
-						await waitForWake(workerRelay?.isActive ? 8 : 50);
+					if (!workerRelay?.isActive) {
+						workerSelf.postMessage({ type: 'backpressure_wait', active: true });
+					}
+					try {
+						while (shouldContinueDraining() && transportOpen && !aborted) {
+							await waitForWake(workerRelay?.isActive ? 8 : 10);
+						}
+					} finally {
+						if (!workerRelay?.isActive) {
+							workerSelf.postMessage({ type: 'backpressure_wait', active: false });
+						}
 					}
 					if (!transportOpen) throw new Error('Transport closed while draining send buffer.');
 					if (aborted) {
-						hashPort.postMessage({ type: 'hash_file_abort' });
+						slabQueue.length = 0;
+						bufferedSlabBytes = 0;
+						hashPort.postMessage({ type: 'hash_stream_abort' });
 						workerRelay?.close();
 						workerSelf.postMessage({ type: 'aborted' });
 						return;
@@ -686,7 +863,16 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				}
 
 				const effectiveCeiling = getEffectiveCeiling();
-				if ((isInstantMaxRoute && speedCapMBps === 0) || chunkSize > effectiveCeiling) {
+				if (activeRoute === 'LOCAL LAN' && speedCapMBps === 0) {
+					chunkSize = Math.max(
+						16 * 1024,
+						Math.min(effectiveCeiling, recommendedChunkBytes ?? effectiveCeiling)
+					);
+				} else if (
+					((activeRoute === 'STEALTH RELAY' || activeRoute === 'WEBTRANSPORT QUIC') &&
+						speedCapMBps === 0) ||
+					chunkSize > effectiveCeiling
+				) {
 					chunkSize = effectiveCeiling;
 				}
 
@@ -708,6 +894,11 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				const maxActive = speedCapMBps > 0 ? 1 : pipelineLimit;
 				if (dispatchOffset < msg.file.size && inFlightCount < maxActive) {
 					const sliceLen = Math.min(chunkSize, msg.file.size - dispatchOffset);
+					if (bufferedSlabBytes < sliceLen) {
+						kickSlabReader();
+						await waitForWake(10);
+						continue;
+					}
 					if (speedCapMBps > 0) {
 						const bucketMax = Math.max(
 							speedCapMBps * 1024 * 1024 * 0.5,
@@ -732,11 +923,14 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 							);
 							await waitForWake(waitMs);
 						}
-						if (aborted) continue;
+						if (aborted || paused) continue;
 					}
 
 					while (dispatchOffset < msg.file.size && inFlightCount < maxActive) {
 						const nextLen = Math.min(chunkSize, msg.file.size - dispatchOffset);
+						const plainBuffer = consumeFromSlabs(nextLen);
+						if (!plainBuffer) break;
+
 						const id = jobSeq++;
 						const targetPort = encryptPorts[portCursor % encryptPorts.length];
 						portCursor++;
@@ -744,24 +938,21 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 
 						void new Promise<InFlightSlice>((resolve, reject) => {
 							pendingJobIds.set(id, { resolve, reject });
-							targetPort.postMessage({
-								type: 'encrypt_slice',
-								id,
-								chunkIndex,
-								byteOffset: dispatchOffset,
-								length: nextLen
-							});
+							targetPort.postMessage(
+								{
+									type: 'encrypt_plain',
+									id,
+									chunkIndex,
+									byteOffset: dispatchOffset,
+									plainBuffer
+								},
+								[plainBuffer]
+							);
 						}).catch(() => {});
 
 						dispatchOffset += nextLen;
 						chunkIndex++;
 						if (speedCapMBps > 0) break;
-					}
-
-					const targetHashGoal = Math.min(msg.file.size, dispatchOffset + 32 * 1024 * 1024);
-					if (targetHashGoal - lastHashGoal >= 4 * 1024 * 1024 || dispatchOffset >= msg.file.size) {
-						lastHashGoal = targetHashGoal;
-						hashPort.postMessage({ type: 'hash_file_advance', targetOffset: targetHashGoal });
 					}
 				} else {
 					flushWebRtcBatch(false);
@@ -787,7 +978,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				await workerRelay.drainAndClose();
 			}
 
-			hashPort.postMessage({ type: 'hash_file_finish', id: 1 });
+			hashPort.postMessage({ type: 'hash_stream_finish', id: 1 });
 			const digest = await hashDonePromise;
 			workerSelf.postMessage({
 				type: 'completed',
@@ -796,9 +987,20 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			});
 			return;
 		} catch (err) {
-			hashPort.postMessage({ type: 'hash_file_abort' });
+			slabQueue.length = 0;
+			bufferedSlabBytes = 0;
+			if (outBatchTimer) {
+				clearTimeout(outBatchTimer);
+				outBatchTimer = null;
+			}
+			hashPort.postMessage({ type: 'hash_stream_abort' });
 			workerRelay?.close();
 			throw err;
+		} finally {
+			if (outBatchTimer) {
+				clearTimeout(outBatchTimer);
+				outBatchTimer = null;
+			}
 		}
 	}
 
@@ -852,15 +1054,33 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 			workerSelf.postMessage({ type: 'aborted' });
 			return;
 		}
-		if (getEffectiveBufferedAmount() > HIGH_WATER_MARK) {
-			while (getEffectiveBufferedAmount() > LOW_WATER_MARK && transportOpen && !aborted) {
-				await waitForWake(workerRelay?.isActive ? 8 : 50);
+		if (shouldPauseForBackpressure()) {
+			if (!workerRelay?.isActive) {
+				workerSelf.postMessage({ type: 'backpressure_wait', active: true });
+			}
+			try {
+				while (shouldContinueDraining() && transportOpen && !aborted) {
+					await waitForWake(workerRelay?.isActive ? 8 : 10);
+				}
+			} finally {
+				if (!workerRelay?.isActive) {
+					workerSelf.postMessage({ type: 'backpressure_wait', active: false });
+				}
 			}
 			if (!transportOpen) throw new Error('Transport closed while draining send buffer.');
 		}
 
 		const effectiveCeiling = getEffectiveCeiling();
-		if ((isInstantMaxRoute && speedCapMBps === 0) || chunkSize > effectiveCeiling) {
+		if (activeRoute === 'LOCAL LAN' && speedCapMBps === 0) {
+			chunkSize = Math.max(
+				16 * 1024,
+				Math.min(effectiveCeiling, recommendedChunkBytes ?? effectiveCeiling)
+			);
+		} else if (
+			((activeRoute === 'STEALTH RELAY' || activeRoute === 'WEBTRANSPORT QUIC') &&
+				speedCapMBps === 0) ||
+			chunkSize > effectiveCeiling
+		) {
 			chunkSize = effectiveCeiling;
 		}
 
@@ -963,6 +1183,15 @@ workerSelf.onmessage = (event: MessageEvent<TransferWorkerInbound>) => {
 
 	if (msg.type === 'transport_state') {
 		mainBufferedAmount = msg.bufferedAmount;
+		if (msg.availableHeadroomBytes !== undefined) {
+			availableHeadroomBytes = msg.availableHeadroomBytes;
+		}
+		if (msg.recommendedChunkBytes !== undefined) {
+			recommendedChunkBytes = msg.recommendedChunkBytes;
+		}
+		if (typeof msg.poolCount === 'number' && msg.poolCount > 0) {
+			poolCount = msg.poolCount;
+		}
 		activeRoute = msg.activeRoute;
 		transportOpen = msg.open;
 		if (typeof msg.maxPlainChunkBytes === 'number' && msg.maxPlainChunkBytes >= 16_384) {

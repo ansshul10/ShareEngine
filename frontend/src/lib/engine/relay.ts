@@ -233,6 +233,8 @@ let activeTextKeyRaw: ArrayBuffer | null = null;
 const MAX_PENDING_RX_CHUNKS = 512;
 const RX_PAUSE_RESUME_WATERMARK = 128;
 const RX_WRITE_COALESCE_BYTES = 2 * 1024 * 1024; // 2 MB coalesced disk + BLAKE3 batching (4 MB on LAN)
+const DIRECT_OPFS_PAUSE_BYTES = 32 * 1024 * 1024; // 32 MB unflushed OPFS write ceiling
+const DIRECT_OPFS_RESUME_BYTES = 12 * 1024 * 1024; // 12 MB resume watermark
 let rxFileGeneration = 0;
 let opfsFileGeneration = 0;
 let rxDirectOpfsMode = false;
@@ -240,6 +242,8 @@ let directRxInFlight = 0;
 let rxFinalizing = false;
 let directRxPendingLengths = new Map<number, number>();
 let directRxContiguousBytes = 0;
+let directOpfsUnflushedBytes = 0;
+let directOpfsPausedByBackpressure = false;
 let activeRelayRxWorker: Worker | null = null;
 let rxDrainRunning = false;
 let rxDrainRequested = false;
@@ -501,6 +505,7 @@ export async function stopRelaySession(): Promise<void> {
 	}
 	stopRelayRxWorker();
 	if (activeSaver) {
+		activeSaver.setWriteAckHandler(null);
 		await activeSaver.abort();
 		activeSaver = null;
 	}
@@ -533,6 +538,8 @@ export async function stopRelaySession(): Promise<void> {
 	rxFinalizing = false;
 	directRxPendingLengths.clear();
 	directRxContiguousBytes = 0;
+	directOpfsUnflushedBytes = 0;
+	directOpfsPausedByBackpressure = false;
 	rxDrainRunning = false;
 	rxDrainRequested = false;
 	nextWriteIndex = 0;
@@ -1820,6 +1827,8 @@ export async function connectReceiverSession(
 	rxFinalizing = false;
 	directRxPendingLengths.clear();
 	directRxContiguousBytes = 0;
+	directOpfsUnflushedBytes = 0;
+	directOpfsPausedByBackpressure = false;
 	stopRelayRxWorker();
 	rxDrainRunning = false;
 	rxDrainRequested = false;
@@ -1922,6 +1931,9 @@ function openReceiverSocket(
 	let rxPendingUiBytes = 0;
 	let rxPendingContiguousIdx = -1;
 	let rxLastUiUpdateAt = 0;
+	let rxDiskWriteTail: Promise<void> = Promise.resolve();
+	let rxHashTail: Promise<void> = Promise.resolve();
+	let rxPipelineInFlight: Promise<void>[] = [];
 	let pendingRtcPromise: Promise<WebRtcTransport | null> | null = null;
 
 	const syncRxUiProgress = (force: boolean) => {
@@ -2005,6 +2017,7 @@ function openReceiverSocket(
 			rxEofExpectedTotal === null ||
 			nextWriteIndex < rxEofExpectedTotal ||
 			(rxDirectOpfsMode && directRxInFlight > 0) ||
+			(!rxDirectOpfsMode && rxPipelineInFlight.length > 0) ||
 			rxFailed ||
 			sessionId !== activeSessionId
 		) {
@@ -2027,8 +2040,11 @@ function openReceiverSocket(
 				}
 				digest = await activeSaver.verifyOpfsBlake3(transferStore.fileSize);
 				await activeSaver.finish();
+				activeSaver.setWriteAckHandler(null);
 				activeCryptoPool?.clearOpfsPorts();
 				activeCryptoPool?.setDirectRxAckHandler(null);
+				directOpfsUnflushedBytes = 0;
+				directOpfsPausedByBackpressure = false;
 			} else {
 				if (activeSaver) {
 					await activeSaver.finish();
@@ -2100,8 +2116,11 @@ function openReceiverSocket(
 		if (rxFailed || sessionId !== activeSessionId) return;
 		rxFailed = true;
 		stopRelayRxWorker();
+		activeSaver?.setWriteAckHandler(null);
 		activeCryptoPool?.clearOpfsPorts();
 		activeCryptoPool?.setDirectRxAckHandler(null);
+		directOpfsUnflushedBytes = 0;
+		directOpfsPausedByBackpressure = false;
 		await activeSaver?.abort();
 		stopMobileKeepAlive();
 		await releaseWakeLock();
@@ -2129,6 +2148,15 @@ function openReceiverSocket(
 			speed.start(0);
 		}
 		directRxPendingLengths.set(ack.chunkIndex, ack.byteLength);
+		directOpfsUnflushedBytes += ack.byteLength;
+		if (
+			!directOpfsPausedByBackpressure &&
+			directOpfsUnflushedBytes >= DIRECT_OPFS_PAUSE_BYTES &&
+			!transferStore.isPaused
+		) {
+			directOpfsPausedByBackpressure = true;
+			sendSignal({ type: 'pause' });
+		}
 
 		while (directRxPendingLengths.has(nextWriteIndex)) {
 			const len = directRxPendingLengths.get(nextWriteIndex)!;
@@ -2150,14 +2178,38 @@ function openReceiverSocket(
 			!roomStore.swarmMode &&
 			!(activePreviewer && !activePreviewer.isUnsupported);
 
+		directOpfsUnflushedBytes = 0;
+		if (directOpfsPausedByBackpressure) {
+			directOpfsPausedByBackpressure = false;
+			if (!transferStore.isPaused) {
+				sendSignal({ type: 'resume' });
+			}
+		}
+
 		if (canDirect && activeCryptoPool && activeSaver) {
 			rxDirectOpfsMode = true;
 			directRxPendingLengths.clear();
 			directRxContiguousBytes = 0;
+			activeSaver.setWriteAckHandler((bytesWritten, ackGen) => {
+				if (rxFailed || sessionId !== activeSessionId || ackGen !== opfsFileGeneration) {
+					return;
+				}
+				directOpfsUnflushedBytes = Math.max(0, directOpfsUnflushedBytes - bytesWritten);
+				if (
+					directOpfsPausedByBackpressure &&
+					directOpfsUnflushedBytes < DIRECT_OPFS_RESUME_BYTES
+				) {
+					directOpfsPausedByBackpressure = false;
+					if (!transferStore.isPaused) {
+						sendSignal({ type: 'resume' });
+					}
+				}
+			});
 			activeCryptoPool.setDirectRxAckHandler(onDirectChunkWritten);
 			activeCryptoPool.bindOpfsPorts((port) => activeSaver!.attachDecryptPort(port));
 		} else {
 			rxDirectOpfsMode = false;
+			activeSaver?.setWriteAckHandler(null);
 			activeCryptoPool?.clearOpfsPorts();
 			activeCryptoPool?.setDirectRxAckHandler(null);
 		}
@@ -2223,11 +2275,21 @@ function openReceiverSocket(
 		const myDrainGen = rxFileGeneration;
 		const coalesceTargetBytes =
 			roomStore.activeRoute === 'LOCAL LAN' ? 4 * 1024 * 1024 : RX_WRITE_COALESCE_BYTES;
+		const saver = activeSaver;
+		const pool = activeCryptoPool;
 
 		while (pendingRxChunks.has(nextWriteIndex)) {
 			if (rxFailed || sessionId !== activeSessionId || myDrainGen !== rxFileGeneration) {
 				return;
 			}
+			while (rxPipelineInFlight.length >= 2) {
+				const oldest = rxPipelineInFlight[0];
+				await oldest;
+				if (rxFailed || sessionId !== activeSessionId || myDrainGen !== rxFileGeneration) {
+					return;
+				}
+			}
+
 			const readyBatch: ArrayBuffer[] = [];
 			let batchBytes = 0;
 
@@ -2264,16 +2326,52 @@ function openReceiverSocket(
 				transferStore.previewUnsupported = activePreviewer.isUnsupported;
 			}
 
+			const batchLastIdx = nextWriteIndex - 1;
+			const batchChunks = readyBatch.length;
 			const hashCopy = mergedBuf.slice(0);
-			await Promise.all([
-				activeCryptoPool.updateHash(hashCopy),
-				activeSaver.writeChunk(mergedBuf)
-			]);
 
-			rxPendingContiguousIdx = nextWriteIndex - 1;
-			rxPendingUiChunks += readyBatch.length;
-			rxPendingUiBytes += batchBytes;
-			syncRxUiProgress(false);
+			const writeStep = rxDiskWriteTail.then(() => {
+				if (rxFailed || sessionId !== activeSessionId || myDrainGen !== rxFileGeneration) {
+					return;
+				}
+				return saver.writeChunk(mergedBuf);
+			});
+			rxDiskWriteTail = writeStep.catch(() => {});
+
+			const hashStep = rxHashTail.then(() => {
+				if (rxFailed || sessionId !== activeSessionId || myDrainGen !== rxFileGeneration) {
+					return;
+				}
+				return pool.updateHash(hashCopy);
+			});
+			rxHashTail = hashStep.catch(() => {});
+
+			let batchPromise: Promise<void>;
+			batchPromise = Promise.all([writeStep, hashStep])
+				.then(() => {
+					const idx = rxPipelineInFlight.indexOf(batchPromise);
+					if (idx >= 0) rxPipelineInFlight.splice(idx, 1);
+					if (rxFailed || sessionId !== activeSessionId || myDrainGen !== rxFileGeneration) {
+						return;
+					}
+					rxPendingContiguousIdx = batchLastIdx;
+					rxPendingUiChunks += batchChunks;
+					rxPendingUiBytes += batchBytes;
+					syncRxUiProgress(false);
+					if (
+						rxEofExpectedTotal !== null &&
+						nextWriteIndex >= rxEofExpectedTotal &&
+						rxPipelineInFlight.length === 0
+					) {
+						void tryFinalizeIfComplete();
+					}
+				})
+				.catch((err) => {
+					const idx = rxPipelineInFlight.indexOf(batchPromise);
+					if (idx >= 0) rxPipelineInFlight.splice(idx, 1);
+					void handleRxError(err);
+				});
+			rxPipelineInFlight.push(batchPromise);
 		}
 
 		if (myDrainGen !== rxFileGeneration) return;
@@ -2292,7 +2390,9 @@ function openReceiverSocket(
 			rxGapTimer = null;
 		}
 
-		await tryFinalizeIfComplete();
+		if (rxPipelineInFlight.length === 0) {
+			await tryFinalizeIfComplete();
+		}
 	};
 
 	const triggerRxDrain = (): Promise<void> => {
@@ -2411,8 +2511,17 @@ function openReceiverSocket(
 		startRelayRxWorkerIfNeeded();
 		if (rxDownloadStarted && wire.isOpen() && switchedFromP2p) {
 			rxFileGeneration++;
+			rxPipelineInFlight = [];
+			rxDiskWriteTail = Promise.resolve();
+			rxHashTail = Promise.resolve();
 			pendingRxChunks.clear();
 			directRxPendingLengths.clear();
+			directOpfsUnflushedBytes = 0;
+			if (directOpfsPausedByBackpressure) {
+				directOpfsPausedByBackpressure = false;
+				if (!transferStore.isPaused) sendSignal({ type: 'resume' });
+			}
+			activeSaver?.setOpfsStartOffset(transferStore.bytesTransferred, opfsFileGeneration);
 			const resumeChunk = transferStore.lastContiguousChunkIndex + 1;
 			nextWriteIndex = resumeChunk;
 			roomStore.resumeFromChunk = resumeChunk;
@@ -2449,6 +2558,16 @@ function openReceiverSocket(
 								route === 'LOCAL LAN' ? 4 * 1024 * 1024 : 2 * 1024 * 1024
 							);
 							activeCryptoPool?.setActiveRoute(route);
+							if (route === 'LOCAL LAN' && activePreviewer && nextWriteIndex === 0) {
+								activePreviewer.dispose();
+								activePreviewer = null;
+								transferStore.previewKind = null;
+								transferStore.previewUrl = null;
+								transferStore.previewUnsupported = false;
+								if (rxDownloadStarted) {
+									configureDirectOpfsForCurrentFile();
+								}
+							}
 						}
 					},
 					onBinaryChunk: (buf) => {
@@ -2481,8 +2600,17 @@ function openReceiverSocket(
 		if (isReconnect && rxDownloadStarted) {
 			syncRxUiProgress(true);
 			rxFileGeneration++;
+			rxPipelineInFlight = [];
+			rxDiskWriteTail = Promise.resolve();
+			rxHashTail = Promise.resolve();
 			pendingRxChunks.clear();
 			directRxPendingLengths.clear();
+			directOpfsUnflushedBytes = 0;
+			if (directOpfsPausedByBackpressure) {
+				directOpfsPausedByBackpressure = false;
+				if (!transferStore.isPaused) sendSignal({ type: 'resume' });
+			}
+			activeSaver?.setOpfsStartOffset(transferStore.bytesTransferred, opfsFileGeneration);
 			const resumeChunk = transferStore.lastContiguousChunkIndex + 1;
 			nextWriteIndex = resumeChunk;
 			roomStore.resumeFromChunk = resumeChunk;
@@ -2631,6 +2759,9 @@ function openReceiverSocket(
 				rxPausedByBackpressure = false;
 				rxFileGeneration++;
 				opfsFileGeneration++;
+				rxPipelineInFlight = [];
+				rxDiskWriteTail = Promise.resolve();
+				rxHashTail = Promise.resolve();
 				directRxInFlight = 0;
 				rxFinalizing = false;
 				directRxPendingLengths.clear();
@@ -2747,8 +2878,17 @@ function openReceiverSocket(
 			if (rxDownloadStarted) {
 				syncRxUiProgress(true);
 				rxFileGeneration++;
+				rxPipelineInFlight = [];
+				rxDiskWriteTail = Promise.resolve();
+				rxHashTail = Promise.resolve();
 				pendingRxChunks.clear();
 				directRxPendingLengths.clear();
+				directOpfsUnflushedBytes = 0;
+				if (directOpfsPausedByBackpressure) {
+					directOpfsPausedByBackpressure = false;
+					if (!transferStore.isPaused) sendSignal({ type: 'resume' });
+				}
+				activeSaver?.setOpfsStartOffset(transferStore.bytesTransferred, opfsFileGeneration);
 				const resumeChunk = transferStore.lastContiguousChunkIndex + 1;
 				nextWriteIndex = resumeChunk;
 				roomStore.status = 'transferring';
@@ -2926,7 +3066,12 @@ export async function beginReceiverDownload(selectedIds?: string[]): Promise<voi
 		);
 		transferStore.saverMode = mode;
 
-		const mediaKind = detectMediaKind(transferStore.mimeType, transferStore.fileName);
+		const allowMediaPreview =
+			roomStore.activeRoute !== 'LOCAL LAN' &&
+			transferStore.fileSize <= 500 * 1024 * 1024;
+		const mediaKind = allowMediaPreview
+			? detectMediaKind(transferStore.mimeType, transferStore.fileName)
+			: null;
 		if (mediaKind) {
 			const previewer = new MediaPreviewer();
 			const url = previewer.init(transferStore.mimeType, transferStore.fileName);

@@ -8,7 +8,12 @@ const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
 ];
 
 const CHANNELS_PER_PC = 2; // 2 unordered channels per PC across 2-3 independent UDP/DTLS/SCTP associations
-const CHANNEL_BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB native onbufferedamountlow wakeup per channel
+const WAN_CHANNEL_BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB native wakeup on WAN/P2P
+const LAN_CHANNEL_BUFFER_LOW_THRESHOLD = 1536 * 1024; // 1.5 MB wakeup threshold on LOCAL LAN
+const PC_SLOT_MAX_BUFFERED = 5 * 1024 * 1024; // Per-PC 5 MB isolation ceiling
+const PC_SLOT_HEADROOM_CAP = 5.5 * 1024 * 1024; // Per-PC headroom cap (~16.5 MB total across 3 PCs)
+const LAN_STATS_POLL_MS = 600;
+const LAN_CHUNK_LADDER = [96 * 1024, 128 * 1024, 240 * 1024] as const;
 
 let cachedIceServers: RTCIceServer[] | null = null;
 let cachedIceExpiresAt = 0;
@@ -84,11 +89,19 @@ export class WebRtcTransport implements ChunkTransport {
 	private closed = false;
 	private everOpened = false;
 	private openWaiters: (() => void)[] = [];
+	private poolSettleWaiters: (() => void)[] = [];
 	private bufferLowListener: (() => void) | null = null;
 	private callbacks: WebRtcCallbacks;
 	private role: 'sender' | 'receiver';
 	private iceServers: RTCIceServer[];
 	private poolSize: number;
+	private statsTimer: ReturnType<typeof setInterval> | null = null;
+	private recommendedChunkBytes = 240 * 1024;
+	private lastStatsBytesSent = 0;
+	private lastStatsAt = 0;
+	private emaThroughputBps = 0;
+	private cleanRttStreak = 0;
+	private stepDownCooldown = 0;
 
 	constructor(
 		role: 'sender' | 'receiver',
@@ -197,10 +210,179 @@ export class WebRtcTransport implements ChunkTransport {
 		}
 	}
 
+	private getChannelLowThreshold(): number {
+		return this.detectedRoute === 'LOCAL LAN'
+			? LAN_CHANNEL_BUFFER_LOW_THRESHOLD
+			: WAN_CHANNEL_BUFFER_LOW_THRESHOLD;
+	}
+
+	private applyChannelLowThresholds(): void {
+		const threshold = this.getChannelLowThreshold();
+		for (const slot of this.peers.values()) {
+			if (slot.failed) continue;
+			for (const dc of slot.channels) {
+				try {
+					dc.bufferedAmountLowThreshold = threshold;
+				} catch {
+					// Ignore on environments with read-only threshold
+				}
+			}
+		}
+	}
+
+	private getSlotBufferedAmount(slot: PeerSlot): number {
+		let total = 0;
+		for (const dc of slot.channels) {
+			if (dc.readyState === 'open') {
+				total += dc.bufferedAmount;
+			}
+		}
+		return total;
+	}
+
+	private hasAllPoolSlotsOpen(): boolean {
+		let openSlots = 0;
+		for (const slot of this.peers.values()) {
+			if (slot.failed) continue;
+			if (slot.channels.some((c) => c.readyState === 'open')) {
+				openSlots++;
+			}
+		}
+		return openSlots >= this.poolSize;
+	}
+
+	private startLanStatsPoller(): void {
+		if (this.role !== 'sender' || this.detectedRoute !== 'LOCAL LAN' || this.closed || this.statsTimer) {
+			return;
+		}
+		this.lastStatsAt = performance.now();
+		this.lastStatsBytesSent = 0;
+		this.statsTimer = setInterval(() => {
+			void this.sampleLanStats();
+		}, LAN_STATS_POLL_MS);
+	}
+
+	private stopLanStatsPoller(): void {
+		if (this.statsTimer) {
+			clearInterval(this.statsTimer);
+			this.statsTimer = null;
+		}
+	}
+
+	private async sampleLanStats(): Promise<void> {
+		if (this.closed || this.detectedRoute !== 'LOCAL LAN' || this.role !== 'sender') {
+			return;
+		}
+		try {
+			const activeSlots = Array.from(this.peers.values()).filter(
+				(s) => !s.failed && s.channels.some((c) => c.readyState === 'open')
+			);
+			if (activeSlots.length === 0) return;
+
+			const reports = await Promise.all(activeSlots.map((s) => s.pc.getStats()));
+			let totalBytesSent = 0;
+			let maxRttSec = 0;
+
+			for (const stats of reports) {
+				let selectedPair: Record<string, unknown> | null = null;
+				let dcBytes = 0;
+
+				stats.forEach((report) => {
+					if (report.type === 'transport' && report.selectedCandidatePairId) {
+						const pair = stats.get(report.selectedCandidatePairId) as
+							| Record<string, unknown>
+							| undefined;
+						if (pair) selectedPair = pair;
+					} else if (report.type === 'data-channel' && typeof report.bytesSent === 'number') {
+						dcBytes += report.bytesSent;
+					}
+				});
+
+				if (!selectedPair) {
+					stats.forEach((report) => {
+						if (
+							report.type === 'candidate-pair' &&
+							report.state === 'succeeded' &&
+							report.nominated
+						) {
+							selectedPair = report as unknown as Record<string, unknown>;
+						}
+					});
+				}
+
+				if (dcBytes > 0) {
+					totalBytesSent += dcBytes;
+				} else if (selectedPair && typeof (selectedPair as { bytesSent?: number }).bytesSent === 'number') {
+					totalBytesSent += (selectedPair as { bytesSent: number }).bytesSent;
+				}
+
+				if (selectedPair) {
+					const rtt = (selectedPair as { currentRoundTripTime?: number }).currentRoundTripTime;
+					if (typeof rtt === 'number' && Number.isFinite(rtt) && rtt > maxRttSec) {
+						maxRttSec = rtt;
+					}
+				}
+			}
+
+			const now = performance.now();
+			const dtSec = (now - this.lastStatsAt) / 1000;
+			const deltaBytes =
+				this.lastStatsBytesSent > 0 && totalBytesSent >= this.lastStatsBytesSent
+					? totalBytesSent - this.lastStatsBytesSent
+					: 0;
+			this.lastStatsBytesSent = totalBytesSent;
+			this.lastStatsAt = now;
+
+			if (dtSec < 0.2 || deltaBytes === 0) return;
+			const intervalBps = deltaBytes / dtSec;
+			const totalBuffered = this.getBufferedAmount();
+			if (this.stepDownCooldown > 0) this.stepDownCooldown--;
+
+			const currentIdx = LAN_CHUNK_LADDER.indexOf(
+				this.recommendedChunkBytes as (typeof LAN_CHUNK_LADDER)[number]
+			);
+			const ladderIdx = currentIdx >= 0 ? currentIdx : LAN_CHUNK_LADDER.length - 1;
+			let nextChunkBytes = this.recommendedChunkBytes;
+
+			const throughputDropped =
+				this.emaThroughputBps > 5 * 1024 * 1024 &&
+				totalBuffered >= 4 * 1024 * 1024 &&
+				intervalBps < this.emaThroughputBps * 0.7;
+
+			if ((maxRttSec > 0.005 || throughputDropped) && this.stepDownCooldown === 0) {
+				this.cleanRttStreak = 0;
+				if (ladderIdx > 0) {
+					nextChunkBytes = LAN_CHUNK_LADDER[ladderIdx - 1];
+					this.stepDownCooldown = 1;
+				}
+			} else if (maxRttSec > 0 && maxRttSec < 0.003 && !throughputDropped) {
+				this.cleanRttStreak++;
+				if (this.cleanRttStreak >= 2 && ladderIdx < LAN_CHUNK_LADDER.length - 1) {
+					nextChunkBytes = LAN_CHUNK_LADDER[ladderIdx + 1];
+					this.cleanRttStreak = 0;
+				}
+			} else if (maxRttSec >= 0.003) {
+				this.cleanRttStreak = 0;
+			}
+
+			this.emaThroughputBps =
+				this.emaThroughputBps === 0
+					? intervalBps
+					: this.emaThroughputBps * 0.65 + intervalBps * 0.35;
+
+			if (nextChunkBytes !== this.recommendedChunkBytes) {
+				this.recommendedChunkBytes = nextChunkBytes;
+				this.bufferLowListener?.();
+			}
+		} catch {
+			// Ignore transient stats read error
+		}
+	}
+
 	private bindDataChannel(slot: PeerSlot, dc: RTCDataChannel): void {
 		dc.binaryType = 'arraybuffer';
 		try {
-			dc.bufferedAmountLowThreshold = CHANNEL_BUFFER_LOW_THRESHOLD;
+			dc.bufferedAmountLowThreshold = this.getChannelLowThreshold();
 		} catch {
 			// Ignore on environments with read-only threshold
 		}
@@ -216,6 +398,11 @@ export class WebRtcTransport implements ChunkTransport {
 			void this.inspectSelectedRoute(slot.pc);
 			for (const resolve of this.openWaiters.splice(0)) {
 				resolve();
+			}
+			if (this.hasAllPoolSlotsOpen()) {
+				for (const resolve of this.poolSettleWaiters.splice(0)) {
+					resolve();
+				}
 			}
 			if (!this.closed) {
 				this.bufferLowListener?.();
@@ -359,6 +546,12 @@ export class WebRtcTransport implements ChunkTransport {
 
 			if (nextRoute !== this.detectedRoute || this.isOpen()) {
 				this.detectedRoute = nextRoute;
+				this.applyChannelLowThresholds();
+				if (nextRoute === 'LOCAL LAN') {
+					this.startLanStatsPoller();
+				} else {
+					this.stopLanStatsPoller();
+				}
 				this.callbacks.onRouteDetected?.(nextRoute);
 				if (!this.closed) {
 					this.bufferLowListener?.();
@@ -371,25 +564,46 @@ export class WebRtcTransport implements ChunkTransport {
 
 	async waitUntilOpen(timeoutMs = 5000): Promise<boolean> {
 		if (this.closed) return false;
-		if (this.getOpenChannels().length > 0) {
-			const first = this.peers.get(0)?.pc;
-			if (first) await this.inspectSelectedRoute(first);
-			return true;
+		if (this.getOpenChannels().length === 0) {
+			const opened = await new Promise<boolean>((resolve) => {
+				const timer = setTimeout(() => resolve(false), timeoutMs);
+				this.openWaiters.push(() => {
+					clearTimeout(timer);
+					resolve(true);
+				});
+			});
+
+			if (!opened || this.closed) return false;
 		}
 
-		const opened = await new Promise<boolean>((resolve) => {
-			const timer = setTimeout(() => resolve(false), timeoutMs);
-			this.openWaiters.push(() => {
-				clearTimeout(timer);
-				resolve(true);
+		// Allow parallel PeerConnections up to 300ms to open so pc[0..2] share load evenly from chunk 0
+		if (!this.hasAllPoolSlotsOpen()) {
+			await new Promise<void>((resolve) => {
+				let done = false;
+				const finish = () => {
+					if (done) return;
+					done = true;
+					clearTimeout(timer);
+					resolve();
+				};
+				const timer = setTimeout(finish, 300);
+				this.poolSettleWaiters.push(finish);
 			});
-		});
+		}
+		if (this.closed) return false;
 
-		if (!opened || this.closed) return false;
-
-		await new Promise((r) => setTimeout(r, 150));
-		const first = this.peers.get(0)?.pc;
-		if (first) await this.inspectSelectedRoute(first);
+		const inspectPromises: Promise<void>[] = [];
+		for (const slot of this.peers.values()) {
+			if (!slot.failed && slot.channels.some((c) => c.readyState === 'open')) {
+				inspectPromises.push(this.inspectSelectedRoute(slot.pc));
+			}
+		}
+		if (inspectPromises.length > 0) {
+			await Promise.all(inspectPromises);
+		} else {
+			const first = this.peers.get(0)?.pc;
+			if (first) await this.inspectSelectedRoute(first);
+		}
 		return this.getOpenChannels().length > 0;
 	}
 
@@ -407,20 +621,67 @@ export class WebRtcTransport implements ChunkTransport {
 	}
 
 	send(buffer: ArrayBuffer): void {
-		const open = this.getOpenChannels();
-		if (open.length === 0) {
+		const healthyChannels: RTCDataChannel[] = [];
+		const allOpen: RTCDataChannel[] = [];
+		for (const slot of this.peers.values()) {
+			if (slot.failed) continue;
+			const slotOpen: RTCDataChannel[] = [];
+			let slotBuf = 0;
+			for (const dc of slot.channels) {
+				if (dc.readyState === 'open') {
+					slotOpen.push(dc);
+					allOpen.push(dc);
+					slotBuf += dc.bufferedAmount;
+				}
+			}
+			if (slotOpen.length > 0 && slotBuf < PC_SLOT_MAX_BUFFERED) {
+				for (const dc of slotOpen) healthyChannels.push(dc);
+			}
+		}
+
+		const candidates = healthyChannels.length > 0 ? healthyChannels : allOpen;
+		if (candidates.length === 0) {
 			throw new Error('No open WebRTC DataChannels.');
 		}
-		// Pick the least-congested open channel across all parallel RTCPeerConnections
-		let chosen = open[this.cursor % open.length];
-		for (let i = 1; i < open.length; i++) {
-			const candidate = open[(this.cursor + i) % open.length];
-			if (candidate.bufferedAmount < chosen.bufferedAmount) {
-				chosen = candidate;
+		let chosen = candidates[this.cursor % candidates.length];
+		for (let i = 1; i < candidates.length; i++) {
+			const cand = candidates[(this.cursor + i) % candidates.length];
+			if (cand.bufferedAmount < chosen.bufferedAmount) {
+				chosen = cand;
 			}
 		}
 		this.cursor++;
 		chosen.send(buffer);
+	}
+
+	getAvailableHeadroomBytes(): number {
+		let headroom = 0;
+		for (const slot of this.peers.values()) {
+			if (slot.failed) continue;
+			const hasOpen = slot.channels.some((dc) => dc.readyState === 'open');
+			if (!hasOpen) continue;
+			const slotBuf = this.getSlotBufferedAmount(slot);
+			if (slotBuf < PC_SLOT_HEADROOM_CAP) {
+				headroom += PC_SLOT_HEADROOM_CAP - slotBuf;
+			}
+		}
+		return headroom;
+	}
+
+	getRecommendedChunkBytes(): number {
+		return this.detectedRoute === 'LOCAL LAN'
+			? Math.min(this.recommendedChunkBytes, this.getMaxPlainChunkBytes())
+			: this.getMaxPlainChunkBytes();
+	}
+
+	getPoolCount(): number {
+		let count = 0;
+		for (const slot of this.peers.values()) {
+			if (!slot.failed && slot.channels.some((dc) => dc.readyState === 'open')) {
+				count++;
+			}
+		}
+		return count > 0 ? count : this.poolSize;
 	}
 
 	getMaxPlainChunkBytes(): number {
@@ -459,8 +720,12 @@ export class WebRtcTransport implements ChunkTransport {
 
 	close(): void {
 		this.closed = true;
+		this.stopLanStatsPoller();
 		this.bufferLowListener = null;
 		for (const resolve of this.openWaiters.splice(0)) {
+			resolve();
+		}
+		for (const resolve of this.poolSettleWaiters.splice(0)) {
 			resolve();
 		}
 		for (const slot of this.peers.values()) {
