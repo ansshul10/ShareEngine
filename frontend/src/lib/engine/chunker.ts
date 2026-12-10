@@ -540,6 +540,8 @@ export async function streamFileEncryptedViaWorker(
 				clearInterval(safetyPollTimer);
 				safetyPollTimer = null;
 			}
+			pendingBatchItems.length = 0;
+			pendingBatchBytes = 0;
 			transport.setBufferLowListener?.(null);
 			detachHook?.();
 			signal?.removeEventListener('abort', onAbort);
@@ -600,6 +602,19 @@ export async function streamFileEncryptedViaWorker(
 		// Strictly non-shared single reusable 256 KB staging buffer for synchronous dc.send()
 		let dcStaging: Uint8Array<ArrayBuffer> | null = null;
 
+		const pendingBatchItems: {
+			chunkIndex: number;
+			plainBytesInChunk: number;
+			totalPlainBytesSent: number;
+			chunkSize: number;
+			hashedNewChunk: boolean;
+			buffer: ArrayBuffer;
+			byteLength: number;
+			pooled: boolean;
+			encryptedCopy?: ArrayBuffer;
+		}[] = [];
+		let pendingBatchBytes = 0;
+
 		const computeWireFlushedBytes = (rawTotalPlainBytesSent: number): number => {
 			const flushed = Math.max(0, rawTotalPlainBytesSent - transport.getBufferedAmount());
 			maxReportedPlainBytesSent = Math.max(
@@ -607,6 +622,80 @@ export async function streamFileEncryptedViaWorker(
 				Math.min(file.size, flushed)
 			);
 			return maxReportedPlainBytesSent;
+		};
+
+		const getQueuedTxChunkSabBytes = (): number => {
+			if (!txChunkCtrl) return 0;
+			let queued = 0;
+			for (let i = 0; i < TX_CHUNK_SLOTS; i++) {
+				const slot = (txChunkReadSlot + i) % TX_CHUNK_SLOTS;
+				if (Atomics.load(txChunkCtrl, slot) !== 1) break;
+				queued += txChunkCtrl[128 + slot];
+			}
+			return queued;
+		};
+
+		const drainPendingBatchItems = (): number => {
+			if (settled || pendingBatchItems.length === 0 || !transport.isOpen()) return 0;
+			const isLan = transport.getActiveRoute() === 'LOCAL LAN';
+			const recycledBuffers: ArrayBuffer[] = [];
+			const emitted: {
+				chunkIndex: number;
+				plainBytesInChunk: number;
+				totalPlainBytesSent: number;
+				chunkSize: number;
+				hashedNewChunk: boolean;
+				encryptedCopy?: ArrayBuffer;
+			}[] = [];
+
+			while (!settled && pendingBatchItems.length > 0 && transport.isOpen()) {
+				const next = pendingBatchItems[0];
+				if (isLan) {
+					const headroom = transport.getAvailableHeadroomBytes?.() ?? 10 * 1024 * 1024;
+					if (headroom < next.byteLength) break;
+				}
+				pendingBatchItems.shift();
+				pendingBatchBytes = Math.max(0, pendingBatchBytes - next.byteLength);
+				try {
+					if (next.byteLength < next.buffer.byteLength) {
+						transport.send(new Uint8Array(next.buffer, 0, next.byteLength));
+					} else {
+						transport.send(next.buffer);
+					}
+					if (next.pooled && !options.needsEncryptedCopy) {
+						recycledBuffers.push(next.buffer);
+					}
+					emitted.push({
+						chunkIndex: next.chunkIndex,
+						plainBytesInChunk: next.plainBytesInChunk,
+						totalPlainBytesSent: next.totalPlainBytesSent,
+						chunkSize: next.chunkSize,
+						hashedNewChunk: next.hashedNewChunk,
+						encryptedCopy: next.encryptedCopy
+					});
+				} catch (err) {
+					settled = true;
+					cleanup();
+					reject(err instanceof Error ? err : new Error('Transport send failed.'));
+					return emitted.length;
+				}
+			}
+
+			if (recycledBuffers.length > 0) {
+				worker.postMessage({ type: 'recycle_buffers', buffers: recycledBuffers }, recycledBuffers);
+			}
+			for (let i = 0; i < emitted.length; i++) {
+				const item = emitted[i];
+				onChunkSent({
+					chunkIndex: item.chunkIndex,
+					plainBytesInChunk: item.plainBytesInChunk,
+					totalPlainBytesSent: computeWireFlushedBytes(item.totalPlainBytesSent),
+					chunkSize: item.chunkSize,
+					hashedNewChunk: item.hashedNewChunk,
+					encryptedCopy: item.encryptedCopy
+				});
+			}
+			return emitted.length;
 		};
 
 		const drainSabTxRing = (): number => {
@@ -648,21 +737,27 @@ export async function streamFileEncryptedViaWorker(
 		const pushTransportState = () => {
 			if (settled) return;
 			drainSabTxRing();
+			drainPendingBatchItems();
 			const bufferedAmount = transport.getBufferedAmount();
 			const route = transport.getActiveRoute();
-			const availableHeadroomBytes = transport.getAvailableHeadroomBytes?.() ?? null;
+			const rawHeadroom = transport.getAvailableHeadroomBytes?.() ?? null;
+			const queuedSabBytes = getQueuedTxChunkSabBytes();
+			const totalQueuedMainBytes = queuedSabBytes + pendingBatchBytes;
+			const availableHeadroomBytes =
+				rawHeadroom !== null ? Math.max(0, rawHeadroom - totalQueuedMainBytes) : null;
 			const poolCount = transport.getPoolCount?.() ?? 3;
-			let hasQueuedSabSlots = false;
-			if (txChunkCtrl) {
-				const headSlot = txChunkReadSlot % TX_CHUNK_SLOTS;
-				hasQueuedSabSlots = Atomics.load(txChunkCtrl, headSlot) === 1;
-			}
-			if (activeWaitPollTimer && !hasQueuedSabSlots && bufferedAmount <= LOW_WATER_MARK) {
+			const hasQueuedSabSlots = queuedSabBytes > 0;
+			if (
+				activeWaitPollTimer &&
+				!hasQueuedSabSlots &&
+				pendingBatchBytes === 0 &&
+				bufferedAmount <= LOW_WATER_MARK
+			) {
 				stopActiveWaitPoll();
 			}
 			worker.postMessage({
 				type: 'transport_state',
-				bufferedAmount,
+				bufferedAmount: bufferedAmount + totalQueuedMainBytes,
 				activeRoute: route,
 				open: transport.isOpen(),
 				maxPlainChunkBytes: getTransportMaxPlainChunkBytes(transport),
@@ -676,7 +771,7 @@ export async function streamFileEncryptedViaWorker(
 			if (settled) return;
 			if (active) {
 				if (!activeWaitPollTimer && typeof transport.setBufferLowListener === 'function') {
-					activeWaitPollTimer = setInterval(pushTransportState, 4);
+					activeWaitPollTimer = setInterval(pushTransportState, 8);
 					pushTransportState();
 				}
 			} else {
@@ -790,42 +885,29 @@ export async function streamFileEncryptedViaWorker(
 					reject(new Error('Transport closed while sending encrypted chunk.'));
 					return;
 				}
-				const encryptedCopies: (ArrayBuffer | undefined)[] = options.needsEncryptedCopy
-					? msg.items.map((item) => item.buffer.slice(0))
-					: [];
-				const recycledBuffers: ArrayBuffer[] = [];
-				try {
-					for (const item of msg.items) {
-						if (typeof item.byteLength === 'number' && item.byteLength < item.buffer.byteLength) {
-							transport.send(new Uint8Array(item.buffer, 0, item.byteLength));
-						} else {
-							transport.send(item.buffer);
-						}
-						if (item.pooled && !options.needsEncryptedCopy) {
-							recycledBuffers.push(item.buffer);
-						}
-					}
-				} catch (err) {
-					settled = true;
-					cleanup();
-					reject(err instanceof Error ? err : new Error('Transport send failed.'));
-					return;
-				}
-				if (recycledBuffers.length > 0) {
-					worker.postMessage({ type: 'recycle_buffers', buffers: recycledBuffers }, recycledBuffers);
-				}
-				pushTransportState();
-				for (let i = 0; i < msg.items.length; i++) {
-					const item = msg.items[i];
-					onChunkSent({
+				for (const item of msg.items) {
+					const frameLen =
+						typeof item.byteLength === 'number'
+							? item.byteLength
+							: item.buffer.byteLength;
+					pendingBatchItems.push({
 						chunkIndex: item.chunkIndex,
 						plainBytesInChunk: item.plainBytesInChunk,
-						totalPlainBytesSent: computeWireFlushedBytes(item.totalPlainBytesSent),
+						totalPlainBytesSent: item.totalPlainBytesSent,
 						chunkSize: item.chunkSize,
 						hashedNewChunk: item.hashedNewChunk,
-						encryptedCopy: encryptedCopies[i]
+						buffer: item.buffer,
+						byteLength: frameLen,
+						pooled: Boolean(item.pooled),
+						encryptedCopy: options.needsEncryptedCopy ? item.buffer.slice(0) : undefined
 					});
+					pendingBatchBytes += frameLen;
 				}
+				drainPendingBatchItems();
+				if (pendingBatchItems.length > 0) {
+					setActiveWaitPolling(true);
+				}
+				pushTransportState();
 				return;
 			}
 
@@ -859,12 +941,19 @@ export async function streamFileEncryptedViaWorker(
 
 			if (msg.type === 'completed') {
 				const finishCompleted = async () => {
-					while (!settled && txChunkCtrl) {
-						const slot = txChunkReadSlot % TX_CHUNK_SLOTS;
-						if (Atomics.load(txChunkCtrl, slot) !== 1) break;
+					while (
+						!settled &&
+						transport.isOpen() &&
+						((txChunkCtrl && Atomics.load(txChunkCtrl, txChunkReadSlot % TX_CHUNK_SLOTS) === 1) ||
+							pendingBatchItems.length > 0)
+					) {
 						drainSabTxRing();
-						if (Atomics.load(txChunkCtrl, slot) !== 1) break;
-						await new Promise((r) => setTimeout(r, 4));
+						drainPendingBatchItems();
+						const sabHasMore =
+							txChunkCtrl !== null &&
+							Atomics.load(txChunkCtrl, txChunkReadSlot % TX_CHUNK_SLOTS) === 1;
+						if (!sabHasMore && pendingBatchItems.length === 0) break;
+						await new Promise((r) => setTimeout(r, 8));
 					}
 					const drainDeadline = performance.now() + 15_000;
 					while (

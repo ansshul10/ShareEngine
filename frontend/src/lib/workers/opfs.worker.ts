@@ -67,13 +67,16 @@ interface WorkerScope {
 const workerSelf = self as unknown as WorkerScope;
 
 const VERIFY_SLAB_BYTES = 4 * 1024 * 1024;
-const STALE_GAP_FLUSH_MS = 300;
-const LAN_GAP_HOLD_MS = 3000; // Preserve in-flight BLAKE3 across transient multi-PC jitter while ring < 75% full
+const STALE_GAP_FLUSH_MS = 250;
+const LAN_GAP_HOLD_MS = 800; // Preserve in-flight BLAKE3 across transient multi-PC jitter while preventing 3s gap freezes
 const IS_MOBILE_WORKER =
 	typeof navigator !== 'undefined' &&
 	/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-const MAX_RING_BYTES = IS_MOBILE_WORKER ? 32 * 1024 * 1024 : 48 * 1024 * 1024;
-const MAX_SLAB_BYTES = 8 * 1024 * 1024;
+const FAST_GAP_RING_BYTES = (IS_MOBILE_WORKER ? 16 : 28) * 1024 * 1024;
+const MAX_RING_BYTES = IS_MOBILE_WORKER ? 40 * 1024 * 1024 : 64 * 1024 * 1024;
+const MAX_SLAB_BYTES = 16 * 1024 * 1024;
+const WRITABLE_SLAB_COUNT = 4;
+const WRITABLE_INFLIGHT_CUSHION_BYTES = 32 * 1024 * 1024;
 const DEFAULT_FLUSH_TARGET_BYTES = 4 * 1024 * 1024;
 
 interface ByteRange {
@@ -110,11 +113,18 @@ let hashedContiguousOffset = 0;
 let inFlightHashValid = true;
 let spilledCount = 0;
 
-// Reusable slabs (1 for sync OPFS, 2 ping-pong slabs for async FileSystemWritableFileStream)
+// Reusable slabs (1 for sync OPFS, 4 pipelined slabs = 32 MB cushion for FileSystemWritableFileStream)
 let scratchSlab: Uint8Array | null = null;
-let writablePingSlabs: [Uint8Array, Uint8Array] | null = null;
-let writableSlabPromises: [Promise<void>, Promise<void>] = [Promise.resolve(), Promise.resolve()];
+let writablePingSlabs: Uint8Array[] | null = null;
+let writableSlabPromises: Promise<void>[] = [
+	Promise.resolve(),
+	Promise.resolve(),
+	Promise.resolve(),
+	Promise.resolve()
+];
 let writableSlabIdx = 0;
+let writableStreamCursor = 0;
+let writableInFlightBytes = 0;
 
 // Rolling telemetry accumulators emitted alongside write_acked
 let opfsWriteMsAcc = 0;
@@ -146,9 +156,12 @@ function getScratchSlab(): Uint8Array {
 	return scratchSlab;
 }
 
-function getWritablePingSlabs(): [Uint8Array, Uint8Array] {
+function getWritablePingSlabs(): Uint8Array[] {
 	if (!writablePingSlabs) {
-		writablePingSlabs = [new Uint8Array(MAX_SLAB_BYTES), new Uint8Array(MAX_SLAB_BYTES)];
+		writablePingSlabs = Array.from(
+			{ length: WRITABLE_SLAB_COUNT },
+			() => new Uint8Array(MAX_SLAB_BYTES)
+		);
 	}
 	return writablePingSlabs;
 }
@@ -242,7 +255,7 @@ function writeSyncBuffer(buffer: ArrayBuffer, atOffset: number): void {
 }
 
 async function waitAllWritableFlushed(): Promise<void> {
-	await Promise.all([writableQueue, writableSlabPromises[0], writableSlabPromises[1]]);
+	await Promise.all([writableQueue, ...writableSlabPromises]);
 }
 
 function scheduleAsyncWritableWrite(
@@ -251,23 +264,42 @@ function scheduleAsyncWritableWrite(
 	atOffset: number,
 	gen: number
 ): Promise<void> {
+	const stream = writableStream;
+	if (!stream || gen !== activeGeneration) return Promise.resolve();
 	const slabs = getWritablePingSlabs();
 	const view = slabs[slabIndex].subarray(0, len);
-	// Pipeline up to 2 concurrent FileSystemWritableFileStream writes across alternating ping-pong slabs
-	const writePromise = (async () => {
-		if (!writableStream || gen !== activeGeneration) return;
-		const t0 = performance.now();
-		await writableStream.write({
-			type: 'write',
-			position: atOffset,
-			data: view as BufferSource
-		});
-		opfsWriteMsAcc += performance.now() - t0;
-		const endPos = atOffset + len;
-		if (endPos > maxWrittenEnd) maxWrittenEnd = endPos;
+	const isSequential = atOffset === writableStreamCursor;
+	writableStreamCursor = atOffset + len;
+	const endPos = atOffset + len;
+	if (endPos > maxWrittenEnd) maxWrittenEnd = endPos;
+
+	const ackedEarly = writableInFlightBytes + len <= WRITABLE_INFLIGHT_CUSHION_BYTES;
+	writableInFlightBytes += len;
+	if (ackedEarly) {
 		emitWriteAck(len);
-	})();
+	}
+
+	const t0 = performance.now();
+	// Enqueue sequentially in FIFO call order onto WHATWG FileSystemWritableFileStream;
+	// slabs[slabIndex] stays pinned until writableSlabPromises[slabIndex] resolves.
+	const rawWrite = isSequential
+		? stream.write(view as BufferSource)
+		: stream.write({
+				type: 'write',
+				position: atOffset,
+				data: view as BufferSource
+			});
+
+	const writePromise = rawWrite.then(() => {
+		writableInFlightBytes = Math.max(0, writableInFlightBytes - len);
+		if (gen !== activeGeneration) return;
+		opfsWriteMsAcc += performance.now() - t0;
+		if (!ackedEarly) {
+			emitWriteAck(len);
+		}
+	});
 	writableSlabPromises[slabIndex] = writePromise.catch((err) => {
+		writableInFlightBytes = Math.max(0, writableInFlightBytes - len);
 		reportWorkerError(err, 0, 'Async FileSystemWritable write failed.');
 	});
 	return writePromise;
@@ -427,34 +459,41 @@ async function flushRunAsyncWritable(
 
 	while (flushedTotal < maxBytesToFlush) {
 		const idx = writableSlabIdx;
-		writableSlabIdx ^= 1;
+		writableSlabIdx = (writableSlabIdx + 1) % WRITABLE_SLAB_COUNT;
 		await writableSlabPromises[idx];
 		if (gen !== activeGeneration || !writableStream) break;
 
 		const slab = slabs[idx];
+		const targetSlabBytes = isSpill ? slab.byteLength : Math.min(slab.byteLength, flushTargetBytes);
 		let batchLen = 0;
 		const batchStart = cursor;
 
-		while (batchLen < slab.byteLength) {
+		while (batchLen < targetSlabBytes) {
 			const next = pendingRingChunks.get(cursor);
 			if (!next) break;
-			if (batchLen + next.bytes.byteLength > slab.byteLength) {
+			if (batchLen + next.bytes.byteLength > targetSlabBytes) {
 				if (batchLen === 0) {
-					// Single chunk oversized for slab -> copy exact buffer cleanly
+					// Single chunk oversized for slab -> drain prior pipelined slabs then write exact buffer
 					pendingRingChunks.delete(cursor);
 					const copy = new Uint8Array(next.bytes.byteLength);
 					copy.set(next.bytes);
 					ringQueuedBytes = Math.max(0, ringQueuedBytes - next.bytes.byteLength);
 					releaseSabSlot(next.sabSlot);
 					updateInFlightBlake3(copy, batchStart, isSpill);
-					const wp = writableQueue.then(async () => {
+					const wp = waitAllWritableFlushed().then(async () => {
 						if (!writableStream || gen !== activeGeneration) return;
 						const t0 = performance.now();
-						await writableStream.write({
-							type: 'write',
-							position: batchStart,
-							data: copy as BufferSource
-						});
+						const isSequential = batchStart === writableStreamCursor;
+						writableStreamCursor = batchStart + copy.byteLength;
+						await writableStream.write(
+							isSequential
+								? (copy as BufferSource)
+								: {
+										type: 'write',
+										position: batchStart,
+										data: copy as BufferSource
+									}
+						);
 						opfsWriteMsAcc += performance.now() - t0;
 						const endPos = batchStart + copy.byteLength;
 						if (endPos > maxWrittenEnd) maxWrittenEnd = endPos;
@@ -506,7 +545,7 @@ function scheduleGapFlush(resetTimer = false): void {
 	if (gapFlushTimer || pendingRingChunks.size === 0 || (!syncHandle && !writableStream)) return;
 	const scheduledGen = activeGeneration;
 	const delayMs =
-		ringQueuedBytes >= Math.floor(MAX_RING_BYTES * 0.75) ? STALE_GAP_FLUSH_MS : LAN_GAP_HOLD_MS;
+		ringQueuedBytes >= FAST_GAP_RING_BYTES ? STALE_GAP_FLUSH_MS : LAN_GAP_HOLD_MS;
 	gapFlushTimer = setTimeout(() => {
 		gapFlushTimer = null;
 		if ((!syncHandle && !writableStream) || scheduledGen !== activeGeneration || pendingRingChunks.size === 0) {
@@ -977,8 +1016,15 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 			activeTempName = null;
 			activeFsHandle = msg.fileHandle;
 			writableQueue = Promise.resolve();
-			writableSlabPromises = [Promise.resolve(), Promise.resolve()];
+			writableSlabPromises = [
+				Promise.resolve(),
+				Promise.resolve(),
+				Promise.resolve(),
+				Promise.resolve()
+			];
 			writableSlabIdx = 0;
+			writableStreamCursor = 0;
+			writableInFlightBytes = 0;
 			activeGeneration = msg.generation ?? 0;
 			writeOffset = 0;
 			maxWrittenEnd = 0;
@@ -1141,6 +1187,8 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 			}
 			activeFsHandle = null;
 			resetRingState(0);
+			writableStreamCursor = 0;
+			writableInFlightBytes = 0;
 			scratchSlab = null;
 			writablePingSlabs = null;
 			rxSab = null;
@@ -1156,6 +1204,8 @@ workerSelf.onmessage = async (event: MessageEvent<OpfsWorkerMsg>) => {
 			}
 			closeBoundPorts();
 			resetRingState(0);
+			writableStreamCursor = 0;
+			writableInFlightBytes = 0;
 			scratchSlab = null;
 			writablePingSlabs = null;
 			rxSab = null;

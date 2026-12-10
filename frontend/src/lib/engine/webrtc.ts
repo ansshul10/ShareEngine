@@ -20,12 +20,12 @@ const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
 const CHANNELS_PER_PC = 2; // 2 unordered channels per PC across parallel UDP/DTLS/SCTP associations
 const MAX_LAN_POOL_SIZE = 3;
 const WAN_CHANNEL_BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB native wakeup on WAN/P2P
-// 768 KB per-channel threshold on 2 MB/channel fires continuous native wakeups without bufferbloat
-const LAN_CHANNEL_BUFFER_LOW_THRESHOLD = 768 * 1024;
+// 1.5 MB per-channel threshold on 3.5 MB/channel keeps continuous C++ onbufferedamountlow wakeups (~2 MB drain)
+const LAN_CHANNEL_BUFFER_LOW_THRESHOLD = 1536 * 1024;
 const WAN_PC_SLOT_MAX_BUFFERED = 5 * 1024 * 1024;
 const WAN_PC_SLOT_HEADROOM_CAP = 5 * 1024 * 1024;
-const LAN_PC_SLOT_MAX_BUFFERED = 4 * 1024 * 1024;
-const LAN_PC_SLOT_HEADROOM_CAP = 4 * 1024 * 1024; // Matched to MAX_BUFFERED for balanced 3-PC feeding (~12 MB total)
+const LAN_PC_SLOT_MAX_BUFFERED = 6 * 1024 * 1024;
+const LAN_PC_SLOT_HEADROOM_CAP = 7 * 1024 * 1024; // Proven v2.3.2 headroom cap across 3 PCs (21 MB Desktop / 14 MB Mobile)
 const LAN_STATS_POLL_MS = 500;
 const LAN_CHUNK_LADDER = [128 * 1024, 192 * 1024, 240 * 1024] as const;
 const DTLS_BIND_PREFIX = '__se_dtls_bind:';
@@ -47,6 +47,7 @@ export interface LanStatsTelemetry {
 	chunkBytes: number;
 	rttMs: number;
 	packetsDiscarded: number;
+	intervalPacketsDiscarded?: number;
 	throughputBps: number;
 	totalBufferedBytes: number;
 	totalHeadroomBytes: number;
@@ -168,6 +169,7 @@ interface PeerSlot {
 	proofSent: boolean;
 	pendingProofJson: string | null;
 	networkType: string;
+	openedAtMs: number;
 }
 
 export class WebRtcTransport implements ChunkTransport {
@@ -191,6 +193,7 @@ export class WebRtcTransport implements ChunkTransport {
 	private emaThroughputBps = 0;
 	private cleanRttStreak = 0;
 	private stepDownCooldown = 0;
+	private prevPacketsDiscarded = 0;
 	private dtlsAuthKey: CryptoKey | null = null;
 	private requireDtlsBound = false;
 	private localSrflxIps = new Set<string>();
@@ -206,11 +209,8 @@ export class WebRtcTransport implements ChunkTransport {
 		this.role = role;
 		this.callbacks = callbacks;
 		this.iceServers = iceServers;
-		this.poolSize = Math.max(1, Math.min(MAX_LAN_POOL_SIZE, Math.floor(poolSize)));
-		this.maxLanPoolSize = Math.max(
-			this.poolSize,
-			Math.min(MAX_LAN_POOL_SIZE, Math.floor(maxLanPoolSize))
-		);
+		this.maxLanPoolSize = Math.max(1, Math.min(MAX_LAN_POOL_SIZE, Math.floor(maxLanPoolSize)));
+		this.poolSize = Math.max(1, Math.min(this.maxLanPoolSize, Math.floor(poolSize)));
 
 		if (role === 'sender') {
 			for (let i = 0; i < this.poolSize; i++) {
@@ -222,7 +222,15 @@ export class WebRtcTransport implements ChunkTransport {
 	}
 
 	setMaxLanPoolSize(cap: number): void {
-		this.maxLanPoolSize = Math.max(1, Math.min(MAX_LAN_POOL_SIZE, Math.floor(cap)));
+		const normalized = Math.max(1, Math.min(MAX_LAN_POOL_SIZE, Math.floor(cap)));
+		this.maxLanPoolSize = normalized;
+		this.poolSize = Math.min(this.poolSize, normalized);
+		for (const [idx, slot] of Array.from(this.peers.entries())) {
+			if (idx >= normalized && !this.everOpened && !slot.localFingerprint) {
+				this.finalizeSlotTeardown(slot);
+				this.peers.delete(idx);
+			}
+		}
 	}
 
 	setDtlsBindAuthKey(key: CryptoKey | null): void {
@@ -246,15 +254,19 @@ export class WebRtcTransport implements ChunkTransport {
 	}
 
 	areOpenSlotsDtlsBound(): boolean {
-		let openCount = 0;
+		let boundCount = 0;
+		const now = Date.now();
 		for (const slot of this.peers.values()) {
 			if (slot.failed) continue;
 			if (slot.channels.some((c) => c.readyState === 'open')) {
-				openCount++;
-				if (!slot.dtlsBound) return false;
+				if (slot.dtlsBound) {
+					boundCount++;
+				} else if (slot.openedAtMs > 0 && now - slot.openedAtMs >= 250) {
+					return false;
+				}
 			}
 		}
-		return openCount > 0;
+		return boundCount > 0;
 	}
 
 	async waitForDtlsBinding(timeoutMs = 1500): Promise<boolean> {
@@ -291,7 +303,8 @@ export class WebRtcTransport implements ChunkTransport {
 			dtlsBound: false,
 			proofSent: false,
 			pendingProofJson: null,
-			networkType: 'unknown'
+			networkType: 'unknown',
+			openedAtMs: 0
 		};
 		this.peers.set(normalizedIdx, slot);
 
@@ -729,6 +742,8 @@ export class WebRtcTransport implements ChunkTransport {
 			const intervalBps = dtSec >= 0.2 ? deltaBytes / dtSec : 0;
 			const totalBuffered = this.getBufferedAmount();
 			const totalHeadroom = this.getAvailableHeadroomBytes();
+			const deltaDiscarded = Math.max(0, packetsDiscarded - this.prevPacketsDiscarded);
+			this.prevPacketsDiscarded = packetsDiscarded;
 
 			this.callbacks.onStatsTelemetry?.({
 				dtlsCipher: dtlsCipher || 'DTLS-AES-GCM',
@@ -742,6 +757,7 @@ export class WebRtcTransport implements ChunkTransport {
 				chunkBytes: this.getRecommendedChunkBytes(),
 				rttMs: Math.round(maxRttSec * 1000 * 10) / 10,
 				packetsDiscarded,
+				intervalPacketsDiscarded: deltaDiscarded,
 				throughputBps: intervalBps,
 				totalBufferedBytes: totalBuffered,
 				totalHeadroomBytes: totalHeadroom,
@@ -767,13 +783,13 @@ export class WebRtcTransport implements ChunkTransport {
 				intervalBps > 2 * 1024 * 1024 &&
 				intervalBps < this.emaThroughputBps * 0.45;
 
-			if ((maxRttSec > 0.045 || throughputDropped || packetsDiscarded > 5) && this.stepDownCooldown === 0) {
+			if ((maxRttSec > 0.045 || throughputDropped || deltaDiscarded > 5) && this.stepDownCooldown === 0) {
 				this.cleanRttStreak = 0;
 				if (ladderIdx > 0) {
 					nextChunkBytes = LAN_CHUNK_LADDER[ladderIdx - 1];
 					this.stepDownCooldown = 1;
 				}
-			} else if (maxRttSec >= 0 && maxRttSec < 0.030 && !throughputDropped) {
+			} else if (maxRttSec >= 0 && maxRttSec < 0.030 && !throughputDropped && deltaDiscarded <= 5) {
 				this.cleanRttStreak++;
 				if (this.cleanRttStreak >= 2 && ladderIdx < LAN_CHUNK_LADDER.length - 1) {
 					nextChunkBytes = LAN_CHUNK_LADDER[ladderIdx + 1];
@@ -813,6 +829,9 @@ export class WebRtcTransport implements ChunkTransport {
 
 		dc.onopen = () => {
 			this.everOpened = true;
+			if (slot.openedAtMs === 0) {
+				slot.openedAtMs = Date.now();
+			}
 			void this.inspectSelectedRoute(slot.pc);
 			void this.trySendDtlsBindProof(slot);
 			for (const resolve of this.openWaiters.splice(0)) {
@@ -871,7 +890,10 @@ export class WebRtcTransport implements ChunkTransport {
 
 	async startOffer(): Promise<void> {
 		if (this.role !== 'sender' || this.closed) return;
-		const activeSlots = Array.from(this.peers.values()).sort((a, b) => a.pcIndex - b.pcIndex);
+		const limit = Math.min(this.poolSize, this.maxLanPoolSize);
+		const activeSlots = Array.from(this.peers.values())
+			.filter((s) => s.pcIndex < limit && !s.failed)
+			.sort((a, b) => a.pcIndex - b.pcIndex);
 		await Promise.all(activeSlots.map((slot) => this.startOfferForSlot(slot)));
 	}
 

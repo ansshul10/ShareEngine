@@ -326,11 +326,12 @@ function applyStatsTelemetry(stats: LanStatsTelemetry): void {
 			: 'AES-GCM 256';
 	t.allocMode = roomStore.sabActive ? 'SAB RING' : 'POOL ZERO-GC';
 
-	if (directOpfsPaused || t.ringQueuedBytes >= 24 * 1024 * 1024) {
+	const dropBurst = stats.intervalPacketsDiscarded ?? stats.packetsDiscarded;
+	if (directOpfsPaused || t.ringQueuedBytes >= (IS_MOBILE_RX ? 28 : 48) * 1024 * 1024) {
 		t.bottleneck = 'RECEIVER DISK';
 	} else if (
 		t.rttMs > 30 ||
-		t.packetsDiscarded > 5 ||
+		dropBurst > 5 ||
 		(stats.maxSlotBufferedBytes > 1024 * 1024 &&
 			stats.maxSlotBufferedBytes > Math.max(512 * 1024, stats.minSlotBufferedBytes) * 3)
 	) {
@@ -339,7 +340,7 @@ function applyStatsTelemetry(stats: LanStatsTelemetry): void {
 		t.backpressureStallMs >= 250 &&
 		stats.totalBufferedBytes >= stats.totalHeadroomBytes * 0.55 &&
 		t.rttMs < 15 &&
-		t.packetsDiscarded === 0
+		dropBurst === 0
 	) {
 		t.bottleneck = 'PHY LINK';
 	} else if (t.cryptoMs >= 200 && stats.totalBufferedBytes < 1024 * 1024) {
@@ -368,9 +369,9 @@ const RX_WRITE_COALESCE_BYTES = 2 * 1024 * 1024; // 2 MB coalesced disk + BLAKE3
 const IS_MOBILE_RX =
 	typeof navigator !== 'undefined' &&
 	/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-// Thresholds stay below rxSab 240 KB LAN capacity (18.75 MB Mobile / 30 MB Desktop) so flow_pace fires proactively
-const DIRECT_OPFS_PAUSE_BYTES = (IS_MOBILE_RX ? 14 : 24) * 1024 * 1024;
-const DIRECT_OPFS_RESUME_BYTES = (IS_MOBILE_RX ? 6 : 10) * 1024 * 1024;
+// Generous flow_pace buffer above 60% rxSab heap detach (opfs.worker.ts detaches slots before blocking ingress)
+const DIRECT_OPFS_PAUSE_BYTES = (IS_MOBILE_RX ? 36 : 64) * 1024 * 1024;
+const DIRECT_OPFS_RESUME_BYTES = (IS_MOBILE_RX ? 18 : 32) * 1024 * 1024;
 const SW_STREAM_PAUSE_BYTES = 32 * 1024 * 1024; // Service Worker ReadableStream backpressure watermark
 const SW_STREAM_RESUME_BYTES = 12 * 1024 * 1024;
 let rxFileGeneration = 0;
@@ -1359,7 +1360,7 @@ function openSenderSocket(
 				}
 			},
 			iceServers,
-			getRecommendedWebRtcPoolSize(),
+			Math.min(getRecommendedWebRtcPoolSize(), maxLanPool),
 			maxLanPool
 		);
 		if (activeDtlsAuthKey) {
@@ -2605,6 +2606,18 @@ function openReceiverSocket(
 		publishCombinedFlowPause();
 	};
 
+	const clearProvisionalPreviewerForLan = () => {
+		if (!activePreviewer || nextWriteIndex !== 0) return;
+		activePreviewer.dispose();
+		activePreviewer = null;
+		transferStore.previewKind = null;
+		transferStore.previewUrl = null;
+		transferStore.previewUnsupported = false;
+		if (rxDownloadStarted) {
+			configureDirectOpfsForCurrentFile();
+		}
+	};
+
 	triggerVisibilityReconnect = () => {
 		if (sessionId !== activeSessionId || wire.isOpen()) return;
 		clearReconnectTimer();
@@ -3127,6 +3140,7 @@ function openReceiverSocket(
 						}
 						roomStore.dtlsNativeActive = true;
 						transferStore.telemetry.activeMode = 'DTLS-NATIVE E2EE';
+						clearProvisionalPreviewerForLan();
 						if (queued.length > 0 && activeSaver?.supportsDirectOpfs) {
 							activeSaver.ingestDirectLanBatch(queued, opfsFileGeneration);
 						}
@@ -3137,6 +3151,7 @@ function openReceiverSocket(
 			}
 			roomStore.dtlsNativeActive = true;
 			transferStore.telemetry.activeMode = 'DTLS-NATIVE E2EE';
+			clearProvisionalPreviewerForLan();
 			rxRawMicroBatch.push(frameBuffer);
 			if (!rxRawBatchScheduled) {
 				rxRawBatchScheduled = true;
@@ -3356,14 +3371,15 @@ function openReceiverSocket(
 							);
 							activeCryptoPool?.setActiveRoute(route);
 							if (route === 'LOCAL LAN' && activePreviewer && nextWriteIndex === 0) {
-								activePreviewer.dispose();
-								activePreviewer = null;
-								transferStore.previewKind = null;
-								transferStore.previewUrl = null;
-								transferStore.previewUnsupported = false;
-								if (rxDownloadStarted) {
-									configureDirectOpfsForCurrentFile();
-								}
+								clearProvisionalPreviewerForLan();
+								sendSignal({
+									type: 'peer_caps',
+									caps: {
+										...getLocalDeviceCapabilities(),
+										dtlsNative: Boolean(activeSaver?.supportsDirectOpfs)
+									},
+									dtls_double_lock: roomStore.pqDoubleLock
+								});
 							}
 						}
 					},
@@ -3741,7 +3757,7 @@ function openReceiverSocket(
 					file_id: nextFileId ?? undefined,
 					caps: {
 						...getLocalDeviceCapabilities(),
-						dtlsNative: Boolean(activeSaver?.supportsDirectOpfs && !activePreviewer)
+						dtlsNative: Boolean(activeSaver?.supportsDirectOpfs)
 					}
 				});
 			});
@@ -4081,7 +4097,7 @@ export async function beginReceiverDownload(selectedIds?: string[]): Promise<voi
 	await acquireWakeLock();
 	const receiverCaps = {
 		...getLocalDeviceCapabilities(),
-		dtlsNative: Boolean(activeSaver.supportsDirectOpfs && !activePreviewer)
+		dtlsNative: Boolean(activeSaver.supportsDirectOpfs)
 	};
 	if (isQueue) {
 		activeWire.sendJson({
