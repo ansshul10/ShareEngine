@@ -12,10 +12,10 @@ const P2P_MAX_CHUNK_SIZE = 240 * 1024;
 const LAN_MAX_CHUNK_SIZE = 512 * 1024;
 const HIGH_WATER_MARK = 8 * 1024 * 1024;
 const LOW_WATER_MARK = 4 * 1024 * 1024;
-const LAN_DESKTOP_HIGH_WATER_MARK = 15 * 1024 * 1024;
-const LAN_DESKTOP_LOW_WATER_MARK = 11 * 1024 * 1024;
-const LAN_MOBILE_HIGH_WATER_MARK = 10 * 1024 * 1024;
-const LAN_MOBILE_LOW_WATER_MARK = 7 * 1024 * 1024;
+const LAN_DESKTOP_HIGH_WATER_MARK = 18 * 1024 * 1024;
+const LAN_DESKTOP_LOW_WATER_MARK = 12 * 1024 * 1024;
+const LAN_MOBILE_HIGH_WATER_MARK = 12 * 1024 * 1024;
+const LAN_MOBILE_LOW_WATER_MARK = 8 * 1024 * 1024;
 const BATCH_FLUSH_TARGET_BYTES = Math.round(1.5 * 1024 * 1024);
 const THROUGHPUT_SCALE_THRESHOLD_BPS = 1 * 1024 * 1024;
 const THROUGHPUT_SCALE_WINDOW_MS = 400;
@@ -552,7 +552,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				drainMode = 'none';
 			}
 		} else if (drainMode === 'headroom') {
-			const resumeHeadroom = poolCount <= 2 ? 4 * 1024 * 1024 : 5 * 1024 * 1024;
+			const resumeHeadroom = poolCount <= 2 ? 1536 * 1024 : 2 * 1024 * 1024;
 			const { high, low } = getActiveWatermarks();
 			if (
 				(activeRoute !== 'LOCAL LAN' ||
@@ -564,8 +564,17 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 				drainMode = 'none';
 			}
 		} else if (drainMode === 'water') {
-			const { low } = getActiveWatermarks();
-			if (mainBufferedAmount <= low) {
+			const { high, low } = getActiveWatermarks();
+			const resumeHeadroom = poolCount <= 2 ? 1536 * 1024 : 2 * 1024 * 1024;
+			const safeHeadroomResume =
+				activeRoute === 'LOCAL LAN'
+					? availableHeadroomBytes !== null &&
+						availableHeadroomBytes >= resumeHeadroom &&
+						mainBufferedAmount <= high
+					: availableHeadroomBytes !== null &&
+						availableHeadroomBytes >= 3 * 1024 * 1024 &&
+						mainBufferedAmount <= Math.max(high, 10 * 1024 * 1024);
+			if (mainBufferedAmount <= low || safeHeadroomResume) {
 				drainMode = 'none';
 			}
 		}
@@ -1244,7 +1253,7 @@ async function runTransferLoop(msg: Extract<TransferWorkerInbound, { type: 'star
 						dispatchOffset < msg.file.size &&
 						!refreshBackpressureState() &&
 						!isEffectivelyPaused() &&
-						sabEmitted < 32
+						sabEmitted < 64
 					) {
 						const nextLen = Math.min(chunkSize, msg.file.size - dispatchOffset);
 						if (bufferedSlabBytes < nextLen) {

@@ -318,6 +318,7 @@ function applyStatsTelemetry(stats: LanStatsTelemetry): void {
 	t.chunkBytes = stats.chunkBytes;
 	t.rttMs = stats.rttMs;
 	t.packetsDiscarded = stats.packetsDiscarded;
+	t.slotDebugSummary = stats.slotDebugSummary ?? '';
 	t.activeMode = roomStore.dtlsNativeActive
 		? 'DTLS-NATIVE E2EE'
 		: roomStore.pqDoubleLock && roomStore.activeRoute === 'LOCAL LAN'
@@ -377,6 +378,26 @@ let opfsFileGeneration = 0;
 let rxDirectOpfsMode = false;
 let directRxInFlight = 0;
 let rxFinalizing = false;
+let rxVerifyMs: number | null = null;
+
+if (typeof window !== 'undefined') {
+	window.__SHAREENGINE_METRICS__ = () => ({
+		role: roomStore.role,
+		status: roomStore.status,
+		errorMessage: roomStore.errorMessage,
+		activeRoute: roomStore.activeRoute,
+		progressPercent: transferStore.progressPercent,
+		bytesTransferred: transferStore.bytesTransferred,
+		fileSize: transferStore.fileSize,
+		speedMBps: transferStore.speedMBps,
+		integrityStatus: roomStore.integrityStatus,
+		blake3Digest: roomStore.blake3Digest,
+		dtlsNativeActive: roomStore.dtlsNativeActive,
+		crossOriginIsolated: window.crossOriginIsolated,
+		verifyMs: rxVerifyMs,
+		telemetry: { ...transferStore.telemetry }
+	});
+}
 let directRxPendingLengths = new Map<number, number>();
 let directRxContiguousBytes = 0;
 let rxContiguousBytes = 0;
@@ -716,6 +737,7 @@ export async function stopRelaySession(silent = false): Promise<void> {
 	rxDirectOpfsMode = false;
 	directRxInFlight = 0;
 	rxFinalizing = false;
+	rxVerifyMs = null;
 	directRxPendingLengths.clear();
 	directRxContiguousBytes = 0;
 	rxContiguousBytes = 0;
@@ -1610,6 +1632,9 @@ function openSenderSocket(
 							transferStore.bytesTransferred = latestQueueBytes;
 							transferStore.queueBytesCompleted = completedQueueBytes + latestQueueBytes;
 							transferStore.currentChunkSize = latestQueueChunkSize;
+							if (transport !== activeRtc) {
+								transferStore.telemetry.chunkBytes = latestQueueChunkSize;
+							}
 							speed.update(
 								completedQueueBytes + latestQueueBytes,
 								Math.max(totalQueueBytes, 1)
@@ -1719,6 +1744,9 @@ function openSenderSocket(
 						}
 						transferStore.bytesTransferred = latestSenderBytes;
 						transferStore.currentChunkSize = latestSenderChunkSize;
+						if (transport !== activeRtc) {
+							transferStore.telemetry.chunkBytes = latestSenderChunkSize;
+						}
 						speed.update(latestSenderBytes, targetFile.size);
 					};
 
@@ -2314,6 +2342,7 @@ export async function connectReceiverSession(
 	rxDirectOpfsMode = false;
 	directRxInFlight = 0;
 	rxFinalizing = false;
+	rxVerifyMs = null;
 	directRxPendingLengths.clear();
 	directRxContiguousBytes = 0;
 	rxContiguousBytes = 0;
@@ -2631,6 +2660,7 @@ function openReceiverSocket(
 		}
 
 		rxFinalizing = true;
+		const verifyStartedAt = performance.now();
 		try {
 			syncRxUiProgress(true);
 			if (rxGapTimer) {
@@ -2716,6 +2746,7 @@ function openReceiverSocket(
 
 			transferStore.speedMBps = 0;
 			transferStore.etaSeconds = 0;
+			rxVerifyMs = Math.round((performance.now() - verifyStartedAt) * 100) / 100;
 			sendSignal({ type: 'transfer_complete' });
 			roomStore.status = 'done';
 			stopMobileKeepAlive();
@@ -2777,6 +2808,9 @@ function openReceiverSocket(
 		directRxPendingLengths.set(ack.chunkIndex, ack.byteLength);
 		directOpfsUnflushedBytes += ack.byteLength;
 		totalUniqueRxBytes += ack.byteLength;
+		if (!activeRtc && ack.byteLength >= 64 * 1024) {
+			transferStore.telemetry.chunkBytes = ack.byteLength;
+		}
 		rxPendingUiChunks++;
 		rxPendingUiBytes += ack.byteLength;
 		syncDirectOpfsFlowControl();
@@ -3642,6 +3676,7 @@ function openReceiverSocket(
 				rxHashTail = Promise.resolve();
 				directRxInFlight = 0;
 				rxFinalizing = false;
+				rxVerifyMs = null;
 				directRxPendingLengths.clear();
 				directRxContiguousBytes = 0;
 				rxContiguousBytes = 0;

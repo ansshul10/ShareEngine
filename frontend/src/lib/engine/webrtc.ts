@@ -20,12 +20,12 @@ const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
 const CHANNELS_PER_PC = 2; // 2 unordered channels per PC across parallel UDP/DTLS/SCTP associations
 const MAX_LAN_POOL_SIZE = 3;
 const WAN_CHANNEL_BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB native wakeup on WAN/P2P
-// 1.5 MB per-channel threshold on 3.5 MB/channel keeps continuous C++ onbufferedamountlow wakeups (~2 MB drain)
-const LAN_CHANNEL_BUFFER_LOW_THRESHOLD = Math.round(1.5 * 1024 * 1024);
+// 768 KB per-channel threshold on 2 MB/channel fires continuous native wakeups without bufferbloat
+const LAN_CHANNEL_BUFFER_LOW_THRESHOLD = 768 * 1024;
 const WAN_PC_SLOT_MAX_BUFFERED = 5 * 1024 * 1024;
 const WAN_PC_SLOT_HEADROOM_CAP = 5 * 1024 * 1024;
-const LAN_PC_SLOT_MAX_BUFFERED = 6 * 1024 * 1024;
-const LAN_PC_SLOT_HEADROOM_CAP = 7 * 1024 * 1024; // Proven v2.3.2 headroom cap across 3 PCs (~21 MB total window)
+const LAN_PC_SLOT_MAX_BUFFERED = 4 * 1024 * 1024;
+const LAN_PC_SLOT_HEADROOM_CAP = 4 * 1024 * 1024; // Matched to MAX_BUFFERED for balanced 3-PC feeding (~12 MB total)
 const LAN_STATS_POLL_MS = 500;
 const LAN_CHUNK_LADDER = [128 * 1024, 192 * 1024, 240 * 1024] as const;
 const DTLS_BIND_PREFIX = '__se_dtls_bind:';
@@ -52,6 +52,7 @@ export interface LanStatsTelemetry {
 	totalHeadroomBytes: number;
 	maxSlotBufferedBytes: number;
 	minSlotBufferedBytes: number;
+	slotDebugSummary?: string;
 }
 
 function detectEnvironment(): { isMobile: boolean; isSafari: boolean; cores: number } {
@@ -628,6 +629,7 @@ export class WebRtcTransport implements ChunkTransport {
 			const netTypes = new Set<string>();
 			let maxSlotBuf = 0;
 			let minSlotBuf = Number.POSITIVE_INFINITY;
+			const slotDebugParts: string[] = [];
 
 			for (let idx = 0; idx < activeSlots.length; idx++) {
 				const slot = activeSlots[idx];
@@ -707,6 +709,12 @@ export class WebRtcTransport implements ChunkTransport {
 				const slotBuf = this.getSlotBufferedAmount(slot);
 				if (slotBuf > maxSlotBuf) maxSlotBuf = slotBuf;
 				if (slotBuf < minSlotBuf) minSlotBuf = slotBuf;
+				const p = selectedPair as { localCandidateId?: string; remoteCandidateId?: string; currentRoundTripTime?: number; packetsDiscardedOnSend?: number } | null;
+				const lc = p?.localCandidateId ? (stats.get(p.localCandidateId) as { candidateType?: string; address?: string } | undefined) : undefined;
+				const rc = p?.remoteCandidateId ? (stats.get(p.remoteCandidateId) as { candidateType?: string; address?: string } | undefined) : undefined;
+				slotDebugParts.push(
+					`pc${slot.pcIndex}[bound=${slot.dtlsBound ? 1 : 0},buf=${Math.round(slotBuf / 1024)}K,sent=${Math.round(dcBytes / 1024)}K,rtt=${Math.round((p?.currentRoundTripTime ?? 0) * 1000)},disc=${p?.packetsDiscardedOnSend ?? 0},${lc?.candidateType ?? '?'}:${lc?.address ?? '?'}->${rc?.candidateType ?? '?'}]`
+				);
 			}
 
 			const now = performance.now();
@@ -738,7 +746,8 @@ export class WebRtcTransport implements ChunkTransport {
 				totalBufferedBytes: totalBuffered,
 				totalHeadroomBytes: totalHeadroom,
 				maxSlotBufferedBytes: maxSlotBuf,
-				minSlotBufferedBytes: Number.isFinite(minSlotBuf) ? minSlotBuf : 0
+				minSlotBufferedBytes: Number.isFinite(minSlotBuf) ? minSlotBuf : 0,
+				slotDebugSummary: slotDebugParts.join(' ')
 			});
 
 			if (this.detectedRoute !== 'LOCAL LAN' || this.role !== 'sender' || dtSec < 0.2 || deltaBytes === 0) {

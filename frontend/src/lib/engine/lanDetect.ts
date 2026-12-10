@@ -66,6 +66,12 @@ export function classifyIceRoute(params: {
 	remoteType?: string;
 	samePublicNat: boolean;
 }): Extract<ActiveRoute, 'LOCAL LAN' | 'P2P DIRECT'> {
+	if (
+		typeof window !== 'undefined' &&
+		new URLSearchParams(window.location.search).get('benchRoute') === 'p2p'
+	) {
+		return 'P2P DIRECT';
+	}
 	const { localType, remoteType, samePublicNat } = params;
 	if (localType === 'host' && remoteType === 'host') {
 		return 'LOCAL LAN';

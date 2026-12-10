@@ -28,6 +28,7 @@ export interface EngineTelemetrySnapshot {
 	backpressureStallMs: number;
 	spilledCount: number;
 	packetsDiscarded: number;
+	slotDebugSummary?: string;
 }
 
 function defaultTelemetry(): EngineTelemetrySnapshot {
@@ -48,7 +49,8 @@ function defaultTelemetry(): EngineTelemetrySnapshot {
 		ringQueuedBytes: 0,
 		backpressureStallMs: 0,
 		spilledCount: 0,
-		packetsDiscarded: 0
+		packetsDiscarded: 0,
+		slotDebugSummary: ''
 	};
 }
 

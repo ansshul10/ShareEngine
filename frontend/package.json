@@ -14,6 +14,7 @@
 		"prepare": "svelte-kit sync || echo ''",
 		"generate:icons": "node scripts/generate-icons.mjs",
 		"test": "node --test src/lib/engine/__tests__/hyperlan.v3.test.ts",
+		"bench:all": "node tests/bench/run-bench.mjs",
 		"check": "wrangler types --check --include-main-module=false && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"gen": "wrangler types --include-main-module=false"
@@ -23,6 +24,7 @@
 		"@sveltejs/adapter-cloudflare": "^8.0.2",
 		"@sveltejs/kit": "^3.2.0",
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
+		"playwright-core": "^1.65.2",
 		"svelte": "^5.57.3",
 		"svelte-check": "^4.7.8",
 		"typescript": "^6.0.3",

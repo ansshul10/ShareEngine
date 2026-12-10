@@ -68,6 +68,7 @@ const workerSelf = self as unknown as WorkerScope;
 
 const VERIFY_SLAB_BYTES = 4 * 1024 * 1024;
 const STALE_GAP_FLUSH_MS = 300;
+const LAN_GAP_HOLD_MS = 3000; // Preserve in-flight BLAKE3 across transient multi-PC jitter while ring < 75% full
 const IS_MOBILE_WORKER =
 	typeof navigator !== 'undefined' &&
 	/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
@@ -157,6 +158,18 @@ function releaseSabSlot(slotIdx: number): void {
 	Atomics.store(rxSlotState, slotIdx, 0);
 	Atomics.add(rxCtrl, 3, 1);
 	Atomics.notify(rxCtrl, 3, 1);
+}
+
+function detachPinnedSabSlotsIfPressured(): void {
+	if (rxSabSlotCount <= 0 || pendingRingChunks.size < Math.floor(rxSabSlotCount * 0.6)) return;
+	for (const entry of pendingRingChunks.values()) {
+		if (entry.sabSlot >= 0) {
+			const slot = entry.sabSlot;
+			entry.bytes = entry.bytes.slice();
+			entry.sabSlot = -1;
+			releaseSabSlot(slot);
+		}
+	}
 }
 
 function resetRingState(startOffset = 0): void {
@@ -492,6 +505,8 @@ function scheduleGapFlush(resetTimer = false): void {
 	}
 	if (gapFlushTimer || pendingRingChunks.size === 0 || (!syncHandle && !writableStream)) return;
 	const scheduledGen = activeGeneration;
+	const delayMs =
+		ringQueuedBytes >= Math.floor(MAX_RING_BYTES * 0.75) ? STALE_GAP_FLUSH_MS : LAN_GAP_HOLD_MS;
 	gapFlushTimer = setTimeout(() => {
 		gapFlushTimer = null;
 		if ((!syncHandle && !writableStream) || scheduledGen !== activeGeneration || pendingRingChunks.size === 0) {
@@ -533,7 +548,7 @@ function scheduleGapFlush(resetTimer = false): void {
 				scheduleGapFlush();
 			}
 		})();
-	}, STALE_GAP_FLUSH_MS);
+	}, delayMs);
 }
 
 function reportWorkerError(err: unknown, id = 0, fallback = 'OPFS worker operation failed.'): void {
@@ -602,6 +617,7 @@ function enqueueRingChunkSync(offset: number, entry: PendingRingEntry): void {
 	}
 	pendingRingChunks.set(offset, entry);
 	ringQueuedBytes += entry.bytes.byteLength;
+	detachPinnedSabSlotsIfPressured();
 
 	fastForwardContiguousOffset();
 

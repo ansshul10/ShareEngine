@@ -657,7 +657,7 @@ export async function streamFileEncryptedViaWorker(
 				const headSlot = txChunkReadSlot % TX_CHUNK_SLOTS;
 				hasQueuedSabSlots = Atomics.load(txChunkCtrl, headSlot) === 1;
 			}
-			if (activeWaitPollTimer && bufferedAmount <= LOW_WATER_MARK && !hasQueuedSabSlots) {
+			if (activeWaitPollTimer && !hasQueuedSabSlots && bufferedAmount <= LOW_WATER_MARK) {
 				stopActiveWaitPoll();
 			}
 			worker.postMessage({
@@ -675,10 +675,8 @@ export async function streamFileEncryptedViaWorker(
 		const setActiveWaitPolling = (active: boolean) => {
 			if (settled) return;
 			if (active) {
-				// Rely on native unthrottled C++ onbufferedamountlow for LOCAL LAN so minimized desktop
-				// tabs never stall on 1000ms main-thread setInterval clamping; keep gentle 100ms safety net.
 				if (!activeWaitPollTimer && typeof transport.setBufferLowListener === 'function') {
-					activeWaitPollTimer = setInterval(pushTransportState, 10);
+					activeWaitPollTimer = setInterval(pushTransportState, 4);
 					pushTransportState();
 				}
 			} else {
@@ -744,6 +742,9 @@ export async function streamFileEncryptedViaWorker(
 
 			if (msg.type === 'sab_tx_wake') {
 				drainSabTxRing();
+				if (txChunkCtrl && Atomics.load(txChunkCtrl, txChunkReadSlot % TX_CHUNK_SLOTS) === 1) {
+					setActiveWaitPolling(true);
+				}
 				pushTransportState();
 				return;
 			}
