@@ -1,0 +1,121 @@
+name: Release ShareEngine Turbo Helper
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag without leading v (e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+          - os: ubuntu-latest
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Windows installer & portable archive
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          .\apps\turbo\packaging\package-windows.ps1
+          if (Get-Command makensis -ErrorAction SilentlyContinue) {
+            makensis dist-packages\windows\installer.nsi
+          }
+          if ($env:WINDOWS_PFX_BASE64 -and $env:WINDOWS_PFX_PASSWORD) {
+            $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
+            Get-ChildItem dist-packages\windows\*.exe | ForEach-Object {
+              & signtool sign /f $pfxPath /p $env:WINDOWS_PFX_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 $_.FullName
+            }
+          }
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+
+      - name: Build macOS bundle & optional signed/notarized DMG
+        if: matrix.platform == 'macos'
+        run: |
+          bash apps/turbo/packaging/package-macos.sh
+          if [[ -n "${APPLE_CERT_BASE64:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+            echo "$APPLE_CERT_BASE64" | base64 --decode > "${RUNNER_TEMP}/devid.p12"
+            security create-keychain -p ci-temp build.keychain
+            security default-keychain -s build.keychain
+            security unlock-keychain -p ci-temp build.keychain
+            security import "${RUNNER_TEMP}/devid.p12" -k build.keychain -P "${APPLE_CERT_PASSWORD}" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci-temp build.keychain
+            codesign --deep --force --options runtime --sign "Developer ID Application" "dist-packages/macos/ShareEngine Turbo.app"
+            hdiutil create -volname "ShareEngine Turbo" -srcfolder "dist-packages/macos/ShareEngine Turbo.app" -ov -format UDZO "dist-packages/macos/ShareEngineTurbo-macos.dmg"
+            if [[ -n "${APPLE_NOTARY_KEY:-}" && -n "${APPLE_NOTARY_KEY_ID:-}" ]]; then
+              echo "$APPLE_NOTARY_KEY" > "${RUNNER_TEMP}/AuthKey.p8"
+              xcrun notarytool submit "dist-packages/macos/ShareEngineTurbo-macos.dmg" --key "${RUNNER_TEMP}/AuthKey.p8" --key-id "${APPLE_NOTARY_KEY_ID}" --issuer "${APPLE_NOTARY_ISSUER}" --wait
+              xcrun stapler staple "dist-packages/macos/ShareEngineTurbo-macos.dmg"
+            fi
+          fi
+        env:
+          APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+
+      - name: Build Linux .deb and AppImage staging
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-3-dev libayatana-appindicator3-dev dpkg-dev
+          bash apps/turbo/packaging/package-linux.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbo-${{ matrix.platform }}
+          path: dist-packages/${{ matrix.platform }}/
+
+  publish-release:
+    needs: build-packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Generate SHA256SUMS.txt & signed update-manifest.json
+        env:
+          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+          TURBO_UPDATE_SIGNING_KEY_PEM: ${{ secrets.TURBO_UPDATE_SIGNING_KEY_PEM }}
+        run: |
+          VERSION_CLEAN="${RELEASE_VERSION#v}"
+          RELEASE_VERSION="${VERSION_CLEAN}" node infra/ci/sign-update-manifest.mjs release-artifacts
+      - name: Upload GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-artifacts/**/*
+            release-artifacts/SHA256SUMS.txt
+            release-artifacts/update-manifest.json
+            release-artifacts/update-manifest.sig
+
