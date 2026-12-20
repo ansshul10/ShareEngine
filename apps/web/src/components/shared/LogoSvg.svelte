@@ -14,19 +14,17 @@
   >
     <rect width="64" height="64" rx="18" fill="#F86939" />
     <path
-      d="M26 20 L16 32 L26 44"
-      fill="none"
-      stroke="#111111"
-      stroke-width="6"
-      stroke-linecap="round"
+      d="M36 13 L18 30.5 H35 Z"
+      fill="#F5F4EB"
+      stroke="#F5F4EB"
+      stroke-width="2"
       stroke-linejoin="round"
     />
     <path
-      d="M38 20 L48 32 L38 44"
-      fill="none"
-      stroke="#111111"
-      stroke-width="6"
-      stroke-linecap="round"
+      d="M28 51 L46 33.5 H29 Z"
+      fill="#F5F4EB"
+      stroke="#F5F4EB"
+      stroke-width="2"
       stroke-linejoin="round"
     />
   </svg>

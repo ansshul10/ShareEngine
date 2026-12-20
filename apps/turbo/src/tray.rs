@@ -13,37 +13,72 @@ use tray_icon::{Icon, TrayIconBuilder};
 
 const ICON_SIZE: u32 = 32;
 
-/// Generates a 32x32 ShareEngine rounded-square `#F86939` icon with dark `#111111` chevrons.
+fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 == 0.0 {
+        0.0
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0)
+    };
+    let cx = a.0 + t * dx;
+    let cy = a.1 + t * dy;
+    (p.0 - cx).hypot(p.1 - cy)
+}
+
+fn dist_to_triangle(p: (f32, f32), tri: [(f32, f32); 3]) -> f32 {
+    let [a, b, c] = tri;
+    let d1 = (p.0 - b.0) * (a.1 - b.1) - (a.0 - b.0) * (p.1 - b.1);
+    let d2 = (p.0 - c.0) * (b.1 - c.1) - (b.0 - c.0) * (p.1 - c.1);
+    let d3 = (p.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (p.1 - a.1);
+    let inside = !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0));
+    let edge = dist_to_segment(p, a, b)
+        .min(dist_to_segment(p, b, c))
+        .min(dist_to_segment(p, c, a));
+    if inside { -edge } else { edge }
+}
+
+/// Generates a 32x32 ShareEngine rounded-square `#F86939` icon with Arctic `#F5F4EB` twin-blade lightning mark.
 fn make_shareengine_rgba_icon() -> Option<Icon> {
     let mut rgba = vec![0u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
+    let size = ICON_SIZE as f32;
+    let rx = 18.0 / 64.0;
+    let half = 0.5 - rx;
+    let stroke_half = 1.0 / 64.0;
+    let top_tri = [
+        (36.0 / 64.0, 13.0 / 64.0),
+        (18.0 / 64.0, 30.5 / 64.0),
+        (35.0 / 64.0, 30.5 / 64.0),
+    ];
+    let bot_tri = [
+        (28.0 / 64.0, 51.0 / 64.0),
+        (46.0 / 64.0, 33.5 / 64.0),
+        (29.0 / 64.0, 33.5 / 64.0),
+    ];
+
     for y in 0..ICON_SIZE {
         for x in 0..ICON_SIZE {
             let idx = ((y * ICON_SIZE + x) * 4) as usize;
-            let dx = x.min(ICON_SIZE - 1 - x);
-            let dy = y.min(ICON_SIZE - 1 - y);
-            let in_corner_cut = dx < 4 && dy < 4 && (4 - dx) * (4 - dx) + (4 - dy) * (4 - dy) > 16;
-            if in_corner_cut {
+            let p = ((x as f32 + 0.5) / size, (y as f32 + 0.5) / size);
+
+            // Signed distance to rounded square squircle
+            let qx = (p.0 - 0.5).abs() - half;
+            let qy = (p.1 - 0.5).abs() - half;
+            let box_dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rx;
+            let alpha = (0.5 - box_dist * size).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
                 continue;
             }
-            // Draw compact `<` and `>` strokes in #111111 against #F86939
-            let left_chevron = (8..=13).contains(&x)
-                && ((x as i32 - 8) == (y as i32 - 16).abs()
-                    || (x as i32 - 9) == (y as i32 - 16).abs());
-            let right_chevron = (18..=23).contains(&x)
-                && ((23 - x as i32) == (y as i32 - 16).abs()
-                    || (22 - x as i32) == (y as i32 - 16).abs());
 
-            if left_chevron || right_chevron {
-                rgba[idx] = 0x11;
-                rgba[idx + 1] = 0x11;
-                rgba[idx + 2] = 0x11;
-                rgba[idx + 3] = 0xff;
-            } else {
-                rgba[idx] = 0xF8;
-                rgba[idx + 1] = 0x69;
-                rgba[idx + 2] = 0x39;
-                rgba[idx + 3] = 0xff;
-            }
+            let d_top = dist_to_triangle(p, top_tri);
+            let d_bot = dist_to_triangle(p, bot_tri);
+            let cov = (0.5 - (d_top.min(d_bot) - stroke_half) * size).clamp(0.0, 1.0);
+
+            rgba[idx] = (248.0 + (245.0 - 248.0) * cov).round() as u8;
+            rgba[idx + 1] = (105.0 + (244.0 - 105.0) * cov).round() as u8;
+            rgba[idx + 2] = (57.0 + (235.0 - 57.0) * cov).round() as u8;
+            rgba[idx + 3] = (255.0 * alpha).round() as u8;
         }
     }
     Icon::from_rgba(rgba, ICON_SIZE, ICON_SIZE).ok()

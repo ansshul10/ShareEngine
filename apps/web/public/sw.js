@@ -1,5 +1,5 @@
 /* ShareEngine Hand-Written Service Worker (Phase 2) */
-const SHELL_CACHE = "se-shell-v2";
+const SHELL_CACHE = "se-shell-v3";
 const ASSET_CACHE = "se-assets-v2";
 const PRECACHE_URLS = ["/", "/offline.html", "/manifest.webmanifest", "/favicon.svg"];
 
