@@ -2,7 +2,7 @@
 
 **LAN-only file, folder, text, and link transfer — built to saturate your local network.**
 
-> **Phase 3 Status:** Trust & Daily Use complete (`apps/web`, `apps/signal`, `crates/se-core`, `crates/se-proto`, `crates/se-wasm`, `infra/`). Builds on Phase 1–2 with fail-closed `Ed25519`/`ECDSA P-256` DTLS `a=fingerprint:` signatures, deterministic 4-word SAS pairing, `/devices` trust/auto-accept/pinning/blocking/rate-limiting (`se_devices_v1`), local-only searchable `/history` (`se_history_v1`), 2-tap E2E encrypted text/link/clipboard transfers, non-blocking one-to-many `BoundedBroadcastRing` fan-out, `/settings` live Capability Matrix & storage controls, and WCAG 2.2 AA dialog focus traps. All speed claims and defaults remain backed by Phase 0 loopback measurements in [bench/results/REPORT.md](bench/results/REPORT.md); LAN hardware tests remain `pending-lan-run` via `pnpm bench:lan`.
+> **Phase 4 Status:** Turbo Mode complete (`apps/turbo`, `apps/web`, `apps/signal`, `crates/se-core`, `crates/se-proto`, `crates/se-wasm`, `infra/`). Adds the cross-platform Rust Turbo agent (`shareengine-turbo`: system tray + `--headless`, Multi-TCP+TLS default + QUIC fallback, `4 MiB` aligned disk pipeline + `rayon` BLAKE3 + adaptive `zstd` + kill/restart resume, mDNS `_shareengine._tcp` discovery, mutual TLS 1.3 cert pinning + 4-word SAS, and hardened `127.0.0.1:47821–47830` loopback HTTP/WS/SSE API with unsigned Windows/macOS/Linux installers & Linux `sysctl` tuning script) plus Desktop-only lazy-loaded Web UI LNA consent integration (`targetAddressSpace: 'loopback'`). All speed claims come strictly from saved benchmark outputs in [bench/results/](bench/results/) (`turbo-loopback.json` + Phase 0 baselines in [bench/results/REPORT.md](bench/results/REPORT.md)); two-device LAN runs remain `pending-lan-run` via `pnpm bench:lan`.
 
 ---
 
@@ -18,14 +18,15 @@ shareengine/
     se-wasm/               # Pure-Rust BLAKE3 wasm32-unknown-unknown kernel (no C glue)
   apps/
     signal/                # Rust axum/tokio WebSocket signaling server (HMAC rooms)
-    web/                   # Svelte 5 + Vite + TS PWA (strict Desktop/Mobile split, /lab, SW)
+    turbo/                 # Rust Turbo agent (Multi-TCP+TLS/QUIC, mDNS, tray + loopback API, packaging/)
+    web/                   # Svelte 5 + Vite + TS PWA (strict Desktop/Mobile split, /lab, SW, Desktop Turbo bridge)
   bench/
     webrtc-lab/            # Browser WebRTC DataChannel matrix lab (loopback + LAN HTTPS)
     quic-lab/              # Rust QUIC (quinn) vs Multi-TCP+TLS (rustls) benchmark
     disk-lab/              # Native Rust + Browser OPFS/FSA disk & hashing benchmarks
     scripts/               # Single-command LAN coordinator & SVG/REPORT.md generator
-    results/               # Saved CSV/JSON benchmark outputs, charts/, and REPORT.md
-  e2e/                     # Playwright E2E tests (phase1 + phase2 + phase3: 1 GB BLAKE3, resume, folder, 5k files, SAS/pairing, text, broadcast, /history)
+    results/               # Saved CSV/JSON benchmark outputs, charts/, REPORT.md, and turbo-loopback.json
+  e2e/                     # Playwright E2E tests (phase1–phase4: 1 GB Web & Turbo BLAKE3, resume, folder, 5k files, SAS/LNA)
   infra/
     cloudflare/            # Cloudflare Pages _headers, _redirects, wrangler.toml
     oracle/                # Oracle Cloud VM setup.sh, systemd unit, Caddyfile, CF firewall refresh, deploy.sh
@@ -48,6 +49,12 @@ shareengine/
    pnpm --filter @shareengine/web dev
    ```
 4. Open `http://localhost:5173` in two browser tabs or two browser contexts.
+5. *(Optional — Desktop Turbo mode)* Start the native Turbo agent (`apps/turbo`) and click **Connect Turbo** inside the Desktop UI (never auto-probed on initial page load):
+   ```bash
+   cargo run -p turbo -- --port 47821
+   # Loopback speed gate benchmark:
+   cargo run --release -p turbo -- bench-loopback --bytes-mib 1024 --streams 8 --out bench/results/turbo-loopback.json
+   ```
 
 ---
 

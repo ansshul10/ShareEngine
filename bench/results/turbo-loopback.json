@@ -1,0 +1,12 @@
+{
+  "os": "windows",
+  "arch": "x86_64",
+  "transport": "tcpTls",
+  "streams": 8,
+  "bytesMib": 1024,
+  "elapsedMs": 286.3616,
+  "throughputMbPerS": 3575.8984444841767,
+  "diskBackedElapsedMs": 996.3894,
+  "diskBackedMbPerS": 513.8553260402008,
+  "verifiedIntegrity": true
+}

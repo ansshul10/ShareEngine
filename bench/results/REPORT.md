@@ -135,3 +135,14 @@ Generated: 2026-12-20T06:25:19.964Z
 - **Turbo Default Transport (Windows baseline, pending LAN Wi-Fi/Ethernet verification):** **Multi-stream TCP+TLS (`tokio-rustls`) with QUIC runtime fallback** (QUIC best raw: **274.4 MB/s**, Multi-TCP+TLS best raw: **6700.9 MB/s**; final per-OS Wi-Fi vs Ethernet default confirmed via `pnpm bench:lan`).
 - **Block & Resume Unit:** **4 MiB** aligned block assembly + `BLAKE3(block)` verification (confirmed faster and lower flush penalty than 16–256 KiB positional writes in `disk-lab`).
 
+---
+
+## 7. Phase 4 Turbo Agent Loopback Verification (`shareengine-turbo bench-loopback`)
+
+Measured on **Windows 10.0.26300 x86_64** using the built `apps/turbo` Multi-TCP+TLS (`tokio-rustls`) pipeline (`1024 MiB`, `8` streams, saved in [turbo-loopback.json](turbo-loopback.json)):
+
+| Pipeline Stage | Target | Measured Throughput | Elapsed | Verified |
+|---|---|---|---|---|
+| `apps/turbo` Multi-TCP+TLS framed stream (`1024 MiB`, `8` streams) | ≥ 1,500 MB/s (1.5 GB/s) | **3575.9 MB/s** (`3.58 GB/s`) | `286.4 ms` | PASS |
+| Full disk-to-disk `apps/turbo` agent (`512 MiB`, read + parallel `rayon` `BLAKE3` + preallocated write + `sync_all`) | Software not the bottleneck | **513.9 MB/s** | `996.4 ms` | `verifiedIntegrity: true` |
+
