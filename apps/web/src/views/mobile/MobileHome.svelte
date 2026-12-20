@@ -1,0 +1,156 @@
+<script lang="ts">
+  import Badge from "../../components/shared/Badge.svelte";
+  import DeviceIcon from "../../components/shared/DeviceIcon.svelte";
+  import InputPill from "../../components/shared/InputPill.svelte";
+  import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
+  import QrCodeBox from "../../components/shared/QrCodeBox.svelte";
+  import { formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import type { PeerInfo } from "$lib/proto/index.js";
+  import type { ActiveTransferView, SignalConnectionState } from "$lib/state/stores.js";
+
+  interface Props {
+    peers: PeerInfo[];
+    signalState: SignalConnectionState;
+    transfer: ActiveTransferView;
+    unit: SpeedUnit;
+    onSelectPeer: (peer: PeerInfo) => void;
+    onCreateCode: () => void;
+    onJoinCode: (code: string) => void;
+    onOpenDoctorHelp: () => void;
+  }
+
+  const {
+    peers,
+    signalState,
+    transfer,
+    unit,
+    onSelectPeer,
+    onCreateCode,
+    onJoinCode,
+    onOpenDoctorHelp,
+  }: Props = $props();
+
+  let joinInput = $state("");
+  let showQr = $state(false);
+  let waitedFourSeconds = $state(false);
+
+  $effect(() => {
+    if (peers.length > 0) {
+      waitedFourSeconds = false;
+      return;
+    }
+    const t = window.setTimeout(() => {
+      waitedFourSeconds = true;
+    }, 4000);
+    return () => clearTimeout(t);
+  });
+
+  const heroSpeed = $derived(formatMeasuredSpeed(transfer.speedBytesPerSec, unit));
+  const roomUrl = $derived(
+    signalState.roomCode ? `${window.location.origin}/j/${signalState.roomCode}` : window.location.origin,
+  );
+</script>
+
+<section class="mb-hero hero-block" aria-label="ShareEngine Speed Overview">
+  <h1 class="mb-hero-headline">SEND AT THE SPEED OF YOUR WI-FI.</h1>
+  <p class="mb-hero-sub">
+    Direct encrypted transfers between devices on the same local network. File bytes stay off our servers.
+  </p>
+  <div class="mb-hero-speed tabular" aria-live="polite">
+    {#if heroSpeed}
+      {heroSpeed}
+    {/if}
+  </div>
+</section>
+
+<section aria-labelledby="mb-devices-heading">
+  <h2 id="mb-devices-heading" class="mb-section-title">Devices on this Wi-Fi</h2>
+
+  {#if peers.length > 0}
+    <div class="mb-device-list">
+      {#each peers as peer (peer.deviceId)}
+        <button
+          type="button"
+          class="mb-device-card"
+          data-testid={`peer-tile-${peer.deviceId}`}
+          onclick={() => onSelectPeer(peer)}
+        >
+          <div style="display:flex;align-items:center;gap:12px;">
+            <DeviceIcon kind={peer.kind} size={26} />
+            <div>
+              <p class="mb-card-title">{peer.name}</p>
+              <p class="mb-card-caption">{peer.browser} · Tap to send</p>
+            </div>
+          </div>
+          <div class="mb-badges">
+            <Badge>Web</Badge>
+            {#if peer.caps.turbo}
+              <Badge accent>Turbo</Badge>
+            {/if}
+          </div>
+        </button>
+      {/each}
+    </div>
+  {:else}
+    <div class="mb-empty-card surface-card">
+      <div>
+        <h3 style="margin:0 0 6px;font-size:20px;font-weight:500;">
+          {waitedFourSeconds
+            ? "Open ShareEngine on another device on this Wi-Fi"
+            : "Looking for devices on this Wi-Fi…"}
+        </h3>
+        <p style="margin:0;color:var(--ink-2);font-size:14px;">
+          Or connect directly with a 6-digit code or QR link.
+        </p>
+      </div>
+
+      {#if waitedFourSeconds}
+        <button
+          type="button"
+          class="inline-link"
+          style="background:transparent;border:0;text-align:left;padding:0;color:var(--ink-2);font-size:14px;"
+          onclick={onOpenDoctorHelp}
+        >
+          Why can’t I see my device?
+        </button>
+      {/if}
+    </div>
+  {/if}
+
+  <div class="mb-surface-card surface-card" style="margin-top:16px;">
+    <form
+      class="mb-code-row"
+      onsubmit={(ev) => {
+        ev.preventDefault();
+        onJoinCode(joinInput);
+      }}
+    >
+      <InputPill
+        bind:value={joinInput}
+        placeholder="6-digit code"
+        ariaLabel="6-digit room code"
+        maxlength={6}
+        inputmode="numeric"
+      />
+      <NeumorphicButton type="submit" variant="primary" disabled={joinInput.replace(/\D/g, "").length !== 6}>
+        Join
+      </NeumorphicButton>
+    </form>
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <NeumorphicButton variant="secondary" onclick={onCreateCode}>
+        {signalState.roomCode ? `Code: ${signalState.roomCode}` : "Create code"}
+      </NeumorphicButton>
+      <NeumorphicButton variant="secondary" onclick={() => (showQr = !showQr)}>
+        {showQr ? "Hide QR" : "Show QR"}
+      </NeumorphicButton>
+    </div>
+
+    {#if showQr || signalState.roomCode}
+      <div class="mb-qr-wrap">
+        <QrCodeBox url={roomUrl} sizePx={152} />
+      </div>
+    {/if}
+  </div>
+</section>
+
