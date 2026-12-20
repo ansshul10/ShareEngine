@@ -1,0 +1,28 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / pnpm
+/node_modules/
+**/node_modules/
+**/dist/
+**/.vite/
+*.tsbuildinfo
+
+# Test & bench temp artifacts
+/playwright-report/
+/test-results/
+**/*.bench.tmp
+/bench/disk-lab/**/*.bin
+/bench/**/*.pem
+/bench/**/*.key
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+

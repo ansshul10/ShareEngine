@@ -1,0 +1,33 @@
+{
+  "name": "shareengine",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "vitest run",
+    "build": "pnpm -r --if-present build",
+    "bench:loopback": "node bench/scripts/bench-loopback.mjs",
+    "bench:lan": "node bench/scripts/bench-lan.mjs",
+    "bench:report": "node bench/scripts/generate-report.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "@playwright/test": "^1.51.1",
+    "@types/node": "^22.13.10",
+    "eslint": "^9.22.0",
+    "globals": "^16.0.0",
+    "selfsigned": "^2.4.1",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.27.0",
+    "vitest": "^3.0.9",
+    "ws": "^8.18.1"
+  }
+}
+

@@ -1,0 +1,4 @@
+packages:
+  - "bench/webrtc-lab"
+  - "bench/disk-lab/web"
+
