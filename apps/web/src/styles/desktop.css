@@ -45,6 +45,61 @@
   color: var(--ink);
 }
 
+.dt-theme-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: var(--r-pill);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.dt-theme-switch:hover .dt-theme-label {
+  color: var(--ink);
+}
+
+.dt-theme-track {
+  position: relative;
+  width: 38px;
+  height: 20px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--hairline);
+  background-color: var(--bg);
+  box-shadow: var(--shadow-in);
+  transition: background-color var(--t-med) var(--ease-spring);
+}
+
+.dt-theme-track[data-on="true"] {
+  background-color: var(--accent);
+  border-color: rgba(17, 17, 17, 0.22);
+}
+
+.dt-theme-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--r-pill);
+  background-color: var(--bg);
+  color: var(--ink);
+  box-shadow: var(--shadow-out-sm);
+  border: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--t-med) var(--ease-spring);
+}
+
+.dt-theme-track[data-on="true"] .dt-theme-knob {
+  transform: translateX(18px);
+}
+
 /* 64px Primary Nav */
 .dt-nav {
   height: 64px;

@@ -226,6 +226,14 @@ input {
   cursor: not-allowed;
 }
 
+.se-btn-primary:disabled {
+  opacity: 1;
+  background-color: var(--bg);
+  color: var(--ink-3);
+  border-color: var(--hairline);
+  box-shadow: var(--shadow-in);
+}
+
 .se-input-pill {
   width: 100%;
   min-height: 48px;

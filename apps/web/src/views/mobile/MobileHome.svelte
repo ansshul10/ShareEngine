@@ -64,7 +64,7 @@
 </section>
 
 <section aria-labelledby="mb-devices-heading">
-  <h2 id="mb-devices-heading" class="mb-section-title">Devices on this Wi-Fi</h2>
+  <h2 id="mb-devices-heading" class="mb-section-title">Devices on this Wi&#8209;Fi</h2>
 
   {#if peers.length > 0}
     <div class="mb-device-list">
@@ -96,8 +96,8 @@
       <div>
         <h3 style="margin:0 0 6px;font-size:20px;font-weight:500;">
           {waitedFourSeconds
-            ? "Open ShareEngine on another device on this Wi-Fi"
-            : "Looking for devices on this Wi-Fi…"}
+            ? "Open ShareEngine on another device on this Wi\u2011Fi"
+            : "Looking for devices on this Wi\u2011Fi…"}
         </h3>
         <p style="margin:0;color:var(--ink-2);font-size:14px;">
           Or connect directly with a 6-digit code or QR link.

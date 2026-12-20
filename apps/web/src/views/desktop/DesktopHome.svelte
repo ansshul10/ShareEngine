@@ -140,11 +140,11 @@
         </div>
         <h3 style="margin:0 0 8px;font-size:24px;font-weight:500;">
           {waitedFourSeconds
-            ? "Open ShareEngine on another device on this Wi-Fi"
-            : "Looking for devices on this Wi-Fi…"}
+            ? "Open ShareEngine on another device on this Wi\u2011Fi"
+            : "Looking for devices on this Wi\u2011Fi…"}
         </h3>
         <p style="margin:0;color:var(--ink-2);max-width:48ch;">
-          Devices sharing the same Wi-Fi appear here automatically. You can also connect using a 6-digit code or QR link.
+          Devices sharing the same Wi&#8209;Fi appear here automatically. You can also connect using a 6-digit code or QR link.
         </p>
 
         <form

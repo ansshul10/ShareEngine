@@ -239,7 +239,7 @@ test("captures Desktop (1440x900) and Mobile (390x844) screenshots in dark and l
   await dtPage.waitForTimeout(400);
   await dtPage.screenshot({ path: path.join(screenshotsDir, "desktop-dark-1440x900.png"), fullPage: true });
 
-  await dtPage.getByRole("button", { name: /Theme:/ }).click();
+  await dtPage.getByRole("switch", { name: /Theme:/ }).click();
   await expect(dtPage.locator("html")).toHaveAttribute("data-theme", "light");
   await dtPage.waitForTimeout(250);
   await dtPage.screenshot({ path: path.join(screenshotsDir, "desktop-light-1440x900.png"), fullPage: true });

@@ -170,7 +170,7 @@
     <div class="dt-accordion-row">
       <strong>3. Speed Doctor</strong>
       <p style="margin:0;color:var(--ink-2);">
-        If guest Wi-Fi AP isolation blocks discovery or wireless speeds drop below 15 MB/s, Speed Doctor surfaces the bottleneck in plain language.
+        If guest Wi&#8209;Fi AP isolation blocks discovery or wireless speeds drop below 15 MB/s, Speed Doctor surfaces the bottleneck in plain language.
       </p>
     </div>
   {:else if route === "privacy"}

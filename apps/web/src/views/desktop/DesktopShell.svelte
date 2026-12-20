@@ -70,6 +70,12 @@
   const showReceiveModal = $derived(
     transfer.direction === "receive" && transfer.status === "offered",
   );
+  const isLightTheme = $derived(
+    theme === "light" ||
+      (theme === "system" &&
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-color-scheme: light)").matches),
+  );
 </script>
 
 <div class="dt-root">
@@ -77,8 +83,31 @@
     <div class="dt-container dt-utility-inner">
       <button type="button" class="dt-utility-btn" onclick={() => onNavigate("/help")}>Help</button>
       <button type="button" class="dt-utility-btn" onclick={() => onNavigate("/help")}>How it works</button>
-      <button type="button" class="dt-utility-btn" onclick={onCycleTheme}>
-        Theme: {theme}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={isLightTheme}
+        aria-label={`Theme: ${theme}`}
+        class="dt-theme-switch"
+        onclick={onCycleTheme}
+      >
+        <span class="dt-theme-track" data-on={isLightTheme ? "true" : "false"}>
+          <span class="dt-theme-knob">
+            {#if isLightTheme}
+              <svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M3.5 8.5 L6.5 11.5 L12.5 4.5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.4"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            {/if}
+          </span>
+        </span>
+        <span class="dt-theme-label">{theme === "light" ? "Light" : theme === "system" ? "System" : "Dark"}</span>
       </button>
     </div>
   </div>

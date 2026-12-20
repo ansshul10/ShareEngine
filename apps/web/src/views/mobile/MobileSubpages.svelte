@@ -134,7 +134,7 @@
   {:else if route === "help"}
     <h1 style="margin:0;font-size:24px;font-weight:500;">How ShareEngine Works</h1>
     <p style="margin:0;color:var(--ink-2);font-size:14px;">
-      ShareEngine discovers nearby devices on the same Wi-Fi or 6-digit code and transfers encrypted blocks directly across WebRTC data channels.
+      ShareEngine discovers nearby devices on the same Wi&#8209;Fi or 6-digit code and transfers encrypted blocks directly across WebRTC data channels.
     </p>
   {:else if route === "privacy"}
     <h1 style="margin:0;font-size:24px;font-weight:500;">Privacy</h1>
