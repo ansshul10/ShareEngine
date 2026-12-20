@@ -27,6 +27,10 @@ export class SignalingClient {
   private listeners = new Set<SignalListener>();
   private pingTimer: number | null = null;
   private reconnectTimer: number | null = null;
+  private flushTimer: number | null = null;
+  private outboundQueue: ClientMessage[] = [];
+  private tokens = 16;
+  private lastTokenRefill = performance.now();
   private backoffMs = 1000;
   private closed = false;
   private pendingJoinCode: string | null = null;
@@ -136,9 +140,48 @@ export class SignalingClient {
   }
 
   send(msg: ClientMessage): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.tryDirectSend(msg)) return;
+    this.outboundQueue.push(msg);
+    this.scheduleFlush();
+  }
+
+  private tryDirectSend(msg: ClientMessage): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    const now = performance.now();
+    const elapsedSec = Math.max(0, (now - this.lastTokenRefill) / 1000);
+    // Keep slightly under apps/signal's 20 msg/s bucket so 8-PC bursts never drop ICE
+    this.tokens = Math.min(16, this.tokens + elapsedSec * 18);
+    this.lastTokenRefill = now;
+    if (this.outboundQueue.length === 0 && this.tokens >= 1) {
+      this.tokens -= 1;
       this.ws.send(JSON.stringify(msg));
+      return true;
     }
+    return false;
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer !== null) return;
+    this.flushTimer = window.setTimeout(() => {
+      this.flushTimer = null;
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.outboundQueue = [];
+        return;
+      }
+      const now = performance.now();
+      const elapsedSec = Math.max(0, (now - this.lastTokenRefill) / 1000);
+      this.tokens = Math.min(16, this.tokens + elapsedSec * 18);
+      this.lastTokenRefill = now;
+      while (this.outboundQueue.length > 0 && this.tokens >= 1) {
+        const next = this.outboundQueue.shift()!;
+        this.tokens -= 1;
+        this.ws.send(JSON.stringify(next));
+      }
+      if (this.outboundQueue.length > 0) {
+        this.scheduleFlush();
+      }
+    }, 60);
   }
 
   sendSignal(to: string, payload: unknown): void {
@@ -191,6 +234,11 @@ export class SignalingClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.flushTimer !== null) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    this.outboundQueue = [];
   }
 }
 

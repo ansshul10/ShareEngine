@@ -7,6 +7,7 @@ export const DEFAULT_CHUNK_SIZE = 64 * 1024;
 export const MAX_CHUNK_SIZE = 256 * 1024;
 
 export const FRAME_FLAG_EOF = 0x01;
+export const FRAME_FLAG_PROBE = 0x80;
 
 export const FrameType = {
   Data: 0x01,

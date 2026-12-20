@@ -30,3 +30,11 @@ fs.copyFileSync(builtPath, outWasm);
 const kb = (fs.statSync(outWasm).size / 1024).toFixed(2);
 console.log(`Built se_wasm.wasm: ${kb} KB -> ${path.relative(repoRoot, outWasm)}`);
 
+const zstdSrc = path.join(webDir, "node_modules/@bokuweb/zstd-wasm/dist/web/zstd.wasm");
+const zstdOut = path.join(outDir, "zstd.wasm");
+if (fs.existsSync(zstdSrc)) {
+  fs.copyFileSync(zstdSrc, zstdOut);
+  const zKb = (fs.statSync(zstdOut).size / 1024).toFixed(2);
+  console.log(`Staged zstd.wasm: ${zKb} KB -> ${path.relative(repoRoot, zstdOut)}`);
+}
+

@@ -28,6 +28,9 @@ export type CtrlChannelMessage =
   | { t: "credit"; grant: number }
   | { t: "blockHash"; blockIndex: number; hashHex: string }
   | { t: "compression"; enabled: boolean; reason: string; ratio?: number }
+  | { t: "probe-step-done"; stepN: number }
+  | { t: "probe-step-ack"; stepN: number; bytesReceived: number; elapsedMs: number }
+  | { t: "probe-complete" }
   | { t: "probeResult"; probeCapacityBps: number; chosenN: number }
   | { t: "pause" }
   | { t: "resume" }

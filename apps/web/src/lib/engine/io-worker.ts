@@ -1,65 +1,169 @@
+import { BlockBitmap } from "./block-bitmap.js";
+import {
+  COMPRESSION_MAX_LINK_BYTES_PER_SEC,
+  evaluateCompressionSample,
+  getZstdCodec,
+  shouldSkipCompressionByName,
+  type CompressionSetting,
+  type ZstdCodec,
+} from "./compression.js";
+import { CreditWindow, DEFAULT_CREDIT_WINDOW_BLOCKS } from "./credit-window.js";
+import type { ManifestEntryWire } from "./control.js";
 import {
   decodeFrameHeader,
   DEFAULT_BLOCK_SIZE,
   encodeFrameHeaderInto,
   FRAME_FLAG_EOF,
+  FRAME_FLAG_PROBE,
   FRAME_HEADER_LEN,
   FrameType,
 } from "./frame.js";
+import { LazyBlake3Pool } from "./hash-pool.js";
+import {
+  PackUnpackStream,
+  readPackSlice,
+  SMALL_FILE_THRESHOLD,
+  type VirtualPack,
+} from "./pack.js";
+import { ThroughputMonitor } from "./probe.js";
+import { Zip64Writer } from "./zip64.js";
 
 const HIGH_WATER_BYTES = 4 * 1024 * 1024;
 const LOW_THRESHOLD_BYTES = 1 * 1024 * 1024;
-const MAX_IN_FLIGHT_FSA_WRITES = 4;
+
+export interface SendBundleFileInput {
+  index: number;
+  file: File;
+  relativePath: string;
+  size: number;
+  mtimeMs: number;
+  mime: string;
+}
 
 type WorkerCommand =
+  | { type: "attach-channels"; role: "sender" | "receiver"; channels: RTCDataChannel[] }
+  | { type: "attach-channel"; role: "sender" | "receiver"; channel: RTCDataChannel; expectedCount: number }
+  | { type: "set-active-channels"; count: number }
+  | { type: "run-probe-send"; transferId: number; payloadBytes: number; steps: number[]; stepDurationMs: number }
+  | { type: "probe-step-continue" }
+  | { type: "flush-probe-step"; stepN: number }
   | {
-      type: "attach-channels";
-      role: "sender" | "receiver";
-      channels: RTCDataChannel[];
-    }
-  | {
-      type: "attach-channel";
-      role: "sender" | "receiver";
-      channel: RTCDataChannel;
-      expectedCount: number;
-    }
-  | {
-      type: "start-send";
-      file: File;
+      type: "start-send-bundle";
       transferId: number;
+      files: SendBundleFileInput[];
+      manifestEntries: ManifestEntryWire[];
+      packTotalBytes: number[];
       payloadBytes: number;
+      activeChannelCount: number;
+      compressionMode: CompressionSetting;
+      initialCredits: number;
+      skipBlockIndices: number[];
+      precomputedHashes: Record<number, string>;
+      linkCapacityBps: number;
     }
+  | { type: "credit-grant"; grant: number }
   | {
-      type: "start-recv";
+      type: "start-recv-bundle";
       transferId: number;
       totalBytes: number;
-      fileName: string;
-      storageMode: "opfs" | "fsa";
+      rootName: string;
+      isFolder: boolean;
+      storageMode: "opfs-file" | "opfs-zip64" | "fsa-file" | "fsa-dir";
+      opfsFileName: string;
+      entries: ManifestEntryWire[];
+      packTotalBytes: number[];
+      skipBlockIndices: number[];
+      existingHashes: Record<number, string>;
+      probeCapacityBps: number;
     }
-  | { type: "fsa-write-ack" }
+  | { type: "expected-block-hash"; blockIndex: number; hashHex: string }
+  | { type: "disk-write-ack"; globalBlockIndex: number }
+  | { type: "verify-root"; expectedRootHashHex: string }
   | { type: "pause" }
   | { type: "resume" }
+  | { type: "interrupt" }
   | { type: "cancel" };
 
-interface PendingBlock {
+interface StreamBlockDescriptor {
+  globalBlockIndex: number;
+  streamIndex: number;
+  localBlockIndex: number;
+  totalBlocksInStream: number;
+  byteOffsetInStream: number;
+  byteLength: number;
+  isPack: boolean;
+  packIndex: number;
+  largeManifestEntry?: ManifestEntryWire | undefined;
+  largeFile?: File | undefined;
+}
+
+interface PendingChunkBlock {
   buf: Uint8Array;
   received: number;
   expected: number;
 }
 
 let channels: RTCDataChannel[] = [];
+let activeChannelCount = 2;
 let openChannelCount = 0;
 let expectedChannelCount = 0;
 let paused = false;
 let canceled = false;
 let resumeResolvers: Array<() => void> = [];
 
+let senderCredits: CreditWindow | null = null;
+const hashPool = new LazyBlake3Pool();
+let zstdCodec: ZstdCodec | null = null;
+const probeBuf = new Uint8Array(64 * 1024);
+probeBuf.fill(0x37);
+
+let probeRecvStartedAt: number | null = null;
+let probeRecvBytes = 0;
+let probeContinueResolve: (() => void) | null = null;
+
+interface RecvSession {
+  transferId: number;
+  totalBytes: number;
+  rootName: string;
+  isFolder: boolean;
+  storageMode: "opfs-file" | "opfs-zip64" | "fsa-file" | "fsa-dir";
+  opfsFileName: string;
+  entries: ManifestEntryWire[];
+  packTotalBytes: number[];
+  descriptors: StreamBlockDescriptor[];
+  streamStartBlock: Map<number, number>;
+  bitmap: BlockBitmap;
+  expectedHashes: Map<number, string>;
+  verifiedHashes: string[];
+  reassembling: Map<number, PendingChunkBlock>;
+  completedRawBlocks: Map<number, Uint8Array>;
+  verifyingSet: Set<number>;
+  verifiedOrderBuffer: Map<number, Uint8Array>;
+  packUnpackers: Map<number, { nextLocalIdx: number; queue: Map<number, Uint8Array>; unpacker: PackUnpackStream }>;
+  zip64: Zip64Writer | null;
+  nextZipGlobalBlock: number;
+  access: FileSystemSyncAccessHandle | null;
+  opfsRoot: FileSystemDirectoryHandle | null;
+  receivedPayloadBytes: number;
+  inFlightWrites: number;
+  startedAt: number | null;
+  lastProgressAt: number;
+  monitor: ThroughputMonitor;
+  probeCapacityBps: number;
+  expectedRootHashHex: string | null;
+  verifyingRoot: boolean;
+  finished: boolean;
+  eofSeen: boolean;
+}
+
+let recv: RecvSession | null = null;
+
 function bindWorkerChannel(dc: RTCDataChannel, role: "sender" | "receiver"): void {
   dc.binaryType = "arraybuffer";
   dc.bufferedAmountLowThreshold = LOW_THRESHOLD_BYTES;
   if (role === "receiver") {
-    dc.onmessage = (chunkEv: MessageEvent<ArrayBuffer>) => {
-      void handleIncomingChunk(chunkEv.data);
+    dc.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
+      void handleIncomingFrame(ev.data);
     };
   }
   const markOpen = () => {
@@ -68,30 +172,9 @@ function bindWorkerChannel(dc: RTCDataChannel, role: "sender" | "receiver"): voi
       self.postMessage({ type: "channels-open" });
     }
   };
-  if (dc.readyState === "open") {
-    markOpen();
-  } else {
-    dc.onopen = markOpen;
-  }
+  if (dc.readyState === "open") markOpen();
+  else dc.onopen = markOpen;
 }
-
-let recvState: {
-  transferId: number;
-  totalBytes: number;
-  fileName: string;
-  opfsFileName: string;
-  storageMode: "opfs" | "fsa";
-  access: FileSystemSyncAccessHandle | null;
-  opfsRoot: FileSystemDirectoryHandle | null;
-  blocks: Map<number, PendingBlock>;
-  receivedBytes: number;
-  startedAt: number | null;
-  lastReportAt: number;
-  eofSeen: boolean;
-  inFlightFsa: number;
-  fsaAckWaiters: Array<() => void>;
-  finished: boolean;
-} | null = null;
 
 function waitBufferedLow(dc: RTCDataChannel): Promise<void> {
   if (dc.bufferedAmount <= LOW_THRESHOLD_BYTES || dc.readyState !== "open") {
@@ -107,189 +190,525 @@ function waitBufferedLow(dc: RTCDataChannel): Promise<void> {
       dc.removeEventListener("close", finish);
       resolve();
     };
-    // Safety fallback if a browser drops a bufferedamountlow edge under heavy Worker load
-    const timer = setTimeout(finish, 200);
+    const timer = setTimeout(finish, 150);
     dc.addEventListener("bufferedamountlow", finish);
     dc.addEventListener("close", finish);
   });
 }
 
-async function waitIfPaused(): Promise<void> {
-  while (paused && !canceled) {
-    await new Promise<void>((resolve) => {
-      resumeResolvers.push(resolve);
-    });
+async function drainChannels(subset: RTCDataChannel[]): Promise<void> {
+  const deadline = performance.now() + 300;
+  while (performance.now() < deadline && !canceled) {
+    const anyBuffered = subset.some((c) => c.readyState === "open" && c.bufferedAmount > 0);
+    if (!anyBuffered) return;
+    await new Promise((r) => setTimeout(r, 15));
   }
 }
 
-function waitFsaCredit(): Promise<void> {
-  if (!recvState || recvState.inFlightFsa < MAX_IN_FLIGHT_FSA_WRITES) {
-    return Promise.resolve();
+async function waitIfPaused(): Promise<void> {
+  while (paused && !canceled) {
+    await new Promise<void>((resolve) => resumeResolvers.push(resolve));
   }
-  return new Promise((resolve) => {
-    recvState?.fsaAckWaiters.push(resolve);
-  });
+}
+
+function buildDescriptors(
+  manifestEntries: ManifestEntryWire[],
+  packTotalBytes: number[],
+  inputFiles?: SendBundleFileInput[],
+): {
+  descriptors: StreamBlockDescriptor[];
+  streamStartBlock: Map<number, number>;
+  packs: VirtualPack[];
+} {
+  const largeManifest = manifestEntries.filter((e) => !e.packed);
+  const fileMap = new Map<number, File>();
+  if (inputFiles) {
+    for (const f of inputFiles) fileMap.set(f.index, f.file);
+  }
+
+  // Reconstruct VirtualPacks when sending
+  const packs: VirtualPack[] = [];
+  if (inputFiles) {
+    const smallManifest = manifestEntries.filter((e) => e.packed);
+    const byPack = new Map<number, ManifestEntryWire[]>();
+    for (const m of smallManifest) {
+      const pIdx = m.packIndex ?? 0;
+      const arr = byPack.get(pIdx) ?? [];
+      arr.push(m);
+      byPack.set(pIdx, arr);
+    }
+    const te = new TextEncoder();
+    for (let p = 0; p < packTotalBytes.length; p++) {
+      const items = byPack.get(p) ?? [];
+      const parts = items.map((m) => {
+        const pathBytes = te.encode(m.relativePath);
+        const hdr = new Uint8Array(24 + pathBytes.byteLength);
+        const v = new DataView(hdr.buffer);
+        v.setUint32(0, 0x5345504b, true);
+        v.setUint16(4, pathBytes.byteLength, true);
+        v.setUint16(6, 0, true);
+        v.setFloat64(8, m.mtimeMs, true);
+        v.setBigUint64(16, BigInt(m.size), true);
+        hdr.set(pathBytes, 24);
+        const offsetInPack = m.packOffset ?? 0;
+        return {
+          entryIndex: m.index,
+          headerBytes: hdr,
+          file: fileMap.get(m.index)!,
+          offsetInPack,
+          payloadOffsetInPack: offsetInPack + hdr.byteLength,
+          payloadLength: m.size,
+        };
+      });
+      packs.push({
+        packIndex: p,
+        fileIndex: largeManifest.length + p,
+        totalBytes: packTotalBytes[p] ?? 0,
+        parts,
+      });
+    }
+  }
+
+  const descriptors: StreamBlockDescriptor[] = [];
+  const streamStartBlock = new Map<number, number>();
+  let globalIdx = 0;
+
+  for (let s = 0; s < largeManifest.length; s++) {
+    const entry = largeManifest[s]!;
+    streamStartBlock.set(s, globalIdx);
+    const numBlocks = entry.size === 0 ? 0 : Math.ceil(entry.size / DEFAULT_BLOCK_SIZE);
+    for (let lb = 0; lb < numBlocks; lb++) {
+      const off = lb * DEFAULT_BLOCK_SIZE;
+      descriptors.push({
+        globalBlockIndex: globalIdx++,
+        streamIndex: s,
+        localBlockIndex: lb,
+        totalBlocksInStream: numBlocks,
+        byteOffsetInStream: off,
+        byteLength: Math.min(DEFAULT_BLOCK_SIZE, entry.size - off),
+        isPack: false,
+        packIndex: -1,
+        largeManifestEntry: entry,
+        largeFile: fileMap.get(entry.index),
+      });
+    }
+  }
+
+  for (let p = 0; p < packTotalBytes.length; p++) {
+    const streamIdx = largeManifest.length + p;
+    const total = packTotalBytes[p] ?? 0;
+    streamStartBlock.set(streamIdx, globalIdx);
+    const numBlocks = total === 0 ? 0 : Math.ceil(total / DEFAULT_BLOCK_SIZE);
+    for (let lb = 0; lb < numBlocks; lb++) {
+      const off = lb * DEFAULT_BLOCK_SIZE;
+      descriptors.push({
+        globalBlockIndex: globalIdx++,
+        streamIndex: streamIdx,
+        localBlockIndex: lb,
+        totalBlocksInStream: numBlocks,
+        byteOffsetInStream: off,
+        byteLength: Math.min(DEFAULT_BLOCK_SIZE, total - off),
+        isPack: true,
+        packIndex: p,
+      });
+    }
+  }
+
+  return { descriptors, streamStartBlock, packs };
 }
 
 self.onmessage = (ev: MessageEvent<WorkerCommand>) => {
   const msg = ev.data;
-  if (msg.type === "attach-channels") {
-    channels = msg.channels;
-    openChannelCount = 0;
-    expectedChannelCount = msg.channels.length;
-    paused = false;
-    canceled = false;
-    for (const dc of channels) {
-      bindWorkerChannel(dc, msg.role);
-    }
-    return;
-  }
-
-  if (msg.type === "attach-channel") {
-    if (channels.length === 0) {
+  switch (msg.type) {
+    case "attach-channels":
+      channels = msg.channels;
+      activeChannelCount = channels.length;
       openChannelCount = 0;
+      expectedChannelCount = msg.channels.length;
       paused = false;
       canceled = false;
-    }
-    expectedChannelCount = msg.expectedCount;
-    channels.push(msg.channel);
-    bindWorkerChannel(msg.channel, msg.role);
-    return;
-  }
+      for (const dc of channels) bindWorkerChannel(dc, msg.role);
+      return;
 
-  if (msg.type === "start-send") {
-    void runSender(msg.file, msg.transferId, msg.payloadBytes);
-    return;
-  }
+    case "attach-channel":
+      if (channels.length === 0) {
+        openChannelCount = 0;
+        paused = false;
+        canceled = false;
+      }
+      expectedChannelCount = msg.expectedCount;
+      activeChannelCount = msg.expectedCount;
+      channels.push(msg.channel);
+      bindWorkerChannel(msg.channel, msg.role);
+      return;
 
-  if (msg.type === "start-recv") {
-    void initReceiver(msg.transferId, msg.totalBytes, msg.fileName, msg.storageMode);
-    return;
-  }
+    case "set-active-channels":
+      activeChannelCount = Math.max(1, Math.min(msg.count, channels.length));
+      return;
 
-  if (msg.type === "fsa-write-ack") {
-    if (recvState) {
-      recvState.inFlightFsa = Math.max(0, recvState.inFlightFsa - 1);
-      const next = recvState.fsaAckWaiters.shift();
-      next?.();
-      void maybeFinalizeReceiver();
-    }
-    return;
-  }
+    case "run-probe-send":
+      void runProbeSender(msg.transferId, msg.payloadBytes, msg.steps, msg.stepDurationMs);
+      return;
 
-  if (msg.type === "pause") {
-    paused = true;
-    return;
-  }
+    case "probe-step-continue":
+      probeContinueResolve?.();
+      probeContinueResolve = null;
+      return;
 
-  if (msg.type === "resume") {
-    paused = false;
-    const waiters = resumeResolvers;
-    resumeResolvers = [];
-    for (const w of waiters) w();
-    return;
-  }
-
-  if (msg.type === "cancel") {
-    canceled = true;
-    paused = false;
-    const waiters = resumeResolvers;
-    resumeResolvers = [];
-    for (const w of waiters) w();
-    void cleanupReceiverOnCancel();
-  }
-};
-
-async function runSender(file: File, transferId: number, payloadBytes: number): Promise<void> {
-  try {
-    const startMs = performance.now();
-    let lastProgressAt = startMs;
-    let totalSent = 0;
-
-    if (file.size === 0) {
-      const ch = channels[0];
-      if (!ch) throw new Error("No open WebRTC data channel");
-      const frame = new Uint8Array(FRAME_HEADER_LEN);
-      encodeFrameHeaderInto(frame, {
-        frameType: FrameType.Data,
-        flags: FRAME_FLAG_EOF,
-        transferId,
-        fileIndex: 0,
-        offset: 0n,
-        payloadLen: 0,
-      });
-      ch.send(frame);
-      self.postMessage({ type: "send-finished", totalSent: 0 });
+    case "flush-probe-step": {
+      const elapsedMs = probeRecvStartedAt !== null ? Math.max(1, performance.now() - probeRecvStartedAt) : 1;
+      const bytesReceived = probeRecvBytes;
+      probeRecvStartedAt = null;
+      probeRecvBytes = 0;
+      self.postMessage({ type: "probe-step-stats", stepN: msg.stepN, bytesReceived, elapsedMs });
       return;
     }
 
-    const frameBuffers = channels.map(() => new Uint8Array(FRAME_HEADER_LEN + payloadBytes));
-    let chCursor = 0;
+    case "start-send-bundle":
+      void runSenderBundle(msg);
+      return;
 
-    for (let blockStart = 0; blockStart < file.size; blockStart += DEFAULT_BLOCK_SIZE) {
+    case "credit-grant":
+      senderCredits?.grant(msg.grant);
+      return;
+
+    case "start-recv-bundle":
+      void initReceiverBundle(msg);
+      return;
+
+    case "expected-block-hash":
+      if (recv) {
+        recv.expectedHashes.set(msg.blockIndex, msg.hashHex);
+        void maybeVerifyBlock(msg.blockIndex);
+      }
+      return;
+
+    case "disk-write-ack":
+      if (recv) {
+        recv.inFlightWrites = Math.max(0, recv.inFlightWrites - 1);
+        const h = recv.verifiedHashes[msg.globalBlockIndex] ?? "";
+        self.postMessage({
+          type: "block-verified",
+          globalBlockIndex: msg.globalBlockIndex,
+          hashHex: h,
+          bitmapBase64: recv.bitmap.toBase64(),
+          completedBlocks: recv.bitmap.completedCount(),
+        });
+        void maybeFinalizeReceiver();
+      }
+      return;
+
+    case "verify-root":
+      if (recv) {
+        recv.expectedRootHashHex = msg.expectedRootHashHex;
+        void maybeFinalizeReceiver();
+      }
+      return;
+
+    case "pause":
+      paused = true;
+      return;
+
+    case "resume":
+      paused = false;
+      for (const r of resumeResolvers) r();
+      resumeResolvers = [];
+      return;
+
+    case "interrupt":
+      canceled = true;
+      paused = false;
+      senderCredits?.close();
+      for (const r of resumeResolvers) r();
+      resumeResolvers = [];
+      flushCloseReceiverForResume();
+      return;
+
+    case "cancel":
+      canceled = true;
+      paused = false;
+      senderCredits?.close();
+      probeContinueResolve?.();
+      probeContinueResolve = null;
+      for (const r of resumeResolvers) r();
+      resumeResolvers = [];
+      void cleanupReceiverOnCancel();
+      return;
+  }
+};
+
+async function runProbeSender(
+  transferId: number,
+  payloadBytes: number,
+  steps: number[],
+  stepDurationMs: number,
+): Promise<void> {
+  try {
+    const chunkPayload = Math.min(payloadBytes, probeBuf.byteLength - FRAME_HEADER_LEN);
+    const frameBuf = new Uint8Array(FRAME_HEADER_LEN + chunkPayload);
+    frameBuf.set(probeBuf.subarray(0, chunkPayload), FRAME_HEADER_LEN);
+
+    for (const stepN of steps) {
       if (canceled) return;
-      const blockEnd = Math.min(file.size, blockStart + DEFAULT_BLOCK_SIZE);
-      const blockArrayBuf = await file.slice(blockStart, blockEnd).arrayBuffer();
-      const blockView = new Uint8Array(blockArrayBuf);
+      const subset = channels.slice(0, Math.min(stepN, channels.length));
+      if (subset.length === 0) continue;
+
+      const deadline = performance.now() + stepDurationMs;
+      let cursor = 0;
+      let seqOffset = 0;
+
+      while (performance.now() < deadline && !canceled) {
+        const dc = await pickOpenChannel(subset, FRAME_HEADER_LEN + chunkPayload);
+        if (!dc || canceled) break;
+        encodeFrameHeaderInto(frameBuf, {
+          frameType: FrameType.Data,
+          flags: FRAME_FLAG_PROBE,
+          transferId,
+          fileIndex: 0xffffffff,
+          offset: BigInt(seqOffset),
+          payloadLen: chunkPayload,
+        });
+        dc.send(frameBuf);
+        seqOffset += chunkPayload;
+        cursor = (cursor + 1) % subset.length;
+      }
+      await drainChannels(subset);
+      const waitAck = new Promise<void>((resolve) => {
+        probeContinueResolve = resolve;
+      });
+      self.postMessage({ type: "probe-step-tx-done", stepN: subset.length });
+      await waitAck;
+    }
+  } catch (err) {
+    self.postMessage({
+      type: "worker-error",
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+async function pickOpenChannel(subset: RTCDataChannel[], frameLen: number): Promise<RTCDataChannel | null> {
+  let cursor = 0;
+  while (!canceled) {
+    for (let attempt = 0; attempt < subset.length; attempt++) {
+      const idx = (cursor + attempt) % subset.length;
+      const dc = subset[idx]!;
+      if (dc.readyState === "open" && dc.bufferedAmount + frameLen <= HIGH_WATER_BYTES) {
+        cursor = (idx + 1) % subset.length;
+        return dc;
+      }
+    }
+    const openSubs = subset.filter((c) => c.readyState === "open");
+    if (openSubs.length === 0) return null;
+    await Promise.race(openSubs.map((c) => waitBufferedLow(c)));
+  }
+  return null;
+}
+
+async function runSenderBundle(
+  msg: Extract<WorkerCommand, { type: "start-send-bundle" }>,
+): Promise<void> {
+  try {
+    const { descriptors, packs } = buildDescriptors(msg.manifestEntries, msg.packTotalBytes, msg.files);
+    const totalBlocks = descriptors.length;
+    const skipSet = new Set(msg.skipBlockIndices);
+    const blockHashesHex = new Array<string>(totalBlocks);
+    for (const [idxStr, hex] of Object.entries(msg.precomputedHashes)) {
+      const idx = Number(idxStr);
+      if (Number.isInteger(idx) && idx >= 0 && idx < totalBlocks) {
+        blockHashesHex[idx] = hex;
+      }
+    }
+
+    senderCredits = new CreditWindow(msg.initialCredits, DEFAULT_CREDIT_WINDOW_BLOCKS);
+
+    const activeSubs = () => channels.slice(0, Math.min(activeChannelCount, channels.length));
+    const frameBuf = new Uint8Array(FRAME_HEADER_LEN + msg.payloadBytes);
+    let cumulativeSent = 0;
+    for (const d of descriptors) {
+      if (skipSet.has(d.globalBlockIndex)) cumulativeSent += d.byteLength;
+    }
+
+    const totalPayloadBytes = descriptors.reduce((acc, d) => acc + d.byteLength, 0);
+    const startMs = performance.now();
+    let lastProgressAt = 0;
+    const monitor = new ThroughputMonitor();
+    const linkRate = msg.linkCapacityBps > 0 ? msg.linkCapacityBps : 30_000_000;
+
+    // Cache adaptive compression decision per streamIndex
+    const streamCompression = new Map<number, boolean>();
+
+    const readDescriptorBytes = async (d: StreamBlockDescriptor): Promise<Uint8Array> => {
+      if (d.isPack) {
+        return await readPackSlice(packs[d.packIndex]!, d.byteOffsetInStream, d.byteLength);
+      }
+      const ab = await d.largeFile!
+        .slice(d.byteOffsetInStream, d.byteOffsetInStream + d.byteLength)
+        .arrayBuffer();
+      return new Uint8Array(ab);
+    };
+
+    const readAndHashBlock = async (
+      d: StreamBlockDescriptor,
+    ): Promise<{ d: StreamBlockDescriptor; view: Uint8Array; hashPromise: Promise<string> }> => {
+      const view = await readDescriptorBytes(d);
+      const hashPromise = hashPool.hashBlock(view).then((hex) => {
+        blockHashesHex[d.globalBlockIndex] = hex;
+        self.postMessage({ type: "block-hash", blockIndex: d.globalBlockIndex, hashHex: hex });
+        return hex;
+      });
+      return { d, view, hashPromise };
+    };
+
+    const pendingToSend = descriptors.filter((d) => !skipSet.has(d.globalBlockIndex));
+
+    // Read-ahead 1 block so File.slice() and BLAKE3 overlap network I/O cleanly
+    let nextPrefetch: Promise<{ d: StreamBlockDescriptor; view: Uint8Array; hashPromise: Promise<string> }> | null =
+      pendingToSend.length > 0 ? readAndHashBlock(pendingToSend[0]!) : null;
+
+    if (totalBlocks === 0) {
+      // Single 0-byte file or empty bundle -> send 1 EOF control marker frame
+      const dc = await pickOpenChannel(activeSubs(), FRAME_HEADER_LEN);
+      if (dc) {
+        encodeFrameHeaderInto(frameBuf, {
+          frameType: FrameType.Data,
+          flags: FRAME_FLAG_EOF,
+          transferId: msg.transferId,
+          fileIndex: 0,
+          offset: 0n,
+          payloadLen: 0,
+        });
+        dc.send(frameBuf.subarray(0, FRAME_HEADER_LEN));
+      }
+      const rootHashHex = await hashPool.hashRoot([]);
+      self.postMessage({ type: "send-finished", rootHashHex, totalSent: 0 });
+      return;
+    }
+
+    for (let i = 0; i < pendingToSend.length; i++) {
+      if (canceled) return;
+      const gotCredit = await senderCredits.acquire(1);
+      if (!gotCredit || canceled) return;
+
+      const curJob = await nextPrefetch!;
+      nextPrefetch =
+        i + 1 < pendingToSend.length ? readAndHashBlock(pendingToSend[i + 1]!) : null;
+
+      const { d, view: blockView, hashPromise } = curJob;
+
+      // Adaptive zstd sampling on first block of compressible large files (< 600 MB/s links)
+      let useZstd = streamCompression.get(d.streamIndex);
+      if (useZstd === undefined) {
+        useZstd = false;
+        const name = d.largeManifestEntry?.relativePath ?? "";
+        if (
+          !d.isPack &&
+          msg.compressionMode !== "off" &&
+          linkRate <= COMPRESSION_MAX_LINK_BYTES_PER_SEC &&
+          blockView.byteLength >= 64 * 1024 &&
+          (msg.compressionMode === "on" || !shouldSkipCompressionByName(name))
+        ) {
+          try {
+            if (!zstdCodec) zstdCodec = await getZstdCodec();
+            const sample = blockView.subarray(0, Math.min(256 * 1024, blockView.byteLength));
+            const t0 = performance.now();
+            const comp = zstdCodec.compress(sample, 1);
+            const decision = evaluateCompressionSample({
+              rawLength: sample.byteLength,
+              compressedLength: comp.byteLength,
+              elapsedMs: performance.now() - t0,
+              measuredLinkBytesPerSec: linkRate,
+              mode: msg.compressionMode,
+              fileName: name,
+            });
+            useZstd = decision.enabled;
+            self.postMessage({
+              type: "compression-decision",
+              enabled: decision.enabled,
+              reason: decision.reason,
+              ratio: decision.ratio,
+            });
+          } catch {
+            useZstd = false;
+          }
+        }
+        streamCompression.set(d.streamIndex, useZstd);
+      }
 
       let pos = 0;
+      const isFinalPendingBlock = i === pendingToSend.length - 1;
       while (pos < blockView.byteLength) {
         if (canceled) return;
         await waitIfPaused();
         if (canceled) return;
 
-        const chunkLen = Math.min(payloadBytes, blockView.byteLength - pos);
-        const frameLen = FRAME_HEADER_LEN + chunkLen;
+        const chunkLen = Math.min(msg.payloadBytes, blockView.byteLength - pos);
+        const absOffset = d.byteOffsetInStream + pos;
+        const rawSlice = blockView.subarray(pos, pos + chunkLen);
 
-        // Pick first open channel below high-water mark, advancing round-robin
-        let pickedIdx = -1;
-        for (let attempt = 0; attempt < channels.length; attempt++) {
-          const idx = (chCursor + attempt) % channels.length;
-          const candidate = channels[idx]!;
-          if (candidate.readyState === "open" && candidate.bufferedAmount + frameLen <= HIGH_WATER_BYTES) {
-            pickedIdx = idx;
-            break;
+        let frameType: (typeof FrameType)[keyof typeof FrameType] = FrameType.Data;
+        let payloadToSend = rawSlice;
+
+        if (useZstd && zstdCodec && chunkLen >= 1024) {
+          const compressed = zstdCodec.compress(rawSlice, 1);
+          if (compressed.byteLength < rawSlice.byteLength && compressed.byteLength <= msg.payloadBytes) {
+            frameType = FrameType.DataZstd;
+            payloadToSend = compressed;
           }
         }
-        if (pickedIdx === -1) {
-          await Promise.race(channels.map((c) => waitBufferedLow(c)));
-          continue;
-        }
 
-        const dc = channels[pickedIdx]!;
-        const frameBuf = frameBuffers[pickedIdx]!;
-        chCursor = (pickedIdx + 1) % channels.length;
+        const frameLen = FRAME_HEADER_LEN + payloadToSend.byteLength;
+        const dc = await pickOpenChannel(activeSubs(), frameLen);
+        if (!dc || canceled) return;
 
-        const absOffset = blockStart + pos;
-        const isLast = absOffset + chunkLen >= file.size;
+        const isLastChunkOverall = isFinalPendingBlock && pos + chunkLen >= blockView.byteLength;
         encodeFrameHeaderInto(frameBuf, {
-          frameType: FrameType.Data,
-          flags: isLast ? FRAME_FLAG_EOF : 0,
-          transferId,
-          fileIndex: 0,
+          frameType,
+          flags: isLastChunkOverall ? FRAME_FLAG_EOF : 0,
+          transferId: msg.transferId,
+          fileIndex: d.streamIndex,
           offset: BigInt(absOffset),
-          payloadLen: chunkLen,
+          payloadLen: payloadToSend.byteLength,
         });
-        frameBuf.set(blockView.subarray(pos, pos + chunkLen), FRAME_HEADER_LEN);
+        frameBuf.set(payloadToSend, FRAME_HEADER_LEN);
         dc.send(frameLen === frameBuf.byteLength ? frameBuf : frameBuf.subarray(0, frameLen));
 
         pos += chunkLen;
-        totalSent += chunkLen;
+        cumulativeSent += chunkLen;
 
         const now = performance.now();
-        if (now - lastProgressAt >= 200 || isLast) {
+        if (now - lastProgressAt >= 200 || isLastChunkOverall) {
           const secs = Math.max((now - startMs) / 1000, 0.001);
+          const mon = monitor.record(now, cumulativeSent, msg.linkCapacityBps || null);
           self.postMessage({
             type: "progress",
-            bytesTransferred: totalSent,
-            speedBytesPerSec: totalSent / secs,
+            bytesTransferred: cumulativeSent,
+            speedBytesPerSec: cumulativeSent / secs,
+            instant1sBps: mon.instant1sBps,
+            best1sBps: mon.best1sBps,
+            shouldReprobe: mon.shouldReprobe,
+            verifiedBlocks: i + 1,
+            cpuBusyRatio: hashPool.getCpuBusyRatio(),
+            writeBacklogBlocks: DEFAULT_CREDIT_WINDOW_BLOCKS - (senderCredits?.current ?? 0),
           });
           lastProgressAt = now;
         }
       }
+
+      // Ensure this block's BLAKE3 hash resolved cleanly before releasing loop
+      await hashPromise;
     }
 
-    self.postMessage({ type: "send-finished", totalSent });
+    // Ensure all missing hashes (e.g. skipped blocks on resume that weren't in precomputedHashes) exist
+    for (let idx = 0; idx < totalBlocks; idx++) {
+      if (!blockHashesHex[idx]) {
+        const bytes = await readDescriptorBytes(descriptors[idx]!);
+        blockHashesHex[idx] = await hashPool.hashBlock(bytes);
+      }
+    }
+
+    const rootHashHex = await hashPool.hashRoot(blockHashesHex);
+    self.postMessage({ type: "send-finished", rootHashHex, totalSent: totalPayloadBytes });
   } catch (err) {
     self.postMessage({
       type: "worker-error",
@@ -298,46 +717,100 @@ async function runSender(file: File, transferId: number, payloadBytes: number): 
   }
 }
 
-async function initReceiver(
-  transferId: number,
-  totalBytes: number,
-  fileName: string,
-  storageMode: "opfs" | "fsa",
+async function initReceiverBundle(
+  msg: Extract<WorkerCommand, { type: "start-recv-bundle" }>,
 ): Promise<void> {
   try {
-    let opfsRoot: FileSystemDirectoryHandle | null = null;
-    let access: FileSystemSyncAccessHandle | null = null;
-    const opfsFileName = `se-recv-${transferId}.bin`;
+    const { descriptors, streamStartBlock } = buildDescriptors(msg.entries, msg.packTotalBytes);
+    const totalBlocks = descriptors.length;
+    const bitmap = new BlockBitmap(totalBlocks);
+    const verifiedHashes = new Array<string>(totalBlocks).fill("");
 
-    if (storageMode === "opfs") {
-      opfsRoot = await navigator.storage.getDirectory();
-      const fh = await opfsRoot.getFileHandle(opfsFileName, { create: true });
-      access = await fh.createSyncAccessHandle();
-      if (totalBytes === 0) {
-        access.truncate(0);
+    let preDoneBytes = 0;
+    for (const idx of msg.skipBlockIndices) {
+      if (idx >= 0 && idx < totalBlocks) {
+        bitmap.mark(idx);
+        preDoneBytes += descriptors[idx]?.byteLength ?? 0;
+        const h = msg.existingHashes[idx];
+        if (h) verifiedHashes[idx] = h;
       }
     }
 
-    recvState = {
-      transferId,
-      totalBytes,
-      fileName,
-      opfsFileName,
-      storageMode,
+    let opfsRoot: FileSystemDirectoryHandle | null = null;
+    let access: FileSystemSyncAccessHandle | null = null;
+    let zip64: Zip64Writer | null = null;
+
+    if (msg.storageMode === "opfs-file" || msg.storageMode === "opfs-zip64") {
+      opfsRoot = await navigator.storage.getDirectory();
+      const fh = await opfsRoot.getFileHandle(msg.opfsFileName, { create: true });
+      access = await fh.createSyncAccessHandle();
+      if (msg.totalBytes === 0 && msg.storageMode === "opfs-file") {
+        access.truncate(0);
+      }
+      if (msg.storageMode === "opfs-zip64") {
+        zip64 = new Zip64Writer({
+          writeAt(offset, data) {
+            access!.write(data, { at: offset });
+          },
+        });
+      }
+    }
+
+    recv = {
+      transferId: msg.transferId,
+      totalBytes: msg.totalBytes,
+      rootName: msg.rootName,
+      isFolder: msg.isFolder,
+      storageMode: msg.storageMode,
+      opfsFileName: msg.opfsFileName,
+      entries: msg.entries,
+      packTotalBytes: msg.packTotalBytes,
+      descriptors,
+      streamStartBlock,
+      bitmap,
+      expectedHashes: new Map(),
+      verifiedHashes,
+      reassembling: new Map(),
+      completedRawBlocks: new Map(),
+      verifyingSet: new Set(),
+      verifiedOrderBuffer: new Map(),
+      packUnpackers: new Map(),
+      zip64,
+      nextZipGlobalBlock: 0,
       access,
       opfsRoot,
-      blocks: new Map(),
-      receivedBytes: 0,
+      receivedPayloadBytes: preDoneBytes,
+      inFlightWrites: 0,
       startedAt: null,
-      lastReportAt: 0,
-      eofSeen: false,
-      inFlightFsa: 0,
-      fsaAckWaiters: [],
+      lastProgressAt: 0,
+      monitor: new ThroughputMonitor(),
+      probeCapacityBps: msg.probeCapacityBps,
+      expectedRootHashHex: null,
+      verifyingRoot: false,
       finished: false,
+      eofSeen: false,
     };
 
-    self.postMessage({ type: "recv-ready" });
+    // Write empty files immediately in fsa-dir if totalBlocks === 0
+    if (msg.storageMode === "fsa-dir") {
+      for (const entry of msg.entries) {
+        if (!entry.packed && entry.size === 0) {
+          self.postMessage({
+            type: "dir-write-entry-chunk",
+            entryIndex: entry.index,
+            offsetInFile: 0,
+            finalChunk: true,
+            buffer: new ArrayBuffer(0),
+          });
+        }
+      }
+    } else if (msg.storageMode === "opfs-zip64" && zip64) {
+      await flushZipBlocks();
+    }
+    self.postMessage({ type: "recv-initialized" });
   } catch (err) {
+    canceled = true;
+    await cleanupReceiverOnCancel();
     self.postMessage({
       type: "worker-error",
       message: err instanceof Error ? err.message : String(err),
@@ -345,93 +818,90 @@ async function initReceiver(
   }
 }
 
-const chunkWriteChain: { promise: Promise<void> } = { promise: Promise.resolve() };
-
-function handleIncomingChunk(rawBuf: ArrayBuffer): Promise<void> {
-  chunkWriteChain.promise = chunkWriteChain.promise.then(() => processIncomingChunk(rawBuf));
-  return chunkWriteChain.promise;
-}
-
-async function processIncomingChunk(rawBuf: ArrayBuffer): Promise<void> {
-  if (!recvState || canceled || recvState.finished) return;
+async function handleIncomingFrame(raw: ArrayBuffer): Promise<void> {
+  if (canceled) return;
   try {
-    const view = new Uint8Array(rawBuf);
+    const view = new Uint8Array(raw);
     const hdr = decodeFrameHeader(view);
-    if (hdr.transferId !== recvState.transferId) return;
 
-    if (recvState.startedAt === null) {
-      recvState.startedAt = performance.now();
-      recvState.lastReportAt = recvState.startedAt;
+    if ((hdr.flags & FRAME_FLAG_PROBE) !== 0) {
+      if (probeRecvStartedAt === null) probeRecvStartedAt = performance.now();
+      probeRecvBytes += hdr.payloadLen;
+      return;
     }
 
+    if (!recv || hdr.transferId !== recv.transferId) return;
+
+    if (recv.startedAt === null) {
+      recv.startedAt = performance.now();
+      recv.lastProgressAt = recv.startedAt;
+    }
     if ((hdr.flags & FRAME_FLAG_EOF) !== 0) {
-      recvState.eofSeen = true;
+      recv.eofSeen = true;
     }
 
-    const payload = view.subarray(FRAME_HEADER_LEN, FRAME_HEADER_LEN + hdr.payloadLen);
+    let payload: Uint8Array = view.subarray(FRAME_HEADER_LEN, FRAME_HEADER_LEN + hdr.payloadLen);
+    if (hdr.frameType === FrameType.DataZstd && payload.byteLength > 0) {
+      if (!zstdCodec) zstdCodec = await getZstdCodec();
+      payload = zstdCodec.decompress(payload);
+    }
+
     let offset = Number(hdr.offset);
-    let remaining = payload.byteLength;
     let payloadPos = 0;
+    let remaining = payload.byteLength;
+    const baseBlock = recv.streamStartBlock.get(hdr.fileIndex);
+    if (baseBlock === undefined && remaining > 0) {
+      throw new Error(`Unknown stream fileIndex=${hdr.fileIndex}`);
+    }
 
-    while (remaining > 0) {
-      const blockIdx = Math.floor(offset / DEFAULT_BLOCK_SIZE);
+    while (remaining > 0 && baseBlock !== undefined) {
+      const localBlockIdx = Math.floor(offset / DEFAULT_BLOCK_SIZE);
+      const globalIdx = baseBlock + localBlockIdx;
+      const desc = recv.descriptors[globalIdx];
+      if (!desc) throw new Error(`Invalid block descriptor ${globalIdx}`);
+
       const inBlockOffset = offset % DEFAULT_BLOCK_SIZE;
-      const expectedBlockLen = Math.min(
-        DEFAULT_BLOCK_SIZE,
-        recvState.totalBytes - blockIdx * DEFAULT_BLOCK_SIZE,
-      );
-      const writeLen = Math.min(remaining, expectedBlockLen - inBlockOffset);
+      const writeLen = Math.min(remaining, desc.byteLength - inBlockOffset);
 
-      let block = recvState.blocks.get(blockIdx);
-      if (!block) {
-        block = {
-          buf: new Uint8Array(expectedBlockLen),
-          received: 0,
-          expected: expectedBlockLen,
-        };
-        recvState.blocks.set(blockIdx, block);
+      if (!recv.bitmap.has(globalIdx) && !recv.completedRawBlocks.has(globalIdx)) {
+        let blk = recv.reassembling.get(globalIdx);
+        if (!blk) {
+          blk = { buf: new Uint8Array(desc.byteLength), received: 0, expected: desc.byteLength };
+          recv.reassembling.set(globalIdx, blk);
+        }
+        blk.buf.set(payload.subarray(payloadPos, payloadPos + writeLen), inBlockOffset);
+        blk.received += writeLen;
+        recv.receivedPayloadBytes += writeLen;
+
+        if (blk.received >= blk.expected) {
+          recv.reassembling.delete(globalIdx);
+          recv.completedRawBlocks.set(globalIdx, blk.buf);
+          void maybeVerifyBlock(globalIdx);
+        }
       }
 
-      block.buf.set(payload.subarray(payloadPos, payloadPos + writeLen), inBlockOffset);
-      block.received += writeLen;
-      recvState.receivedBytes += writeLen;
       offset += writeLen;
       payloadPos += writeLen;
       remaining -= writeLen;
-
-      if (block.received >= block.expected) {
-        recvState.blocks.delete(blockIdx);
-        const blockByteOffset = blockIdx * DEFAULT_BLOCK_SIZE;
-        if (recvState.storageMode === "opfs" && recvState.access) {
-          recvState.access.write(block.buf, { at: blockByteOffset });
-        } else if (recvState.storageMode === "fsa") {
-          await waitFsaCredit();
-          if (canceled || !recvState) return;
-          recvState.inFlightFsa += 1;
-          self.postMessage(
-            {
-              type: "fsa-write-block",
-              offset: blockByteOffset,
-              buffer: block.buf.buffer,
-            },
-            [block.buf.buffer],
-          );
-        }
-      }
     }
 
     const now = performance.now();
-    if (
-      now - recvState.lastReportAt >= 200 ||
-      recvState.receivedBytes >= recvState.totalBytes
-    ) {
-      const secs = Math.max((now - (recvState.startedAt ?? now)) / 1000, 0.001);
+    if (now - recv.lastProgressAt >= 200 || recv.receivedPayloadBytes >= recv.totalBytes) {
+      const secs = Math.max((now - (recv.startedAt ?? now)) / 1000, 0.001);
+      const mon = recv.monitor.record(now, recv.receivedPayloadBytes, recv.probeCapacityBps || null);
       self.postMessage({
         type: "progress",
-        bytesTransferred: recvState.receivedBytes,
-        speedBytesPerSec: recvState.receivedBytes / secs,
+        bytesTransferred: recv.receivedPayloadBytes,
+        speedBytesPerSec: recv.receivedPayloadBytes / secs,
+        instant1sBps: mon.instant1sBps,
+        best1sBps: mon.best1sBps,
+        shouldReprobe: mon.shouldReprobe,
+        verifiedBlocks: recv.bitmap.completedCount(),
+        cpuBusyRatio: hashPool.getCpuBusyRatio(),
+        writeBacklogBlocks:
+          recv.inFlightWrites + recv.completedRawBlocks.size + recv.verifiedOrderBuffer.size,
       });
-      recvState.lastReportAt = now;
+      recv.lastProgressAt = now;
     }
 
     await maybeFinalizeReceiver();
@@ -445,38 +915,281 @@ async function processIncomingChunk(rawBuf: ArrayBuffer): Promise<void> {
   }
 }
 
-async function maybeFinalizeReceiver(): Promise<void> {
-  if (!recvState || recvState.finished || canceled) return;
-  const complete =
-    recvState.totalBytes === 0
-      ? recvState.eofSeen
-      : recvState.receivedBytes >= recvState.totalBytes;
-  if (!complete) return;
+async function maybeVerifyBlock(globalIdx: number): Promise<void> {
+  if (!recv || canceled || recv.verifyingSet.has(globalIdx)) return;
+  const buf = recv.completedRawBlocks.get(globalIdx);
+  const expectedHex = recv.expectedHashes.get(globalIdx);
+  if (!buf || !expectedHex) return;
 
-  if (recvState.storageMode === "fsa") {
-    if (recvState.inFlightFsa > 0) return;
-    recvState.finished = true;
-    self.postMessage({ type: "recv-done-fsa", totalBytes: recvState.receivedBytes });
+  recv.verifyingSet.add(globalIdx);
+  try {
+    const actualHex = await hashPool.hashBlock(buf);
+    if (!recv || canceled) return;
+    if (actualHex !== expectedHex) {
+      throw new Error(`BLAKE3 block verification failed on block ${globalIdx}`);
+    }
+
+    recv.completedRawBlocks.delete(globalIdx);
+    recv.verifyingSet.delete(globalIdx);
+    recv.verifiedHashes[globalIdx] = actualHex;
+    recv.bitmap.mark(globalIdx);
+
+    const desc = recv.descriptors[globalIdx]!;
+
+    if (recv.storageMode === "opfs-file" && recv.access) {
+      recv.access.write(buf, { at: desc.byteOffsetInStream });
+      self.postMessage({
+        type: "block-verified",
+        globalBlockIndex: globalIdx,
+        hashHex: actualHex,
+        bitmapBase64: recv.bitmap.toBase64(),
+        completedBlocks: recv.bitmap.completedCount(),
+      });
+    } else if (recv.storageMode === "fsa-file") {
+      recv.inFlightWrites += 1;
+      self.postMessage(
+        {
+          type: "fsa-write-block",
+          globalBlockIndex: globalIdx,
+          offset: desc.byteOffsetInStream,
+          buffer: buf.buffer,
+        },
+        [buf.buffer],
+      );
+    } else if (recv.storageMode === "fsa-dir") {
+      await handleDirVerifiedBlock(desc, buf);
+    } else if (recv.storageMode === "opfs-zip64") {
+      recv.verifiedOrderBuffer.set(globalIdx, buf);
+      await flushZipBlocks();
+    }
+
+    await maybeFinalizeReceiver();
+  } catch (err) {
+    canceled = true;
+    await cleanupReceiverOnCancel();
+    self.postMessage({
+      type: "worker-error",
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+async function handleDirVerifiedBlock(desc: StreamBlockDescriptor, buf: Uint8Array): Promise<void> {
+  if (!recv) return;
+  if (!desc.isPack && desc.largeManifestEntry) {
+    recv.inFlightWrites += 1;
+    const isFinal = desc.localBlockIndex === desc.totalBlocksInStream - 1;
+    self.postMessage(
+      {
+        type: "dir-write-entry-chunk",
+        entryIndex: desc.largeManifestEntry.index,
+        offsetInFile: desc.byteOffsetInStream,
+        finalChunk: isFinal,
+        buffer: buf.buffer,
+        creditBlockIdx: desc.globalBlockIndex,
+      },
+      [buf.buffer],
+    );
     return;
   }
 
-  recvState.finished = true;
-  if (recvState.access) {
-    recvState.access.flush();
-    recvState.access.close();
-    recvState.access = null;
+  // Unpack small files sequentially per packIndex cleanly
+  let state = recv.packUnpackers.get(desc.packIndex);
+  if (!state) {
+    const pathToEntry = new Map<string, ManifestEntryWire>();
+    for (const e of recv.entries) {
+      if (e.packed && e.packIndex === desc.packIndex) pathToEntry.set(e.relativePath, e);
+    }
+    let activeEntry: ManifestEntryWire | null = null;
+    let entryOffset = 0;
+
+    const unpacker = new PackUnpackStream({
+      onEntryStart(relPath, _mtime, totalSize) {
+        activeEntry = pathToEntry.get(relPath) ?? null;
+        entryOffset = 0;
+        if (activeEntry && totalSize === 0) {
+          self.postMessage({
+            type: "dir-write-entry-chunk",
+            entryIndex: activeEntry.index,
+            offsetInFile: 0,
+            finalChunk: true,
+            buffer: new ArrayBuffer(0),
+          });
+          activeEntry = null;
+        }
+      },
+      onEntryData(chunk) {
+        if (!activeEntry) return;
+        const copy = new Uint8Array(chunk.byteLength);
+        copy.set(chunk);
+        const off = entryOffset;
+        entryOffset += copy.byteLength;
+        const isLast = entryOffset >= activeEntry.size;
+        self.postMessage(
+          {
+            type: "dir-write-entry-chunk",
+            entryIndex: activeEntry.index,
+            offsetInFile: off,
+            finalChunk: isLast,
+            buffer: copy.buffer,
+          },
+          [copy.buffer],
+        );
+      },
+      onEntryEnd() {
+        activeEntry = null;
+      },
+    });
+    state = { nextLocalIdx: 0, queue: new Map(), unpacker };
+    recv.packUnpackers.set(desc.packIndex, state);
   }
+
+  state.queue.set(desc.localBlockIndex, buf);
+  while (state.queue.has(state.nextLocalIdx)) {
+    const nextBuf = state.queue.get(state.nextLocalIdx)!;
+    state.queue.delete(state.nextLocalIdx);
+    state.nextLocalIdx += 1;
+    await state.unpacker.push(nextBuf);
+  }
+  recv.inFlightWrites += 1;
   self.postMessage({
-    type: "recv-done-opfs",
-    opfsFileName: recvState.opfsFileName,
-    totalBytes: recvState.receivedBytes,
+    type: "dir-pack-sync",
+    globalBlockIndex: desc.globalBlockIndex,
   });
 }
 
+async function flushZipBlocks(): Promise<void> {
+  if (!recv || !recv.zip64) return;
+  const zip = recv.zip64;
+
+  // Before flushing stream blocks, emit any 0-byte non-packed entries cleanly once
+  if (recv.nextZipGlobalBlock === 0 && recv.descriptors.length > 0) {
+    for (const e of recv.entries) {
+      if (!e.packed && e.size === 0) {
+        await zip.startEntry(e.relativePath, e.mtimeMs, 0);
+        await zip.endEntry();
+      }
+    }
+  }
+
+  while (recv.verifiedOrderBuffer.has(recv.nextZipGlobalBlock)) {
+    const idx = recv.nextZipGlobalBlock;
+    const buf = recv.verifiedOrderBuffer.get(idx)!;
+    recv.verifiedOrderBuffer.delete(idx);
+    const desc = recv.descriptors[idx]!;
+
+    if (!desc.isPack && desc.largeManifestEntry) {
+      if (desc.localBlockIndex === 0) {
+        await zip.startEntry(desc.largeManifestEntry.relativePath, desc.largeManifestEntry.mtimeMs, desc.largeManifestEntry.size);
+      }
+      await zip.writeChunk(buf);
+      if (desc.localBlockIndex === desc.totalBlocksInStream - 1) {
+        await zip.endEntry();
+      }
+    } else if (desc.isPack) {
+      let state = recv.packUnpackers.get(desc.packIndex);
+      if (!state) {
+        const unpacker = new PackUnpackStream({
+          async onEntryStart(relPath, mtimeMs, totalSize) {
+            await zip.startEntry(relPath, mtimeMs, totalSize);
+          },
+          async onEntryData(chunk) {
+            await zip.writeChunk(chunk);
+          },
+          async onEntryEnd() {
+            await zip.endEntry();
+          },
+        });
+        state = { nextLocalIdx: 0, queue: new Map(), unpacker };
+        recv.packUnpackers.set(desc.packIndex, state);
+      }
+      await state.unpacker.push(buf);
+    }
+
+    recv.nextZipGlobalBlock += 1;
+    self.postMessage({
+      type: "block-verified",
+      globalBlockIndex: idx,
+      hashHex: recv.verifiedHashes[idx] ?? "",
+      bitmapBase64: recv.bitmap.toBase64(),
+      completedBlocks: recv.bitmap.completedCount(),
+    });
+  }
+}
+
+async function maybeFinalizeReceiver(): Promise<void> {
+  if (!recv || recv.finished || recv.verifyingRoot || canceled) return;
+  const allBlocksDone =
+    recv.descriptors.length === 0 ? recv.eofSeen : recv.bitmap.isComplete();
+  if (!allBlocksDone || recv.inFlightWrites > 0 || recv.expectedRootHashHex === null) return;
+  if (recv.storageMode === "opfs-zip64" && recv.nextZipGlobalBlock < recv.descriptors.length) return;
+
+  recv.verifyingRoot = true;
+  try {
+    const computedRoot = await hashPool.hashRoot(
+      recv.descriptors.length === 0 ? [] : recv.verifiedHashes,
+    );
+    if (!recv || canceled) return;
+    if (computedRoot !== recv.expectedRootHashHex) {
+      throw new Error("Final file BLAKE3 root digest mismatch");
+    }
+
+    recv.finished = true;
+    if (recv.storageMode === "opfs-zip64" && recv.zip64) {
+      // Handle folder containing only 0-byte uncompressed files
+      if (recv.descriptors.length === 0) {
+        for (const e of recv.entries) {
+          await recv.zip64.startEntry(e.relativePath, e.mtimeMs, 0);
+          await recv.zip64.endEntry();
+        }
+      }
+      const archiveBytes = await recv.zip64.finalize(recv.entries.length >= 0xffff);
+      recv.access?.flush();
+      recv.access?.close();
+      recv.access = null;
+      self.postMessage({
+        type: "recv-verified-opfs",
+        opfsFileName: recv.opfsFileName,
+        downloadName: `${recv.rootName}.zip`,
+        totalBytes: archiveBytes,
+        rootHashHex: computedRoot,
+      });
+      return;
+    }
+
+    if (recv.storageMode === "opfs-file") {
+      recv.access?.flush();
+      recv.access?.close();
+      recv.access = null;
+      self.postMessage({
+        type: "recv-verified-opfs",
+        opfsFileName: recv.opfsFileName,
+        downloadName: recv.rootName,
+        totalBytes: recv.totalBytes,
+        rootHashHex: computedRoot,
+      });
+      return;
+    }
+
+    self.postMessage({
+      type: "recv-verified-fsa",
+      rootHashHex: computedRoot,
+      totalBytes: recv.totalBytes,
+    });
+  } catch (err) {
+    canceled = true;
+    await cleanupReceiverOnCancel();
+    self.postMessage({
+      type: "worker-error",
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 async function cleanupReceiverOnCancel(): Promise<void> {
-  if (!recvState) return;
-  const { access, opfsRoot, opfsFileName } = recvState;
-  recvState = null;
+  if (!recv) return;
+  const { access, opfsRoot, opfsFileName } = recv;
+  recv = null;
   try {
     access?.close();
     await opfsRoot?.removeEntry(opfsFileName);
@@ -485,3 +1198,17 @@ async function cleanupReceiverOnCancel(): Promise<void> {
   }
 }
 
+function flushCloseReceiverForResume(): void {
+  if (!recv) return;
+  const { access } = recv;
+  recv = null;
+  try {
+    access?.flush();
+    access?.close();
+  } catch {
+    // ignore close errors
+  }
+}
+
+// Re-export SMALL_FILE_THRESHOLD marker reference to keep pack threshold aligned
+void SMALL_FILE_THRESHOLD;

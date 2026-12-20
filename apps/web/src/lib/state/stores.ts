@@ -1,4 +1,6 @@
-import type { PeerInfo, TransferFileMeta } from "$lib/proto/index.js";
+import type { PeerInfo, TransferFileMeta, TransferManifestSummary } from "$lib/proto/index.js";
+import type { CompressionSetting } from "$lib/engine/compression.js";
+import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
 import type { SpeedUnit } from "./format.js";
 import type { SpeedDoctorDiagnosis } from "./speed-doctor.js";
 import type { TransferStatus } from "./transfer-machine.js";
@@ -37,26 +39,7 @@ export interface SettingsState {
   deviceName: string;
   unit: SpeedUnit;
   allowStun: boolean;
-}
-
-function loadSettings(): SettingsState {
-  if (typeof localStorage === "undefined") {
-    return { deviceName: "This device", unit: "MB/s", allowStun: false };
-  }
-  try {
-    const raw = localStorage.getItem("se_settings");
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<SettingsState>;
-      return {
-        deviceName: typeof parsed.deviceName === "string" && parsed.deviceName.trim() ? parsed.deviceName : defaultDeviceName(),
-        unit: parsed.unit === "Mbps" ? "Mbps" : "MB/s",
-        allowStun: parsed.allowStun === true,
-      };
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return { deviceName: defaultDeviceName(), unit: "MB/s", allowStun: false };
+  compression: CompressionSetting;
 }
 
 function defaultDeviceName(): string {
@@ -69,6 +52,32 @@ function defaultDeviceName(): string {
   if (/Windows/i.test(ua)) return "Windows PC";
   if (/Linux/i.test(ua)) return "Linux PC";
   return "ShareEngine Device";
+}
+
+function loadSettings(): SettingsState {
+  if (typeof localStorage === "undefined") {
+    return { deviceName: "This device", unit: "MB/s", allowStun: false, compression: "auto" };
+  }
+  try {
+    const raw = localStorage.getItem("se_settings");
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SettingsState>;
+      const compression: CompressionSetting =
+        parsed.compression === "off" || parsed.compression === "on" ? parsed.compression : "auto";
+      return {
+        deviceName:
+          typeof parsed.deviceName === "string" && parsed.deviceName.trim()
+            ? parsed.deviceName
+            : defaultDeviceName(),
+        unit: parsed.unit === "Mbps" ? "Mbps" : "MB/s",
+        allowStun: parsed.allowStun === true,
+        compression,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { deviceName: defaultDeviceName(), unit: "MB/s", allowStun: false, compression: "auto" };
 }
 
 export const settingsStore = createStore<SettingsState>(loadSettings());
@@ -120,9 +129,11 @@ export interface HistoryEntry {
   fileSize: number;
   status: "done" | "failed" | "canceled";
   avgBytesPerSec: number | null;
+  verifiedIntegrity?: boolean;
 }
 
 const HISTORY_KEY = "se_history";
+const COMPLETED_COUNT_KEY = "se_completed_transfers";
 
 function loadHistory(): HistoryEntry[] {
   if (typeof localStorage === "undefined") return [];
@@ -132,6 +143,24 @@ function loadHistory(): HistoryEntry[] {
   } catch {
     return [];
   }
+}
+
+function loadCompletedCount(): number {
+  if (typeof localStorage === "undefined") return 0;
+  const val = Number.parseInt(localStorage.getItem(COMPLETED_COUNT_KEY) ?? "0", 10);
+  return Number.isFinite(val) && val >= 0 ? val : 0;
+}
+
+export const completedTransfersCountStore = createStore<number>(loadCompletedCount());
+
+export function incrementCompletedTransfers(): void {
+  completedTransfersCountStore.update((n) => {
+    const next = n + 1;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(COMPLETED_COUNT_KEY, String(next));
+    }
+    return next;
+  });
 }
 
 export const historyStore = createStore<HistoryEntry[]>(loadHistory());
@@ -144,6 +173,9 @@ export function appendHistory(entry: HistoryEntry): void {
     }
     return next;
   });
+  if (entry.status === "done") {
+    incrementCompletedTransfers();
+  }
 }
 
 export function clearHistory(): void {
@@ -170,6 +202,8 @@ export const signalStateStore = createStore<SignalConnectionState>({
 });
 
 export const peersStore = createStore<PeerInfo[]>([]);
+export const resumableStore = createStore<ResumeTransferRecord[]>([]);
+export const sharedDraftFilesStore = createStore<{ files: File[]; text?: string; url?: string } | null>(null);
 
 export interface ActiveTransferView {
   transferId: number | null;
@@ -177,13 +211,22 @@ export interface ActiveTransferView {
   direction: "send" | "receive" | null;
   peer: PeerInfo | null;
   file: TransferFileMeta | null;
+  manifest: TransferManifestSummary | null;
   bytesTransferred: number;
   totalBytes: number;
   speedBytesPerSec: number | null;
+  best1sBps: number | null;
+  probeCapacityBps: number | null;
+  linkEfficiencyPct: number | null;
   etaSeconds: number | null;
   peerConnections: number;
   pathBadge: "Verified on your network" | "Router NAT path" | null;
   diagnosis: SpeedDoctorDiagnosis | null;
+  compressionNote: string | null;
+  verifiedBlocks: number;
+  totalBlocks: number;
+  verifiedIntegrity: boolean;
+  rootHashHex: string | null;
   error: string | null;
   liveAnnouncement: string;
   storageAvailableBytes: number | null;
@@ -191,6 +234,7 @@ export interface ActiveTransferView {
   downloadUrl: string | null;
   downloadName: string | null;
   savedViaFsa: boolean;
+  savedViaDirectory: boolean;
 }
 
 export const INITIAL_TRANSFER_VIEW: ActiveTransferView = {
@@ -199,13 +243,22 @@ export const INITIAL_TRANSFER_VIEW: ActiveTransferView = {
   direction: null,
   peer: null,
   file: null,
+  manifest: null,
   bytesTransferred: 0,
   totalBytes: 0,
   speedBytesPerSec: null,
+  best1sBps: null,
+  probeCapacityBps: null,
+  linkEfficiencyPct: null,
   etaSeconds: null,
   peerConnections: 2,
   pathBadge: null,
   diagnosis: null,
+  compressionNote: null,
+  verifiedBlocks: 0,
+  totalBlocks: 0,
+  verifiedIntegrity: false,
+  rootHashHex: null,
   error: null,
   liveAnnouncement: "",
   storageAvailableBytes: null,
@@ -213,7 +266,7 @@ export const INITIAL_TRANSFER_VIEW: ActiveTransferView = {
   downloadUrl: null,
   downloadName: null,
   savedViaFsa: false,
+  savedViaDirectory: false,
 };
 
 export const transferStore = createStore<ActiveTransferView>(INITIAL_TRANSFER_VIEW);
-
