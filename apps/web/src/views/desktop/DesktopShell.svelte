@@ -488,9 +488,15 @@
         >
           <strong>{turbo.status === "denied" ? "Local Network Access blocked" : "Turbo helper unreachable"}</strong>
           <p style="margin:6px 0 0;color:var(--ink-2);">{turbo.error}</p>
-          <p style="margin:6px 0 0;color:var(--ink-3);font-size:13px;">
-            If blocked in Chrome, click the tune/lock icon in the address bar → Site Settings → Local network access → Allow, then retry.
-          </p>
+          {#if turbo.status === "denied"}
+            <p style="margin:6px 0 0;color:var(--ink-3);font-size:13px;">
+              Click the tune/lock icon in the browser address bar → Site Settings → Local network access → Allow, then retry.
+            </p>
+          {:else}
+            <p style="margin:6px 0 0;color:var(--ink-3);font-size:13px;">
+              Local Network Access is separate from running the native app: start <code>shareengine-turbo.exe</code> (or run <code>cargo run --release -p turbo</code>) on this computer first. Both peers need the desktop helper for Turbo Mode (use Web Mode for phones).
+            </p>
+          {/if}
         </div>
       {/if}
       <div class="dt-actions-row">

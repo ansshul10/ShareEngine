@@ -90,5 +90,62 @@ describe("TurboLoopbackClient", () => {
     expect(snap.lnaState).toBe("denied");
     expect(snap.error).toContain("Site Settings");
   });
+
+  it("falls back in parallel across remaining candidate ports when primary 47821 is busy", async () => {
+    const fetchMock: typeof fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "http://127.0.0.1:47821/v1/hello") {
+        throw new TypeError("Connection refused");
+      }
+      if (url === "http://127.0.0.1:47823/v1/hello") {
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            deviceId: "turbo-alt",
+            name: "Alt Workstation",
+            kind: "desktop",
+            port: 49200,
+            certFp: "cafebabe",
+            transport: "tcpTls",
+            pairedCount: 0,
+            authorized: false,
+            startAtLogin: false,
+            downloadDir: "",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "http://127.0.0.1:47823/v1/session") {
+        return new Response(
+          JSON.stringify({
+            token: "tok-alt",
+            expiresAt: Date.now() + 60_000,
+            deviceId: "turbo-alt",
+            name: "Alt Workstation",
+            certFp: "cafebabe",
+            port: 49200,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "http://127.0.0.1:47823/v1/devices") {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      throw new TypeError("Connection refused");
+    });
+
+    const client = new TurboLoopbackClient(fetchMock, {
+      createWebSocket: () => {
+        throw new DOMException("ws blocked", "SecurityError");
+      },
+      createEventSource: () =>
+        ({ readyState: 1, onmessage: null, onerror: null, close: vi.fn() }) as unknown as EventSource,
+    });
+
+    const snap = await client.connect([47821, 47822, 47823, 47824]);
+    expect(snap.status).toBe("connected");
+    expect(snap.port).toBe(47823);
+    client.disconnect();
+  });
 });
 

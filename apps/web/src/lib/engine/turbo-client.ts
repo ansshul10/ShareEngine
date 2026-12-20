@@ -177,12 +177,13 @@ export class TurboLoopbackClient {
       return this.snapshot;
     }
 
-    const ports = resolveCandidatePorts(explicitPorts);
-    let foundPort: number | null = null;
-    let foundHello: TurboHelloResponse | null = null;
-    let sawPermissionBlock = false;
-
-    for (const port of ports) {
+    const probePort = async (
+      port: number,
+    ): Promise<
+      | { kind: "ok"; port: number; hello: TurboHelloResponse }
+      | { kind: "denied" }
+      | { kind: "unreachable" }
+    > => {
       const savedToken =
         typeof sessionStorage !== "undefined"
           ? sessionStorage.getItem(`${SESSION_KEY_PREFIX}${port}`)
@@ -193,19 +194,45 @@ export class TurboLoopbackClient {
           buildLoopbackFetchInit("GET", savedToken),
         );
         if (resp.ok) {
-          foundHello = (await resp.json()) as TurboHelloResponse;
-          foundPort = port;
-          break;
+          const hello = (await resp.json()) as TurboHelloResponse;
+          return { kind: "ok", port, hello };
         }
+        return { kind: "unreachable" };
       } catch (err) {
         if (err instanceof DOMException && err.name === "NotAllowedError") {
-          sawPermissionBlock = true;
-          break;
+          return { kind: "denied" };
         }
         const postLna = await queryLocalNetworkPermission();
         if (postLna === "denied") {
-          sawPermissionBlock = true;
-          break;
+          return { kind: "denied" };
+        }
+        return { kind: "unreachable" };
+      }
+    };
+
+    const ports = resolveCandidatePorts(explicitPorts);
+    let foundPort: number | null = null;
+    let foundHello: TurboHelloResponse | null = null;
+    let sawPermissionBlock = false;
+
+    if (ports.length > 0) {
+      const firstResult = await probePort(ports[0]!);
+      if (firstResult.kind === "ok") {
+        foundPort = firstResult.port;
+        foundHello = firstResult.hello;
+      } else if (firstResult.kind === "denied") {
+        sawPermissionBlock = true;
+      } else if (ports.length > 1) {
+        const remaining = await Promise.all(ports.slice(1).map((port) => probePort(port)));
+        for (const res of remaining) {
+          if (res.kind === "ok") {
+            foundPort = res.port;
+            foundHello = res.hello;
+            break;
+          }
+          if (res.kind === "denied") {
+            sawPermissionBlock = true;
+          }
         }
       }
     }
