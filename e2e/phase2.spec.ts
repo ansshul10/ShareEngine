@@ -291,7 +291,7 @@ test("supports mid-transfer reload interruption and IndexedDB bitmap resume", as
     await expect(senderPage.getByRole("button", { name: "Pause", exact: true })).toBeVisible({ timeout: 20_000 });
 
     // Wait for >= 10% transferred then Pause cleanly so partial blocks flush to IndexedDB
-    await expect(senderPage.getByText(/[1-9]\d%/)).toBeVisible({ timeout: 30_000 });
+    await expect(senderPage.getByText(/^[1-9]\d%$/)).toBeVisible({ timeout: 30_000 });
     await senderPage.getByRole("button", { name: "Pause", exact: true }).click();
     await expect(senderPage.getByRole("heading", { name: /Paused/ })).toBeVisible();
 
