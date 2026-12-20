@@ -12,4 +12,3 @@ pub mod transport;
 
 /// Semantic version reported across C-ABI FFI & Tauri mobile bridges.
 pub const SE_MOBILE_CORE_VERSION: &str = "0.1.0";
-

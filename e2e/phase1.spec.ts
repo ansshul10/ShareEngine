@@ -84,6 +84,7 @@ test.afterAll(() => {
 async function openIsolatedPair(): Promise<{
   senderPage: Page;
   receiverPage: Page;
+  filesDir: string;
   cleanup: () => Promise<void>;
 }> {
   // Use disk-backed persistent Chrome temp profiles instead of incognito contexts so

@@ -71,12 +71,12 @@ async function spawnTurboLanAgent(dataDir: string): Promise<{ proc: ChildProcess
     "--auto-approve-origin",
     ORIGIN,
   ];
-  const proc = fs.existsSync(binPath)
+  const proc: ChildProcess = fs.existsSync(binPath)
     ? spawn(binPath, args, { cwd: rootDir, stdio: ["ignore", "pipe", "pipe"] })
     : spawn("cargo", ["run", "--release", "-p", "turbo", "--", ...args], {
-        cwd: rootDir,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      cwd: rootDir,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
 
   const ready = await new Promise<AgentReadyInfo>((resolve, reject) => {
     let settled = false;
@@ -103,7 +103,7 @@ async function spawnTurboLanAgent(dataDir: string): Promise<{ proc: ChildProcess
         }
       }
     });
-    proc.once("exit", (code) => {
+    proc.once("exit", (code: number | null) => {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
@@ -207,25 +207,25 @@ test.beforeAll(async () => {
   );
   signalProc = fs.existsSync(signalBin)
     ? spawn(signalBin, [], {
-        cwd: rootDir,
-        env: {
-          ...process.env,
-          SE_BIND: `127.0.0.1:${SIGNAL_PORT}`,
-          SE_ALLOWED_ORIGINS: ORIGIN,
-          SE_ROOM_SECRET: "e2e-phase6a-secret",
-        },
-        stdio: "inherit",
-      })
+      cwd: rootDir,
+      env: {
+        ...process.env,
+        SE_BIND: `127.0.0.1:${SIGNAL_PORT}`,
+        SE_ALLOWED_ORIGINS: ORIGIN,
+        SE_ROOM_SECRET: "e2e-phase6a-secret",
+      },
+      stdio: "inherit",
+    })
     : spawn("cargo", ["run", "--release", "-p", "signal"], {
-        cwd: rootDir,
-        env: {
-          ...process.env,
-          SE_BIND: `127.0.0.1:${SIGNAL_PORT}`,
-          SE_ALLOWED_ORIGINS: ORIGIN,
-          SE_ROOM_SECRET: "e2e-phase6a-secret",
-        },
-        stdio: "inherit",
-      });
+      cwd: rootDir,
+      env: {
+        ...process.env,
+        SE_BIND: `127.0.0.1:${SIGNAL_PORT}`,
+        SE_ALLOWED_ORIGINS: ORIGIN,
+        SE_ROOM_SECRET: "e2e-phase6a-secret",
+      },
+      stdio: "inherit",
+    });
 
   const viteBin = path.join(webDir, "node_modules/vite/bin/vite.js");
   webProc = spawn(

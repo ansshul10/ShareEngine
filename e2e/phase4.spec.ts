@@ -69,7 +69,7 @@ async function spawnTurboAgent(
     "--auto-approve-origin",
     ORIGIN,
   ];
-  const proc = fs.existsSync(binPath)
+  const proc: ChildProcess = fs.existsSync(binPath)
     ? spawn(binPath, args, { cwd: rootDir, stdio: ["ignore", "pipe", "pipe"] })
     : spawn("cargo", ["run", "--release", "-p", "turbo", "--", ...args], {
         cwd: rootDir,
@@ -101,7 +101,7 @@ async function spawnTurboAgent(
         }
       }
     });
-    proc.once("exit", (code) => {
+    proc.once("exit", (code: number | null) => {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
