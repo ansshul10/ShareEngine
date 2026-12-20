@@ -62,6 +62,7 @@ import {
   settingsStore,
   transferStore,
   trustedDevicesStore,
+  updateSettings,
 } from "$lib/state/stores.js";
 import { isTransferActive, transitionTransfer } from "$lib/state/transfer-machine.js";
 
@@ -157,6 +158,22 @@ export class WebRtcTransferManager {
   private broadcastPeers = new Map<string, BroadcastPeerSession>();
   private broadcastProducerStarted = false;
   private broadcastHashes: string[] = [];
+  private lastOfferAttempt:
+    | {
+        kind: "single";
+        peer: PeerInfo;
+        bundle: CollectedBundle;
+        offerKind: "bundle" | "text";
+        resumeRecord?: ResumeTransferRecord | undefined;
+        textPayload: string | null;
+        textSafeUrl: string | null;
+      }
+    | {
+        kind: "broadcast";
+        peers: PeerInfo[];
+        bundle: CollectedBundle;
+      }
+    | null = null;
 
   constructor(identity: DeviceIdentity, signal: SignalingClient) {
     this.identity = identity;
@@ -386,6 +403,13 @@ export class WebRtcTransferManager {
       liveAnnouncement: `Waiting for ${peers.length} devices to accept ${bundle.rootName}`,
     });
 
+    const allowStun = settingsStore.get().allowStun;
+    this.lastOfferAttempt = {
+      kind: "broadcast",
+      peers: [...peers],
+      bundle,
+    };
+
     for (const p of peers) {
       this.signal.sendSignal(p.deviceId, {
         kind: "transferOffer",
@@ -396,6 +420,7 @@ export class WebRtcTransferManager {
         offerKind: "bundle",
         broadcastGroupId: groupId,
         manifest: summary,
+        allowStun,
       } satisfies PeerSignalPayload);
     }
   }
@@ -544,6 +569,15 @@ export class WebRtcTransferManager {
     this.activePeer = displayPeer;
     this.activeTransferId = transferId;
     this.activeResumeKey = buildFingerprintKey(fingerprint);
+    this.lastOfferAttempt = {
+      kind: "single",
+      peer: displayPeer,
+      bundle,
+      offerKind,
+      resumeRecord,
+      textPayload,
+      textSafeUrl,
+    };
     this.senderPrecomputedHashes = {
       0: fingerprint.firstBlockHash,
       ...(totalBlocks > 1 ? { [totalBlocks - 1]: fingerprint.lastBlockHash } : {}),
@@ -576,6 +610,7 @@ export class WebRtcTransferManager {
       offerKind,
       manifest: summary,
       ...(resumeRecord ? { resumeOfTransferId: resumeRecord.transferId } : {}),
+      allowStun: settingsStore.get().allowStun,
     } satisfies PeerSignalPayload);
   }
 
@@ -758,7 +793,30 @@ export class WebRtcTransferManager {
   resetToIdle(): void {
     const url = transferStore.get().downloadUrl;
     if (url) URL.revokeObjectURL(url);
+    this.lastOfferAttempt = null;
     transferStore.set(INITIAL_TRANSFER_VIEW);
+  }
+
+  /**
+   * Enables `Allow STUN` in user settings and immediately retries the last
+   * failed outgoing transfer attempt with STUN reflexive fallback active.
+   */
+  async enableStunAndRetry(): Promise<void> {
+    updateSettings({ allowStun: true });
+    const attempt = this.lastOfferAttempt;
+    if (!attempt) return;
+    if (attempt.kind === "single") {
+      await this.sendBundleInternal(
+        attempt.peer,
+        attempt.bundle,
+        attempt.offerKind,
+        attempt.resumeRecord,
+        attempt.textPayload,
+        attempt.textSafeUrl,
+      );
+    } else {
+      await this.sendBroadcastBundle(attempt.peers, attempt.bundle);
+    }
   }
 
   /**
@@ -943,6 +1001,7 @@ export class WebRtcTransferManager {
           sasWords: pairSasWords,
           peerTrusted: Boolean(trusted?.verified),
           peerAutoAccepted: shouldAutoAccept,
+          senderAllowStun: Boolean(msg.allowStun),
           liveAnnouncement: shouldAutoAccept
             ? `Auto-accepting from trusted device ${knownPeer.name}`
             : `${knownPeer.name} wants to send ${summary.rootName}`,
@@ -2636,11 +2695,22 @@ export class WebRtcTransferManager {
     this.activeResumeKey = null;
     this.labProbe = null;
 
+    if (finalStatus === "canceled") {
+      this.lastOfferAttempt = null;
+    }
+
+    const canRetryWithStun =
+      finalStatus === "failed" &&
+      !settingsStore.get().allowStun &&
+      (diag?.code === "isolation" || diag?.code === "non_host") &&
+      this.lastOfferAttempt !== null;
+
     transferStore.update((s) => ({
       ...s,
       status: finalStatus,
       error: errorMsg,
       diagnosis: diag,
+      canRetryWithStun,
       liveAnnouncement: errorMsg ?? `Transfer ${finalStatus}`,
     }));
   }

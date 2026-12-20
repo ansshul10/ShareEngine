@@ -28,7 +28,7 @@
 ## 2. NON-NEGOTIABLES
 
 1. **Speed claims policy.** The honest promise is: *the software is never the bottleneck and uses at least 90% of what the link can carry.* 100 MB/s is 800 Mbps; it requires a fast link (Wi-Fi 6/7 with 160 MHz channels at close range, or Gigabit Ethernet on at least one side). Phones on 2.4 GHz or 80 MHz channels cannot reach it, regardless of software. The UI shows *measured* speed and a **Link Efficiency** score (Section 6.9), never a promised number.
-2. **LAN-only enforcement.** No TURN. STUN is off by default (a settings toggle, with a warning). After every WebRTC connection, verify the selected candidate pair is `host`/`host`; otherwise close it and explain (Speed Doctor). Display a "Verified on your network" badge only after that check passes.
+2. **LAN-only enforcement.** No TURN ever. STUN (`allowStun`) defaults to ON in the Web settings store per ADR-0016 (with a settings warning and one-tap recovery prompts if toggled off) to support mobile hotspots and NAT hairpinning where `.local` mDNS host discovery is filtered. After every WebRTC connection, inspect `getStats()`: `host`/`host` displays `"Verified on your network"`, `srflx` / reflexive NAT displays `"Router NAT path"`, and any non-local relay or unpermitted reflexive pair closes immediately with Speed Doctor guidance.
 3. **Server never sees file bytes** and stores nothing: no database, no disk persistence, in-memory rooms only, no IP logging.
 4. **Privacy and security by default** (Section 8): end-to-end encryption, explicit consent on receive, path sanitisation, strict CSP, strict loopback API.
 5. **Performance budgets are release gates** (Section 11).

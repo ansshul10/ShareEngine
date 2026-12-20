@@ -61,9 +61,9 @@ function defaultDeviceName(): string {
   return "ShareEngine Device";
 }
 
-function loadSettings(): SettingsState {
+export function loadSettings(): SettingsState {
   if (typeof localStorage === "undefined") {
-    return { deviceName: "This device", unit: "MB/s", allowStun: false, compression: "auto" };
+    return { deviceName: "This device", unit: "MB/s", allowStun: true, compression: "auto" };
   }
   try {
     const raw = localStorage.getItem("se_settings");
@@ -77,14 +77,14 @@ function loadSettings(): SettingsState {
             ? parsed.deviceName
             : defaultDeviceName(),
         unit: parsed.unit === "Mbps" ? "Mbps" : "MB/s",
-        allowStun: parsed.allowStun === true,
+        allowStun: parsed.allowStun !== false,
         compression,
       };
     }
   } catch {
     // ignore storage errors
   }
-  return { deviceName: defaultDeviceName(), unit: "MB/s", allowStun: false, compression: "auto" };
+  return { deviceName: defaultDeviceName(), unit: "MB/s", allowStun: true, compression: "auto" };
 }
 
 export const settingsStore = createStore<SettingsState>(loadSettings());
@@ -297,6 +297,8 @@ export interface ActiveTransferView {
   sasWords: string[] | null;
   peerTrusted: boolean;
   peerAutoAccepted: boolean;
+  senderAllowStun: boolean;
+  canRetryWithStun: boolean;
   keyMismatchWarning: string | null;
   broadcastRecipients: BroadcastRecipientView[];
 }
@@ -341,6 +343,8 @@ export const INITIAL_TRANSFER_VIEW: ActiveTransferView = {
   sasWords: null,
   peerTrusted: false,
   peerAutoAccepted: false,
+  senderAllowStun: false,
+  canRetryWithStun: false,
   keyMismatchWarning: null,
   broadcastRecipients: [],
 };

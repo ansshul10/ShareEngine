@@ -192,6 +192,10 @@ pub enum PeerSignalPayload {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         resume_of_transfer_id: Option<u32>,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        allow_stun: Option<bool>,
     },
     #[serde(rename_all = "camelCase")]
     TransferAccept {
@@ -585,11 +589,13 @@ mod tests {
             broadcast_group_id: Some("grp-1".into()),
             manifest: None,
             resume_of_transfer_id: None,
+            allow_stun: Some(true),
         };
         let encoded = serde_json::to_value(&offer).expect("serialize text offer");
         assert_eq!(encoded["kind"], "transferOffer");
         assert_eq!(encoded["offerKind"], "text");
         assert_eq!(encoded["broadcastGroupId"], "grp-1");
+        assert_eq!(encoded["allowStun"], true);
         let decoded: PeerSignalPayload = serde_json::from_value(encoded).expect("roundtrip");
         assert_eq!(decoded, offer);
 

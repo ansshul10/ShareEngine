@@ -26,6 +26,7 @@ export interface AppSession {
   resumeTransfer: () => void;
   cancelTransfer: () => void;
   resetTransfer: () => void;
+  retryWithStun: () => Promise<void>;
   initiatePairing: (peer: PeerInfo) => Promise<void>;
   confirmPairing: () => Promise<void>;
   rejectPairing: () => void;
@@ -79,6 +80,7 @@ export function getAppSession(): Promise<AppSession> {
       resumeTransfer: () => transfer.resumeActive(),
       cancelTransfer: () => transfer.cancelActive(),
       resetTransfer: () => transfer.resetToIdle(),
+      retryWithStun: () => transfer.enableStunAndRetry(),
       initiatePairing: (peer) => transfer.initiatePairing(peer),
       confirmPairing: () => transfer.confirmCurrentPairing(),
       rejectPairing: () => transfer.rejectCurrentPairing(),

@@ -161,3 +161,15 @@ Every non-trivial technical choice made where the specification leaves options o
   2. Focus tactile neumorphic elevation primarily on interactive controls (`ThemePillToggle`, buttons, segmented capsules, sliders, device tiles) with subtle crisp surface borders (`--surface`, `--hairline`), split `/help` and `/how-it-works` in `router.ts`, introduce 60fps pointer-sliding 4-tab mobile navigation + full-width swipe-to-dismiss sheets (`swipe-dismiss.ts`) with ref-counted background scroll lock (`focus-trap.ts`), add single-line filename ellipsis (`.mb-ellipsis`) and structured `MobileTransferCard` SAS/speed layouts, and unify the approved `#F86939` + `#F5F4EB` twin-blade lightning mark (`06 · Flash`) across `LogoSvg.svelte`, `index.html`, `favicon.svg`, PWA PNG icons (`prepare-pwa-icons.mjs`), and `apps/turbo/src/tray.rs`.
 - **Decision:** Option 2 — apply restrained control-first neumorphism, distinct Desktop & Mobile subpage architectures, accessible mobile gestures/scroll locking, and the approved `06 · Flash` brand identity everywhere.
 - **Consequence:** First-load JS (`38.77 KB` Desktop / `35.49 KB` Mobile gzip) and CSS (`6.82 KB` / `6.63 KB` gzip) remain well below Section 11 budgets, all 16 E2E suites and WCAG contrast/Lighthouse gates (Desktop 100/100/100/100, Mobile 97/100/100/100) pass with updated visual snapshots.
+
+
+---
+
+## ADR-0016: Default-On STUN (`allowStun = true`) with Zero-Friction STUN-Off Recovery
+- **Date:** 2026-12-20
+- **Context:** Real-device testing between laptops and Android mobile hotspots confirmed that hotspot interfaces filter multicast mDNS (`*.local`, UDP `5353`), causing strict host-only WebRTC ICE (`iceServers: []`) to time out unless `Allow STUN` is enabled on both peers. Requiring manual settings navigation on both devices broke the zero-friction principle.
+- **Options:**
+  1. Keep `allowStun` defaulted to `false` and require every mobile hotspot user to toggle Settings on both devices.
+  2. Default `allowStun` to `true` (never TURN; `host` candidates still win whenever available on standard home Wi-Fi so direct LANs still get `"Verified on your network"` while hotspot/NAT links get `"Router NAT path"`), keep a toggle + clear explanation in Settings, include `allowStun` in `TransferOffer` signaling, show a one-click **"Accept with STUN"** option on Receive when sender has STUN enabled while receiver disabled it, and show a one-click **"Enable STUN & Retry"** recovery CTA on failed connections when disabled.
+- **Decision:** Option 2 — default `allowStun` to `true` with transparent `"Verified on your network"` vs `"Router NAT path"` badges, zero TURN support, and zero-friction recovery prompts whenever a user disables STUN manually.
+- **Consequence:** Hotspot transfers succeed out-of-the-box without silent relay fallback (TURN remains impossible), while strict `host`-only users can still disable STUN in Settings and resolve peer mismatches with one tap without losing synchronous user-gesture file pickers.
