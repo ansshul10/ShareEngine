@@ -2,7 +2,7 @@
 
 **LAN-only file, folder, text, and link transfer — built to saturate your local network.**
 
-> **Phase 0 Status:** Benchmark labs and measurement harness only. Product UI (`apps/web`), signaling server (`apps/signal`), and Turbo tray app (`apps/turbo`) begin in Phase 1 after Phase 0 benchmark review. No unmeasured speed numbers appear anywhere in this repository.
+> **Phase 1 Status:** Core Web-mode MVP (`apps/web`), Rust signaling server (`apps/signal`), shared wire protocol (`crates/se-proto`), and Cloudflare/Oracle deployment configs (`infra/`). All speed claims and defaults are backed by Phase 0 loopback measurements in [bench/results/REPORT.md](bench/results/REPORT.md); LAN hardware tests are ready via `pnpm bench:lan` (`pending-lan-run`).
 
 ---
 
@@ -14,47 +14,65 @@ shareengine/
   docs/                    # SPEC.md, DECISIONS.md, BENCHMARKS.md
   crates/
     se-core/               # Binary framing header, block size constants, BLAKE3 helpers
+    se-proto/              # Wire protocol types (serde + ts-rs -> apps/web/src/lib/proto)
+  apps/
+    signal/                # Rust axum/tokio WebSocket signaling server (HMAC rooms)
+    web/                   # Svelte 5 + Vite + TS web app (strict Desktop/Mobile split)
   bench/
     webrtc-lab/            # Browser WebRTC DataChannel matrix lab (loopback + LAN HTTPS)
     quic-lab/              # Rust QUIC (quinn) vs Multi-TCP+TLS (rustls) benchmark
     disk-lab/              # Native Rust + Browser OPFS/FSA disk & hashing benchmarks
     scripts/               # Single-command LAN coordinator & SVG/REPORT.md generator
     results/               # Saved CSV/JSON benchmark outputs, charts/, and REPORT.md
+  e2e/                     # Playwright E2E tests (1 GB transfer, decline, cancel, theme screenshots)
+  infra/
+    cloudflare/            # Cloudflare Pages _headers, _redirects, wrangler.toml
+    oracle/                # Oracle Cloud VM setup.sh, systemd unit, Caddyfile, CF firewall refresh, deploy.sh
 ```
 
 ---
 
-## Prerequisites
+## Local Development (Single Machine)
 
-- **Rust toolchain:** stable `rustc` / `cargo` with `rustfmt` and `clippy`
-- **Node.js & pnpm:** Node 22+ and `pnpm` 9+
-- **Browser automation:** Chromium / Google Chrome (for Playwright loopback tests)
-- **Optional LAN baseline tool:** `iperf3` on `PATH` for native LAN TCP reference comparisons
-
-Install JS workspace dependencies:
-
-```bash
-pnpm install
-```
-
----
-
-## Phase 0 Commands
-
-```bash
-# Run automated loopback benchmarks across all three labs and rebuild REPORT.md
-pnpm bench:loopback
-
-# Start the single-command LAN coordinator for two-device Wi-Fi / Ethernet testing
-pnpm bench:lan
-
-# Regenerate SVG charts and bench/results/REPORT.md from saved CSV/JSON results
-pnpm bench:report
-```
+1. Install JS dependencies and generate subsetted fonts:
+   ```bash
+   pnpm install
+   ```
+2. Start the Rust signaling server (`apps/signal`):
+   ```bash
+   cargo run -p signal
+   ```
+3. Start the Svelte web app (`apps/web`) in another terminal:
+   ```bash
+   pnpm --filter @shareengine/web dev
+   ```
+4. Open `http://localhost:5173` in two browser tabs or two browser contexts.
 
 ---
 
-## Quality Gates
+## Testing Across Two Real Devices on LAN (HTTPS Required)
+
+WebRTC host candidate discovery and File System Access / OPFS APIs require a **Secure Context (`https://`)** when accessed over a LAN IP (e.g., `https://192.168.1.42:5173`).
+
+1. Install [`mkcert`](https://github.com/FiloSottile/mkcert) and trust a local CA on your machine:
+   ```bash
+   mkcert -install
+   mkcert -cert-file cert.pem -key-file key.pem localhost 127.0.0.1 <YOUR_LAN_IP>
+   ```
+2. Start `apps/signal` bound to all interfaces (`0.0.0.0`) with your LAN origin allowed:
+   ```bash
+   SE_BIND=0.0.0.0:8787 SE_ALLOWED_ORIGINS=https://<YOUR_LAN_IP>:5173 cargo run -p signal
+   ```
+   *(For WSS behind TLS on LAN, terminate TLS with Caddy/mkcert in front of `127.0.0.1:8787`, or pass `?signal=ws://<YOUR_LAN_IP>:8787/ws` only during local testing.)*
+3. Start Vite with your `mkcert` certificate:
+   ```bash
+   SE_DEV_TLS_CERT=cert.pem SE_DEV_TLS_KEY=key.pem pnpm --filter @shareengine/web dev -- --host 0.0.0.0
+   ```
+4. Open `https://<YOUR_LAN_IP>:5173` on both devices on the same Wi-Fi network.
+
+---
+
+## Quality Gates & E2E Tests
 
 ```bash
 cargo fmt --check
@@ -63,11 +81,15 @@ cargo test --workspace
 pnpm lint
 pnpm typecheck
 pnpm test
+pnpm check:contrast
+pnpm build
+pnpm check:budgets
+pnpm test:e2e
+pnpm test:lighthouse
 ```
 
 ---
 
 ## Evidence & Findings
 
-See [bench/results/REPORT.md](bench/results/REPORT.md) for all measured loopback numbers, LAN status, and the Phase 0 evidence behind our Phase 1–4 engine defaults.
-
+See [bench/results/REPORT.md](bench/results/REPORT.md) for all measured Phase 0 loopback numbers and the evidence behind our Phase 1 defaults (`N = 2`, `64 KiB` chunking, `1 MiB / 4 MiB` watermarks, `4 MiB` aligned disk writes).

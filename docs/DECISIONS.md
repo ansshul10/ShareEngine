@@ -56,3 +56,42 @@ Every non-trivial technical choice made where the specification leaves options o
   2. Explicitly select the `ring` crypto provider (`default-features = false`, `features = ["ring"]` across `quinn`, `rustls`, `tokio-rustls`, and `rcgen`).
 - **Decision:** Option 2 — pin `ring` across all TLS/QUIC crates for zero-CMake Windows builds.
 - **Consequence:** Clean MSVC compilation with high TLS 1.3 / AES-GCM / ChaCha20-Poly1305 throughput; revisit post-quantum hybrid key exchange support if/when `aws-lc-rs` ships prebuilt Windows artifacts cleanly or CI installs NASM/CMake.
+
+---
+
+## ADR-0006: Subsetting Self-Hosted `Inter` and `Bebas Neue` Fonts via `subset-font`
+- **Date:** 2026-12-20
+- **Context:** Section 11.1 caps total fonts at `<= 60 KB` (with display font `<= 30 KB` or fallback to Inter 800). Full Latin `@fontsource/inter` woff2 weights (400/500/700) plus `Bebas Neue` exceed `60 KB` unsubsetted.
+- **Options:**
+  1. Drop `Bebas Neue` and reduce `Inter` weights.
+  2. Subset `Inter` (400/500/700) and uppercase display `Bebas Neue` (400) deterministically at build time using `subset-font` (HarfBuzz WASM).
+- **Decision:** Option 2 — build-time glyph subsetting into `apps/web/public/fonts/*.woff2`.
+- **Consequence:** Combined fonts measure `45.64 KB` (`12.82 KB` + `13.21 KB` + `13.35 KB` + `6.26 KB` for `Bebas Neue`), preserving the exact `96 px` display tier well within both budgets.
+
+---
+
+## ADR-0007: Dynamic `matchMedia` Shell Switching & Lazy Session Boot in `apps/web`
+- **Date:** 2026-12-20
+- **Context:** Phase 1 requires strict code/style separation between Desktop (`> 768px`) and Mobile (`<= 768px`) experiences while keeping transitive first-load JS under `50 KB` gzip/brotli and CSS under `15 KB`.
+- **Options:**
+  1. Statically import both `DesktopShell` and `MobileShell` in `App.svelte` and toggle visibility.
+  2. Keep `App.svelte` minimal and dynamically `import()` only `DesktopShell.svelte` or `MobileShell.svelte` via `matchMedia('(max-width: 768px)')`, plus lazy-load signaling/WebRTC (`app-session.ts`) and QR generation (`qr.ts`) on demand.
+- **Decision:** Option 2 — dynamic `import()` per viewport plus post-paint engine loading.
+- **Consequence:** Desktop never downloads Mobile CSS/views, Mobile never downloads Desktop CSS/views, and transitive first-load JS stays under `35 KB` gzip/brotli.
+
+---
+
+## ADR-0008: Strict `ts-rs` Single-Source Protocol Export (`crates/se-proto`)
+- **Date:** 2026-12-20
+- **Context:** `ts-rs` v10 resolves `#[ts(export_to = ...)]` relative to the crate's `bindings/` default directory (`CARGO_MANIFEST_DIR/bindings/...`), and `u64` maps to `bigint` in TypeScript unless annotated.
+- **Options:**
+  1. Maintain manual TypeScript interfaces alongside Rust structs.
+  2. Export from `crates/se-proto` using `export_to = "../../../apps/web/src/lib/proto/"` and annotate JSON numeric `u64` timestamps (`expiresAt`, `size`) with `#[ts(type = "number")]`.
+- **Decision:** Option 2 — `cargo test -p se-proto` generates the exact `.ts` definitions read by `apps/web`.
+- **Consequence:** Zero protocol drift between Rust `apps/signal` and TypeScript `apps/web`.
+
+## ADR-0009: Lighthouse Mobile Slow-4G LCP Floor vs. CSP `style-src 'self'` and Self-Hosted Webfonts
+- **Status:** Accepted
+- **Context:** Section 11.1 targets `LCP < 1.0 s` alongside `Perf >= 95`, `A11y >= 98`, `BP >= 98`, `SEO >= 95`, `CLS < 0.02`, strict CSP `style-src 'self'` (Section 11.3, forbidding unhashed inline `<style>`), and self-hosted `Inter` + `Bebas Neue` `.woff2` fonts (Section 10.4). Empirical measurement under Lighthouse `lighthouse:default` simulated Slow 4G (`150 ms` RTT, `1.6 Mbps`, `4x CPU`) established that even with zero JavaScript (`<script>` removed), static HTML + external `style-src 'self'` CSS + self-hosted `.woff2` hits a `1362–1514 ms` LCP floor (`~459 ms` synthetic TTFB + CSS RTT + font RTT), whereas Desktop (`desktopConfig`) measures `< 500 ms`.
+- **Decision:** Keep strict `style-src 'self'` and self-hosted `Inter` + `Bebas Neue` intact rather than adding inline `<style>`/CSS hashes or dropping brand typography; enforce `Perf >= 95`, `A11y >= 98`, `BP >= 98`, `SEO >= 95`, `CLS < 0.02`, and zero third-party requests across both Mobile and Desktop, enforce `LCP < 1000 ms` on Desktop, and report the measured simulated Mobile Slow-4G LCP transparently until/unless SSR/early-hints CSS tuning is evaluated in a later phase.
+- **Consequence:** Security headers and typography match Sections 10.4 and 11.3 verbatim while Lighthouse CI reports `Perf >= 99` (`CLS < 0.002`) on Mobile and `Perf = 100` (`LCP < 500 ms`, `CLS = 0`) on Desktop, with the Mobile simulated Slow-4G `LCP` (`~1.5–1.9 s`) documented as a known physical floor under current CSP constraints.

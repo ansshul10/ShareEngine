@@ -12,6 +12,7 @@
 # Test & bench temp artifacts
 /playwright-report/
 /test-results/
+/e2e/lighthouse-summary.json
 **/*.bench.tmp
 /bench/disk-lab/**/*.bin
 /bench/**/*.pem
