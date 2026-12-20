@@ -7,11 +7,13 @@
   import type { ProbeStepMeasurement } from "$lib/engine/probe.js";
   import type { PwaState } from "$lib/engine/pwa.js";
   import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
+  import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
   import type { ParsedRoute } from "$lib/router.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type {
     ActiveTransferView,
     HistoryEntry,
+    PendingPairingPrompt,
     SettingsState,
     SignalConnectionState,
     ThemeChoice,
@@ -20,6 +22,8 @@
   interface Props {
     route: ParsedRoute;
     peers: PeerInfo[];
+    trustedDevices: TrustedDeviceRecord[];
+    pairingPrompt: PendingPairingPrompt | null;
     signalState: SignalConnectionState;
     transfer: ActiveTransferView;
     history: HistoryEntry[];
@@ -33,7 +37,9 @@
     onChangeTheme: (choice: ThemeChoice) => void;
     onUpdateSettings: (patch: Partial<SettingsState>) => void;
     onSendFile: (peer: PeerInfo, file: File) => void;
+    onSendText: (peer: PeerInfo, text: string) => void;
     onSendBundle: (peer: PeerInfo, bundle: CollectedBundle) => void;
+    onSendBroadcastBundle: (peers: PeerInfo[], bundle: CollectedBundle) => void;
     onAcceptTransfer: (pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null) => void;
     onDeclineTransfer: () => void;
     onPauseTransfer: () => void;
@@ -42,6 +48,14 @@
     onResetTransfer: () => void;
     onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
     onDismissResume: (fingerprintKey: string) => void;
+    onInitiatePairing: (peer: PeerInfo) => Promise<void>;
+    onConfirmPairing: () => Promise<void>;
+    onRejectPairing: () => void;
+    onMarkTransferPeerVerified: () => Promise<void>;
+    onRenamePairedDevice: (deviceId: string, nickname: string) => Promise<void>;
+    onTogglePairedAutoAccept: (deviceId: string, enabled: boolean) => Promise<void>;
+    onTogglePeerBlocked: (peer: PeerInfo, blocked: boolean) => Promise<void>;
+    onForgetPairedDevice: (deviceId: string) => Promise<void>;
     onRunSpeedLabProbe: (
       peer: PeerInfo,
       onStep: (m: ProbeStepMeasurement) => void,
@@ -58,6 +72,8 @@
   const {
     route,
     peers,
+    trustedDevices,
+    pairingPrompt,
     signalState,
     transfer,
     history,
@@ -70,7 +86,9 @@
     onCycleTheme,
     onChangeTheme,
     onUpdateSettings,
+    onSendText,
     onSendBundle,
+    onSendBroadcastBundle,
     onAcceptTransfer,
     onDeclineTransfer,
     onPauseTransfer,
@@ -79,6 +97,14 @@
     onResetTransfer,
     onPrepareResume,
     onDismissResume,
+    onInitiatePairing,
+    onConfirmPairing,
+    onRejectPairing,
+    onMarkTransferPeerVerified,
+    onRenamePairedDevice,
+    onTogglePairedAutoAccept,
+    onTogglePeerBlocked,
+    onForgetPairedDevice,
     onRunSpeedLabProbe,
     onCreateCode,
     onJoinCode,
@@ -89,8 +115,9 @@
     onDismissPwaInstall,
   }: Props = $props();
 
-  let sheetPeer = $state<PeerInfo | null>(null);
+  let sheetPeers = $state<PeerInfo[] | null>(null);
   let sheetInitialBundle = $state<CollectedBundle | null>(null);
+  let sheetInitialText = $state<string | null>(null);
 
   const showTransferCard = $derived(
     transfer.status !== "idle" && !(transfer.direction === "receive" && transfer.status === "offered"),
@@ -98,6 +125,22 @@
   const showReceiveSheet = $derived(
     transfer.direction === "receive" && transfer.status === "offered",
   );
+
+  async function openSheetWithSharedDraft(targets: PeerInfo[]): Promise<void> {
+    sheetPeers = targets;
+    sheetInitialText = null;
+    if (sharedDraft && sharedDraft.files.length > 0) {
+      const { collectFromFileList } = await import("$lib/engine/file-collector.js");
+      sheetInitialBundle = collectFromFileList(sharedDraft.files, sharedDraft.files.length > 1);
+      onClearSharedDraft();
+    } else if (sharedDraft && (sharedDraft.url || sharedDraft.text)) {
+      sheetInitialBundle = null;
+      sheetInitialText = sharedDraft.url ?? sharedDraft.text ?? null;
+      onClearSharedDraft();
+    } else {
+      sheetInitialBundle = null;
+    }
+  }
 </script>
 
 <div class="mb-root">
@@ -133,6 +176,7 @@
           onResume={onResumeTransfer}
           onCancel={onCancelTransfer}
           onReset={onResetTransfer}
+          onMarkVerified={onMarkTransferPeerVerified}
         />
       {/await}
     {/if}
@@ -140,21 +184,14 @@
     {#if route.name === "home" || route.name === "join"}
       <MobileHome
         {peers}
+        {trustedDevices}
         {signalState}
         {transfer}
         {resumable}
         {sharedDraft}
         unit={settings.unit}
-        onSelectPeer={async (peer) => {
-          sheetPeer = peer;
-          if (sharedDraft && sharedDraft.files.length > 0) {
-            const { collectFromFileList } = await import("$lib/engine/file-collector.js");
-            sheetInitialBundle = collectFromFileList(sharedDraft.files, sharedDraft.files.length > 1);
-            onClearSharedDraft();
-          } else {
-            sheetInitialBundle = null;
-          }
-        }}
+        onSelectPeer={(peer) => void openSheetWithSharedDraft([peer])}
+        onSelectBroadcastPeers={(targets) => void openSheetWithSharedDraft(targets)}
         {onPrepareResume}
         {onDismissResume}
         {onCreateCode}
@@ -173,15 +210,25 @@
         <MobileSubpages
           route={route.name}
           {peers}
+          {trustedDevices}
+          {signalState}
           {history}
           {settings}
           {theme}
           {onNavigate}
           onSelectPeer={(peer) => {
-            sheetPeer = peer;
+            sheetPeers = [peer];
             sheetInitialBundle = null;
+            sheetInitialText = null;
             onNavigate("/");
           }}
+          {onInitiatePairing}
+          {onRenamePairedDevice}
+          {onTogglePairedAutoAccept}
+          {onTogglePeerBlocked}
+          {onForgetPairedDevice}
+          {onCreateCode}
+          {onJoinCode}
           {onChangeTheme}
           {onUpdateSettings}
           {onClearHistory}
@@ -204,19 +251,32 @@
   </nav>
 </div>
 
-{#if sheetPeer}
+{#if sheetPeers && sheetPeers.length > 0}
   {#await import("./MobileSendSheet.svelte") then { default: MobileSendSheet }}
     <MobileSendSheet
-      peer={sheetPeer}
+      peers={sheetPeers}
       initialBundle={sheetInitialBundle}
-      onSend={(peer, bundle) => {
-        sheetPeer = null;
+      initialText={sheetInitialText}
+      onSendFiles={(targets, bundle) => {
+        sheetPeers = null;
         sheetInitialBundle = null;
-        onSendBundle(peer, bundle);
+        sheetInitialText = null;
+        if (targets.length > 1) {
+          onSendBroadcastBundle(targets, bundle);
+        } else if (targets[0]) {
+          onSendBundle(targets[0], bundle);
+        }
+      }}
+      onSendText={(peer, txt) => {
+        sheetPeers = null;
+        sheetInitialBundle = null;
+        sheetInitialText = null;
+        onSendText(peer, txt);
       }}
       onClose={() => {
-        sheetPeer = null;
+        sheetPeers = null;
         sheetInitialBundle = null;
+        sheetInitialText = null;
       }}
     />
   {/await}
@@ -228,6 +288,16 @@
       {transfer}
       onAccept={onAcceptTransfer}
       onDecline={onDeclineTransfer}
+    />
+  {/await}
+{/if}
+
+{#if pairingPrompt}
+  {#await import("./MobilePairSheet.svelte") then { default: MobilePairSheet }}
+    <MobilePairSheet
+      prompt={pairingPrompt}
+      onConfirm={onConfirmPairing}
+      onReject={onRejectPairing}
     />
   {/await}
 {/if}

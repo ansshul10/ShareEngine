@@ -5,18 +5,21 @@
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import QrCodeBox from "../../components/shared/QrCodeBox.svelte";
   import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
+  import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
   import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type { ActiveTransferView, SignalConnectionState } from "$lib/state/stores.js";
 
   interface Props {
     peers: PeerInfo[];
+    trustedDevices: TrustedDeviceRecord[];
     signalState: SignalConnectionState;
     transfer: ActiveTransferView;
     resumable: ResumeTransferRecord[];
     sharedDraft: { files: File[]; text?: string; url?: string } | null;
     unit: SpeedUnit;
     onSelectPeer: (peer: PeerInfo) => void;
+    onSelectBroadcastPeers: (peers: PeerInfo[]) => void;
     onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
     onDismissResume: (fingerprintKey: string) => void;
     onCreateCode: () => void;
@@ -27,12 +30,14 @@
 
   const {
     peers,
+    trustedDevices,
     signalState,
     transfer,
     resumable,
     sharedDraft,
     unit,
     onSelectPeer,
+    onSelectBroadcastPeers,
     onPrepareResume,
     onDismissResume,
     onCreateCode,
@@ -45,6 +50,30 @@
   let showQr = $state(false);
   let waitedFourSeconds = $state(false);
   let resumeError = $state<string | null>(null);
+  let broadcastMode = $state(false);
+  let selectedPeerIds = $state<string[]>([]);
+
+  const visiblePeers = $derived.by(() => {
+    const map = new Map(trustedDevices.map((d) => [d.deviceId, d]));
+    return peers
+      .filter((p) => !map.get(p.deviceId)?.blocked)
+      .map((p) => {
+        const rec = map.get(p.deviceId);
+        return {
+          peer: rec?.nickname ? { ...p, name: rec.nickname } : p,
+          verified: Boolean(rec?.verified),
+          autoAccept: Boolean(rec?.autoAccept),
+        };
+      });
+  });
+
+  function toggleSelected(peerId: string): void {
+    if (selectedPeerIds.includes(peerId)) {
+      selectedPeerIds = selectedPeerIds.filter((id) => id !== peerId);
+    } else {
+      selectedPeerIds = [...selectedPeerIds, peerId];
+    }
+  }
 
   $effect(() => {
     if (peers.length > 0) {
@@ -75,41 +104,88 @@
   </div>
 </section>
 
-{#if sharedDraft && sharedDraft.files.length > 0}
-  <section class="mb-surface-card surface-card" aria-label="Shared files">
-    <strong style="font-size:15px;">{sharedDraft.files.length} shared file(s) ready</strong>
+{#if sharedDraft && (sharedDraft.files.length > 0 || sharedDraft.text || sharedDraft.url)}
+  <section class="mb-surface-card surface-card" aria-label="Shared items">
+    <strong style="font-size:15px;">
+      {sharedDraft.files.length > 0 ? `${sharedDraft.files.length} shared file(s) ready` : "Shared snippet ready"}
+    </strong>
     <p style="margin:4px 0 0;color:var(--ink-2);font-size:13px;">Tap a device below to send.</p>
   </section>
 {/if}
 
 <section aria-labelledby="mb-devices-heading">
-  <h2 id="mb-devices-heading" class="mb-section-title">Devices on this Wi&#8209;Fi</h2>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap;">
+    <h2 id="mb-devices-heading" class="mb-section-title" style="margin:0;">Devices on this Wi&#8209;Fi</h2>
+    {#if visiblePeers.length > 1}
+      <NeumorphicButton
+        variant="secondary"
+        onclick={() => {
+          broadcastMode = !broadcastMode;
+          if (!broadcastMode) selectedPeerIds = [];
+        }}
+      >
+        {broadcastMode ? "Single mode" : "Broadcast"}
+      </NeumorphicButton>
+    {/if}
+  </div>
 
-  {#if peers.length > 0}
+  {#if visiblePeers.length > 0}
     <div class="mb-device-list">
-      {#each peers as peer (peer.deviceId)}
+      {#each visiblePeers as item (item.peer.deviceId)}
         <button
           type="button"
           class="mb-device-card"
-          data-testid={`peer-tile-${peer.deviceId}`}
-          onclick={() => onSelectPeer(peer)}
+          data-testid={`peer-tile-${item.peer.deviceId}`}
+          data-selected={broadcastMode && selectedPeerIds.includes(item.peer.deviceId) ? "true" : "false"}
+          aria-pressed={broadcastMode ? selectedPeerIds.includes(item.peer.deviceId) : undefined}
+          onclick={() => (broadcastMode ? toggleSelected(item.peer.deviceId) : onSelectPeer(item.peer))}
         >
           <div style="display:flex;align-items:center;gap:12px;">
-            <DeviceIcon kind={peer.kind} size={26} />
+            <DeviceIcon kind={item.peer.kind} size={26} />
             <div>
-              <p class="mb-card-title">{peer.name}</p>
-              <p class="mb-card-caption">{peer.browser} · Tap to send</p>
+              <p class="mb-card-title">{item.peer.name}</p>
+              <p class="mb-card-caption">
+                {item.peer.browser} · {broadcastMode
+                  ? selectedPeerIds.includes(item.peer.deviceId)
+                    ? "Included"
+                    : "Tap to include"
+                  : "Tap to send"}
+              </p>
             </div>
           </div>
           <div class="mb-badges">
             <Badge>Web</Badge>
-            {#if peer.caps.turbo}
+            {#if item.verified}
+              <Badge accent>Trusted</Badge>
+            {:else}
+              <Badge>Unverified</Badge>
+            {/if}
+            {#if item.autoAccept}
+              <Badge>Auto-accept</Badge>
+            {/if}
+            {#if item.peer.caps.turbo}
               <Badge accent>Turbo</Badge>
             {/if}
           </div>
         </button>
       {/each}
     </div>
+
+    {#if broadcastMode && selectedPeerIds.length > 0}
+      <div style="margin-top:12px;">
+        <NeumorphicButton
+          variant="primary"
+          onclick={() => {
+            const targets = visiblePeers
+              .filter((x) => selectedPeerIds.includes(x.peer.deviceId))
+              .map((x) => x.peer);
+            if (targets.length > 0) onSelectBroadcastPeers(targets);
+          }}
+        >
+          Broadcast to {selectedPeerIds.length}
+        </NeumorphicButton>
+      </div>
+    {/if}
   {:else}
     <div class="mb-empty-card surface-card">
       <div>
@@ -127,7 +203,7 @@
         <button
           type="button"
           class="inline-link"
-          style="background:transparent;border:0;text-align:left;padding:0;color:var(--ink-2);font-size:14px;"
+          style="background:transparent;border:0;text-align:left;padding:0;min-height:44px;color:var(--ink-2);font-size:14px;"
           onclick={onOpenDoctorHelp}
         >
           Why can’t I see my device?

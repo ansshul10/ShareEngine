@@ -1,5 +1,6 @@
 <script lang="ts">
   interface Props {
+    id?: string;
     value?: string;
     placeholder?: string;
     ariaLabel: string;
@@ -9,6 +10,7 @@
   }
 
   let {
+    id,
     value = $bindable(""),
     placeholder = "",
     ariaLabel,
@@ -19,6 +21,7 @@
 </script>
 
 <input
+  {id}
   class="se-input-pill"
   type="text"
   {inputmode}

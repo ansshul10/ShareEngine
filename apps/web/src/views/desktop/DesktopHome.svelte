@@ -6,18 +6,21 @@
   import QrCodeBox from "../../components/shared/QrCodeBox.svelte";
   import { collectFromDataTransfer, type CollectedBundle } from "$lib/engine/file-collector.js";
   import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
+  import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
   import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type { ActiveTransferView, SignalConnectionState } from "$lib/state/stores.js";
 
   interface Props {
     peers: PeerInfo[];
+    trustedDevices: TrustedDeviceRecord[];
     signalState: SignalConnectionState;
     transfer: ActiveTransferView;
     resumable: ResumeTransferRecord[];
     sharedDraft: { files: File[]; text?: string; url?: string } | null;
     unit: SpeedUnit;
     onSelectPeer: (peer: PeerInfo) => void;
+    onSelectBroadcastPeers: (peers: PeerInfo[]) => void;
     onDropBundleOnPeer: (peer: PeerInfo, bundle: CollectedBundle) => void;
     onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
     onDismissResume: (fingerprintKey: string) => void;
@@ -28,12 +31,14 @@
 
   const {
     peers,
+    trustedDevices,
     signalState,
     transfer,
     resumable,
     sharedDraft,
     unit,
     onSelectPeer,
+    onSelectBroadcastPeers,
     onDropBundleOnPeer,
     onPrepareResume,
     onDismissResume,
@@ -47,6 +52,30 @@
   let waitedFourSeconds = $state(false);
   let showManualRoom = $state(false);
   let resumeError = $state<string | null>(null);
+  let broadcastMode = $state(false);
+  let selectedPeerIds = $state<string[]>([]);
+
+  const visiblePeers = $derived.by(() => {
+    const map = new Map(trustedDevices.map((d) => [d.deviceId, d]));
+    return peers
+      .filter((p) => !map.get(p.deviceId)?.blocked)
+      .map((p) => {
+        const rec = map.get(p.deviceId);
+        return {
+          peer: rec?.nickname ? { ...p, name: rec.nickname } : p,
+          verified: Boolean(rec?.verified),
+          autoAccept: Boolean(rec?.autoAccept),
+        };
+      });
+  });
+
+  function toggleSelected(peerId: string): void {
+    if (selectedPeerIds.includes(peerId)) {
+      selectedPeerIds = selectedPeerIds.filter((id) => id !== peerId);
+    } else {
+      selectedPeerIds = [...selectedPeerIds, peerId];
+    }
+  }
 
   $effect(() => {
     if (peers.length > 0) {
@@ -105,13 +134,17 @@
   </svg>
 </section>
 
-{#if sharedDraft && sharedDraft.files.length > 0}
+{#if sharedDraft && (sharedDraft.files.length > 0 || sharedDraft.text || sharedDraft.url)}
   <section class="dt-surface-card surface-card" aria-label="Shared items ready to send">
     <h2 style="margin:0 0 6px;font-size:20px;font-weight:500;">
-      Ready to send {sharedDraft.files.length} shared file(s)
+      {#if sharedDraft.files.length > 0}
+        Ready to send {sharedDraft.files.length} shared file(s)
+      {:else}
+        Shared snippet ready to send
+      {/if}
     </h2>
     <p style="margin:0;color:var(--ink-2);font-size:14px;">
-      Click any nearby device below to transfer your shared files.
+      Click any nearby device below to send your shared content.
     </p>
   </section>
 {/if}
@@ -119,35 +152,77 @@
 <section aria-labelledby="devices-heading">
   <div class="dt-section-head">
     <h2 id="devices-heading" class="dt-section-title">Devices on this network</h2>
-    <NeumorphicButton variant="secondary" onclick={() => (showManualRoom = !showManualRoom)}>
-      {showManualRoom ? "Hide room code" : "Join or create code"}
-    </NeumorphicButton>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+      {#if visiblePeers.length > 1}
+        <NeumorphicButton
+          variant="secondary"
+          onclick={() => {
+            broadcastMode = !broadcastMode;
+            if (!broadcastMode) selectedPeerIds = [];
+          }}
+        >
+          {broadcastMode ? "Single device mode" : "Broadcast mode"}
+        </NeumorphicButton>
+      {/if}
+      {#if broadcastMode && selectedPeerIds.length > 0}
+        <NeumorphicButton
+          variant="primary"
+          onclick={() => {
+            const targets = visiblePeers
+              .filter((x) => selectedPeerIds.includes(x.peer.deviceId))
+              .map((x) => x.peer);
+            if (targets.length > 0) onSelectBroadcastPeers(targets);
+          }}
+        >
+          Broadcast to {selectedPeerIds.length}
+        </NeumorphicButton>
+      {/if}
+      <NeumorphicButton variant="secondary" onclick={() => (showManualRoom = !showManualRoom)}>
+        {showManualRoom ? "Hide room code" : "Join or create code"}
+      </NeumorphicButton>
+    </div>
   </div>
 
-  {#if peers.length > 0}
+  {#if visiblePeers.length > 0}
     <div class="dt-device-grid">
-      {#each peers as peer (peer.deviceId)}
+      {#each visiblePeers as item (item.peer.deviceId)}
         <button
           type="button"
           class="dt-device-tile"
-          data-testid={`peer-tile-${peer.deviceId}`}
-          data-drag={dragPeerId === peer.deviceId ? "true" : "false"}
-          onclick={() => onSelectPeer(peer)}
+          data-testid={`peer-tile-${item.peer.deviceId}`}
+          data-drag={dragPeerId === item.peer.deviceId ? "true" : "false"}
+          data-selected={broadcastMode && selectedPeerIds.includes(item.peer.deviceId) ? "true" : "false"}
+          aria-pressed={broadcastMode ? selectedPeerIds.includes(item.peer.deviceId) : undefined}
+          onclick={() => (broadcastMode ? toggleSelected(item.peer.deviceId) : onSelectPeer(item.peer))}
           ondragover={(ev) => {
             ev.preventDefault();
-            dragPeerId = peer.deviceId;
+            dragPeerId = item.peer.deviceId;
           }}
           ondragleave={() => {
-            if (dragPeerId === peer.deviceId) dragPeerId = null;
+            if (dragPeerId === item.peer.deviceId) dragPeerId = null;
           }}
-          ondrop={(ev) => void handleDrop(ev, peer)}
+          ondrop={(ev) => void handleDrop(ev, item.peer)}
         >
-          <DeviceIcon kind={peer.kind} size={30} />
-          <p class="dt-tile-name">{peer.name}</p>
-          <p class="dt-tile-caption">{peer.browser} · Drop files/folder or click to send</p>
+          <DeviceIcon kind={item.peer.kind} size={30} />
+          <p class="dt-tile-name">{item.peer.name}</p>
+          <p class="dt-tile-caption">
+            {item.peer.browser} · {broadcastMode
+              ? selectedPeerIds.includes(item.peer.deviceId)
+                ? "Selected for broadcast"
+                : "Click to include"
+              : "Drop files/folder or click to send"}
+          </p>
           <div class="dt-badges">
             <Badge>Web</Badge>
-            {#if peer.caps.turbo}
+            {#if item.verified}
+              <Badge accent>Trusted</Badge>
+            {:else}
+              <Badge>Unverified</Badge>
+            {/if}
+            {#if item.autoAccept}
+              <Badge>Auto-accept</Badge>
+            {/if}
+            {#if item.peer.caps.turbo}
               <Badge accent>Turbo</Badge>
             {/if}
           </div>
@@ -197,7 +272,7 @@
             <button
               type="button"
               class="inline-link"
-              style="background:transparent;border:0;cursor:pointer;color:var(--ink-2);font-size:14px;"
+              style="background:transparent;border:0;cursor:pointer;min-height:44px;color:var(--ink-2);font-size:14px;"
               onclick={onOpenDoctorHelp}
             >
               Why can’t I see my device?
@@ -217,7 +292,7 @@
     </div>
   {/if}
 
-  {#if peers.length > 0 && showManualRoom}
+  {#if visiblePeers.length > 0 && showManualRoom}
     <div class="dt-surface-card surface-card" style="margin-top:24px;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;">
         <div>

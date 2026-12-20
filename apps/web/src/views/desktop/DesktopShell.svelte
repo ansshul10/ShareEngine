@@ -7,11 +7,13 @@
   import type { ProbeStepMeasurement } from "$lib/engine/probe.js";
   import type { PwaState } from "$lib/engine/pwa.js";
   import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
+  import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
   import type { ParsedRoute } from "$lib/router.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type {
     ActiveTransferView,
     HistoryEntry,
+    PendingPairingPrompt,
     SettingsState,
     SignalConnectionState,
     ThemeChoice,
@@ -20,6 +22,8 @@
   interface Props {
     route: ParsedRoute;
     peers: PeerInfo[];
+    trustedDevices: TrustedDeviceRecord[];
+    pairingPrompt: PendingPairingPrompt | null;
     signalState: SignalConnectionState;
     transfer: ActiveTransferView;
     history: HistoryEntry[];
@@ -33,7 +37,9 @@
     onChangeTheme: (choice: ThemeChoice) => void;
     onUpdateSettings: (patch: Partial<SettingsState>) => void;
     onSendFile: (peer: PeerInfo, file: File) => void;
+    onSendText: (peer: PeerInfo, text: string) => void;
     onSendBundle: (peer: PeerInfo, bundle: CollectedBundle) => void;
+    onSendBroadcastBundle: (peers: PeerInfo[], bundle: CollectedBundle) => void;
     onAcceptTransfer: (pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null) => void;
     onDeclineTransfer: () => void;
     onPauseTransfer: () => void;
@@ -42,6 +48,14 @@
     onResetTransfer: () => void;
     onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
     onDismissResume: (fingerprintKey: string) => void;
+    onInitiatePairing: (peer: PeerInfo) => Promise<void>;
+    onConfirmPairing: () => Promise<void>;
+    onRejectPairing: () => void;
+    onMarkTransferPeerVerified: () => Promise<void>;
+    onRenamePairedDevice: (deviceId: string, nickname: string) => Promise<void>;
+    onTogglePairedAutoAccept: (deviceId: string, enabled: boolean) => Promise<void>;
+    onTogglePeerBlocked: (peer: PeerInfo, blocked: boolean) => Promise<void>;
+    onForgetPairedDevice: (deviceId: string) => Promise<void>;
     onRunSpeedLabProbe: (
       peer: PeerInfo,
       onStep: (m: ProbeStepMeasurement) => void,
@@ -58,6 +72,8 @@
   const {
     route,
     peers,
+    trustedDevices,
+    pairingPrompt,
     signalState,
     transfer,
     history,
@@ -70,7 +86,9 @@
     onCycleTheme,
     onChangeTheme,
     onUpdateSettings,
+    onSendText,
     onSendBundle,
+    onSendBroadcastBundle,
     onAcceptTransfer,
     onDeclineTransfer,
     onPauseTransfer,
@@ -79,6 +97,14 @@
     onResetTransfer,
     onPrepareResume,
     onDismissResume,
+    onInitiatePairing,
+    onConfirmPairing,
+    onRejectPairing,
+    onMarkTransferPeerVerified,
+    onRenamePairedDevice,
+    onTogglePairedAutoAccept,
+    onTogglePeerBlocked,
+    onForgetPairedDevice,
     onRunSpeedLabProbe,
     onCreateCode,
     onJoinCode,
@@ -89,8 +115,9 @@
     onDismissPwaInstall,
   }: Props = $props();
 
-  let modalPeer = $state<PeerInfo | null>(null);
+  let modalPeers = $state<PeerInfo[] | null>(null);
   let modalInitialBundle = $state<CollectedBundle | null>(null);
+  let modalInitialText = $state<string | null>(null);
 
   const showTransferPanel = $derived(
     transfer.status !== "idle" && !(transfer.direction === "receive" && transfer.status === "offered"),
@@ -104,6 +131,22 @@
         typeof window !== "undefined" &&
         window.matchMedia("(prefers-color-scheme: light)").matches),
   );
+
+  async function openModalWithSharedDraft(targets: PeerInfo[]): Promise<void> {
+    modalPeers = targets;
+    modalInitialText = null;
+    if (sharedDraft && sharedDraft.files.length > 0) {
+      const { collectFromFileList } = await import("$lib/engine/file-collector.js");
+      modalInitialBundle = collectFromFileList(sharedDraft.files, sharedDraft.files.length > 1);
+      onClearSharedDraft();
+    } else if (sharedDraft && (sharedDraft.url || sharedDraft.text)) {
+      modalInitialBundle = null;
+      modalInitialText = sharedDraft.url ?? sharedDraft.text ?? null;
+      onClearSharedDraft();
+    } else {
+      modalInitialBundle = null;
+    }
+  }
 </script>
 
 <div class="dt-root">
@@ -197,6 +240,7 @@
           onResume={onResumeTransfer}
           onCancel={onCancelTransfer}
           onReset={onResetTransfer}
+          onMarkVerified={onMarkTransferPeerVerified}
         />
       {/await}
     {/if}
@@ -204,24 +248,18 @@
     {#if route.name === "home" || route.name === "join"}
       <DesktopHome
         {peers}
+        {trustedDevices}
         {signalState}
         {transfer}
         {resumable}
         {sharedDraft}
         unit={settings.unit}
-        onSelectPeer={async (peer) => {
-          modalPeer = peer;
-          if (sharedDraft && sharedDraft.files.length > 0) {
-            const { collectFromFileList } = await import("$lib/engine/file-collector.js");
-            modalInitialBundle = collectFromFileList(sharedDraft.files, sharedDraft.files.length > 1);
-            onClearSharedDraft();
-          } else {
-            modalInitialBundle = null;
-          }
-        }}
+        onSelectPeer={(peer) => void openModalWithSharedDraft([peer])}
+        onSelectBroadcastPeers={(targets) => void openModalWithSharedDraft(targets)}
         onDropBundleOnPeer={(peer, bundle) => {
-          modalPeer = peer;
+          modalPeers = [peer];
           modalInitialBundle = bundle;
+          modalInitialText = null;
         }}
         {onPrepareResume}
         {onDismissResume}
@@ -240,15 +278,25 @@
         <DesktopSubpages
           route={route.name}
           {peers}
+          {trustedDevices}
+          {signalState}
           {history}
           {settings}
           {theme}
           {onNavigate}
           onSelectPeer={(peer) => {
-            modalPeer = peer;
+            modalPeers = [peer];
             modalInitialBundle = null;
+            modalInitialText = null;
             onNavigate("/");
           }}
+          {onInitiatePairing}
+          {onRenamePairedDevice}
+          {onTogglePairedAutoAccept}
+          {onTogglePeerBlocked}
+          {onForgetPairedDevice}
+          {onCreateCode}
+          {onJoinCode}
           {onChangeTheme}
           {onUpdateSettings}
           {onClearHistory}
@@ -298,19 +346,32 @@
   </footer>
 </div>
 
-{#if modalPeer}
+{#if modalPeers && modalPeers.length > 0}
   {#await import("./DesktopSendModal.svelte") then { default: DesktopSendModal }}
     <DesktopSendModal
-      peer={modalPeer}
+      peers={modalPeers}
       initialBundle={modalInitialBundle}
-      onSend={(peer, bundle) => {
-        modalPeer = null;
+      initialText={modalInitialText}
+      onSendFiles={(targets, bundle) => {
+        modalPeers = null;
         modalInitialBundle = null;
-        onSendBundle(peer, bundle);
+        modalInitialText = null;
+        if (targets.length > 1) {
+          onSendBroadcastBundle(targets, bundle);
+        } else if (targets[0]) {
+          onSendBundle(targets[0], bundle);
+        }
+      }}
+      onSendText={(peer, txt) => {
+        modalPeers = null;
+        modalInitialBundle = null;
+        modalInitialText = null;
+        onSendText(peer, txt);
       }}
       onClose={() => {
-        modalPeer = null;
+        modalPeers = null;
         modalInitialBundle = null;
+        modalInitialText = null;
       }}
     />
   {/await}
@@ -322,6 +383,16 @@
       {transfer}
       onAccept={onAcceptTransfer}
       onDecline={onDeclineTransfer}
+    />
+  {/await}
+{/if}
+
+{#if pairingPrompt}
+  {#await import("./DesktopPairModal.svelte") then { default: DesktopPairModal }}
+    <DesktopPairModal
+      prompt={pairingPrompt}
+      onConfirm={onConfirmPairing}
+      onReject={onRejectPairing}
     />
   {/await}
 {/if}

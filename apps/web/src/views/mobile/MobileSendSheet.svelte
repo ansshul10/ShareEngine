@@ -1,21 +1,43 @@
 <script lang="ts">
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
+  import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
+  import { attachFocusTrap } from "$lib/a11y/focus-trap.js";
   import { collectFromFileList, type CollectedBundle } from "$lib/engine/file-collector.js";
   import { formatBytes } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
 
   interface Props {
-    peer: PeerInfo;
+    peers: PeerInfo[];
     initialBundle?: CollectedBundle | null;
-    onSend: (peer: PeerInfo, bundle: CollectedBundle) => void;
+    initialText?: string | null;
+    onSendFiles: (targets: PeerInfo[], bundle: CollectedBundle) => void;
+    onSendText: (peer: PeerInfo, text: string) => void;
     onClose: () => void;
   }
 
-  const { peer, initialBundle = null, onSend, onClose }: Props = $props();
+  const {
+    peers,
+    initialBundle = null,
+    initialText = null,
+    onSendFiles,
+    onSendText,
+    onClose,
+  }: Props = $props();
+
+  const isBroadcast = $derived(peers.length > 1);
+  let mode = $state<"files" | "text">("files");
   let pickedBundle = $state<CollectedBundle | null>(null);
+  let textDraft = $state("");
+  let clipboardError = $state<string | null>(null);
+  $effect.pre(() => {
+    if (initialText && !textDraft) {
+      textDraft = initialText;
+      mode = "text";
+    }
+  });
   const activeBundle = $derived<CollectedBundle | null>(pickedBundle ?? initialBundle);
-  let fileInput: HTMLInputElement | undefined;
-  let folderInput: HTMLInputElement | undefined;
+  let fileInput = $state<HTMLInputElement | undefined>(undefined);
+  let folderInput = $state<HTMLInputElement | undefined>(undefined);
 
   function onFilePick(ev: Event): void {
     const input = ev.currentTarget as HTMLInputElement;
@@ -30,65 +52,127 @@
       pickedBundle = collectFromFileList(input.files, true);
     }
   }
+
+  async function pasteClipboard(): Promise<void> {
+    clipboardError = null;
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (txt) {
+        textDraft = txt;
+      } else {
+        clipboardError = "Clipboard is empty.";
+      }
+    } catch {
+      clipboardError = "Tap into the box to paste manually.";
+    }
+  }
+
+  const canSubmit = $derived(
+    mode === "text" ? !isBroadcast && textDraft.trim().length > 0 : Boolean(activeBundle),
+  );
 </script>
 
 <div class="mb-backdrop" role="presentation">
-  <div class="mb-sheet sheet-card" role="dialog" aria-modal="true" aria-labelledby="mb-send-title">
+  <div
+    class="mb-sheet sheet-card"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="mb-send-title"
+    {@attach attachFocusTrap({ onEscape: onClose })}
+  >
     <div style="display:flex;justify-content:space-between;align-items:center;">
       <div>
         <h2 id="mb-send-title" style="margin:0;font-size:20px;font-weight:500;">
-          Send to {peer.name}
+          {isBroadcast ? `Broadcast to ${peers.length} devices` : `Send to ${peers[0]?.name ?? "Peer"}`}
         </h2>
-        <p style="margin:2px 0 0;font-size:13px;color:var(--ink-2);">{peer.browser} · WebRTC direct</p>
+        <p style="margin:2px 0 0;font-size:13px;color:var(--ink-2);">
+          {isBroadcast ? peers.map((p) => p.name).join(", ") : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E`}
+        </p>
       </div>
       <NeumorphicButton variant="icon" ariaLabel="Close send sheet" onclick={onClose}>
         ✕
       </NeumorphicButton>
     </div>
 
-    <input
-      bind:this={fileInput}
-      type="file"
-      multiple
-      data-testid="send-file-input"
-      class="sr-only"
-      onchange={onFilePick}
-    />
-    <input
-      bind:this={folderInput}
-      type="file"
-      webkitdirectory
-      multiple
-      data-testid="send-folder-input"
-      class="sr-only"
-      onchange={onFolderPick}
-    />
+    {#if !isBroadcast}
+      <SegmentedToggle
+        value={mode}
+        ariaLabel="Payload type"
+        options={[
+          { value: "files", label: "Files / Folder" },
+          { value: "text", label: "Text / Link" },
+        ]}
+        onchange={(v) => (mode = v as "files" | "text")}
+      />
+    {/if}
 
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-      <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
-        {activeBundle ? "Change files" : "Choose files"}
-      </NeumorphicButton>
-      <NeumorphicButton variant="secondary" onclick={() => folderInput?.click()}>
-        Choose folder
-      </NeumorphicButton>
-    </div>
+    {#if mode === "files"}
+      <input
+        bind:this={fileInput}
+        type="file"
+        multiple
+        data-testid="send-file-input"
+        class="sr-only"
+        onchange={onFilePick}
+      />
+      <input
+        bind:this={folderInput}
+        type="file"
+        webkitdirectory
+        multiple
+        data-testid="send-folder-input"
+        class="sr-only"
+        onchange={onFolderPick}
+      />
 
-    {#if activeBundle}
-      <div
-        style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);"
-      >
-        <div style="font-weight:500;word-break:break-word;">{activeBundle.rootName}</div>
-        <div class="tabular" style="font-size:14px;color:var(--ink-2);margin-top:4px;">
-          {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"} · {formatBytes(activeBundle.totalBytes)}
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
+          {activeBundle ? "Change files" : "Choose files"}
+        </NeumorphicButton>
+        <NeumorphicButton variant="secondary" onclick={() => folderInput?.click()}>
+          Choose folder
+        </NeumorphicButton>
+      </div>
+
+      {#if activeBundle}
+        <div
+          style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);"
+        >
+          <div style="font-weight:500;word-break:break-word;">{activeBundle.rootName}</div>
+          <div class="tabular" style="font-size:14px;color:var(--ink-2);margin-top:4px;">
+            {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"} · {formatBytes(activeBundle.totalBytes)}
+          </div>
         </div>
+      {/if}
+    {:else}
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <label for="mb-text-snippet" style="font-weight:500;font-size:14px;">Text or URL</label>
+          <NeumorphicButton variant="secondary" onclick={() => void pasteClipboard()}>
+            Paste clipboard
+          </NeumorphicButton>
+        </div>
+        <textarea
+          id="mb-text-snippet"
+          class="se-textarea"
+          bind:value={textDraft}
+          placeholder="Paste text or a link…"
+        ></textarea>
+        {#if clipboardError}
+          <p style="margin:0;font-size:12px;color:var(--ink-2);">{clipboardError}</p>
+        {/if}
       </div>
     {/if}
 
     <NeumorphicButton
       variant="primary"
-      disabled={!activeBundle}
+      disabled={!canSubmit}
       onclick={() => {
-        if (activeBundle) onSend(peer, activeBundle);
+        if (mode === "text" && peers[0] && textDraft.trim()) {
+          onSendText(peers[0], textDraft);
+        } else if (activeBundle) {
+          onSendFiles(peers, activeBundle);
+        }
       }}
     >
       Send
