@@ -4,6 +4,7 @@
   import ProgressCapsule from "../../components/shared/ProgressCapsule.svelte";
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import { formatBytes, formatEta, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import { isTransferActive } from "$lib/state/transfer-machine.js";
   import type { ActiveTransferView } from "$lib/state/stores.js";
 
   interface Props {
@@ -19,6 +20,7 @@
   const { transfer, unit, onChangeUnit, onPause, onResume, onCancel, onReset }: Props = $props();
   let doctorOpen = $state(false);
   const speedLabel = $derived(formatMeasuredSpeed(transfer.speedBytesPerSec, unit) || "Measured live");
+  const isActive = $derived(isTransferActive(transfer.status));
 </script>
 
 <section class="mb-transfer-card surface-card" aria-label="Active Transfer">
@@ -27,6 +29,12 @@
       Waiting for {transfer.peer?.name ?? "peer"} to accept…
     {:else if transfer.status === "accepted"}
       Connecting…
+    {:else if transfer.status === "probing"}
+      Probing optimal LAN connections…
+    {:else if transfer.status === "verifying"}
+      Verifying final BLAKE3 integrity…
+    {:else if transfer.status === "resumable"}
+      Resumable · {transfer.verifiedBlocks}/{transfer.totalBlocks} blocks
     {:else if transfer.status === "done"}
       ✓ {transfer.direction === "send" ? "Sent" : "Saved"} {transfer.file?.name ?? "file"}
     {:else if transfer.status === "failed"}
@@ -46,6 +54,12 @@
       <Badge accent={transfer.pathBadge === "Verified on your network"}>
         ✓ {transfer.pathBadge}
       </Badge>
+    {/if}
+    {#if transfer.linkEfficiencyPct !== null}
+      <Badge>{transfer.linkEfficiencyPct}% efficiency</Badge>
+    {/if}
+    {#if transfer.verifiedIntegrity}
+      <Badge>✓ BLAKE3</Badge>
     {/if}
     {#if transfer.status === "transferring"}
       <Badge>Screen awake</Badge>
@@ -86,7 +100,18 @@
         Speed Doctor: {transfer.diagnosis.title}
       </button>
       {#if doctorOpen}
-        <p style="margin:6px 0 0;font-size:14px;color:var(--ink-2);">{transfer.diagnosis.message}</p>
+        <p style="margin:6px 0 4px;font-size:14px;color:var(--ink-2);">{transfer.diagnosis.message}</p>
+        <div class="tabular" style="display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--ink-3);">
+          {#if transfer.diagnosis.metrics.measuredMbPerS !== null}
+            <span>{transfer.diagnosis.metrics.measuredMbPerS.toFixed(1)} MB/s</span>
+          {/if}
+          {#if transfer.diagnosis.metrics.probeCapacityMbPerS !== null}
+            <span>Cap: {transfer.diagnosis.metrics.probeCapacityMbPerS.toFixed(1)} MB/s</span>
+          {/if}
+          {#if transfer.diagnosis.metrics.efficiencyPct !== null}
+            <span>{transfer.diagnosis.metrics.efficiencyPct}% eff</span>
+          {/if}
+        </div>
       {/if}
     </div>
   {/if}
@@ -97,7 +122,7 @@
     {:else if transfer.status === "paused"}
       <NeumorphicButton variant="primary" onclick={onResume}>Resume</NeumorphicButton>
     {/if}
-    {#if transfer.status === "offered" || transfer.status === "accepted" || transfer.status === "transferring" || transfer.status === "paused"}
+    {#if isActive || transfer.status === "resumable"}
       <NeumorphicButton variant="secondary" onclick={onCancel}>Cancel</NeumorphicButton>
     {:else}
       {#if transfer.downloadUrl && transfer.downloadName}
@@ -111,4 +136,3 @@
 
   <div class="sr-only" aria-live="polite">{transfer.liveAnnouncement}</div>
 </section>
-

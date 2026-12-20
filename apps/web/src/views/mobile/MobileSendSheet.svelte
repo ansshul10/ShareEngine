@@ -1,22 +1,34 @@
 <script lang="ts">
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
+  import { collectFromFileList, type CollectedBundle } from "$lib/engine/file-collector.js";
   import { formatBytes } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
 
   interface Props {
     peer: PeerInfo;
-    onSend: (peer: PeerInfo, file: File) => void;
+    initialBundle?: CollectedBundle | null;
+    onSend: (peer: PeerInfo, bundle: CollectedBundle) => void;
     onClose: () => void;
   }
 
-  const { peer, onSend, onClose }: Props = $props();
-  let selectedFile = $state<File | null>(null);
+  const { peer, initialBundle = null, onSend, onClose }: Props = $props();
+  let pickedBundle = $state<CollectedBundle | null>(null);
+  const activeBundle = $derived<CollectedBundle | null>(pickedBundle ?? initialBundle);
   let fileInput: HTMLInputElement | undefined;
+  let folderInput: HTMLInputElement | undefined;
 
   function onFilePick(ev: Event): void {
     const input = ev.currentTarget as HTMLInputElement;
-    const f = input.files?.[0];
-    if (f) selectedFile = f;
+    if (input.files && input.files.length > 0) {
+      pickedBundle = collectFromFileList(input.files, input.files.length > 1);
+    }
+  }
+
+  function onFolderPick(ev: Event): void {
+    const input = ev.currentTarget as HTMLInputElement;
+    if (input.files && input.files.length > 0) {
+      pickedBundle = collectFromFileList(input.files, true);
+    }
   }
 </script>
 
@@ -37,35 +49,49 @@
     <input
       bind:this={fileInput}
       type="file"
+      multiple
       data-testid="send-file-input"
       class="sr-only"
       onchange={onFilePick}
     />
+    <input
+      bind:this={folderInput}
+      type="file"
+      webkitdirectory
+      multiple
+      data-testid="send-folder-input"
+      class="sr-only"
+      onchange={onFolderPick}
+    />
 
-    <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
-      {selectedFile ? "Change file" : "Tap to choose file"}
-    </NeumorphicButton>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
+        {activeBundle ? "Change files" : "Choose files"}
+      </NeumorphicButton>
+      <NeumorphicButton variant="secondary" onclick={() => folderInput?.click()}>
+        Choose folder
+      </NeumorphicButton>
+    </div>
 
-    {#if selectedFile}
+    {#if activeBundle}
       <div
         style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);"
       >
-        <div style="font-weight:500;word-break:break-word;">{selectedFile.name}</div>
+        <div style="font-weight:500;word-break:break-word;">{activeBundle.rootName}</div>
         <div class="tabular" style="font-size:14px;color:var(--ink-2);margin-top:4px;">
-          {formatBytes(selectedFile.size)}
+          {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"} · {formatBytes(activeBundle.totalBytes)}
         </div>
       </div>
     {/if}
 
     <NeumorphicButton
       variant="primary"
-      disabled={!selectedFile}
+      disabled={!activeBundle}
       onclick={() => {
-        if (selectedFile) onSend(peer, selectedFile);
+        if (activeBundle) onSend(peer, activeBundle);
       }}
     >
       Send
     </NeumorphicButton>
   </div>
 </div>
-

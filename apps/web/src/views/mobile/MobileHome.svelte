@@ -4,7 +4,8 @@
   import InputPill from "../../components/shared/InputPill.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import QrCodeBox from "../../components/shared/QrCodeBox.svelte";
-  import { formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
+  import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type { ActiveTransferView, SignalConnectionState } from "$lib/state/stores.js";
 
@@ -12,27 +13,38 @@
     peers: PeerInfo[];
     signalState: SignalConnectionState;
     transfer: ActiveTransferView;
+    resumable: ResumeTransferRecord[];
+    sharedDraft: { files: File[]; text?: string; url?: string } | null;
     unit: SpeedUnit;
     onSelectPeer: (peer: PeerInfo) => void;
+    onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
+    onDismissResume: (fingerprintKey: string) => void;
     onCreateCode: () => void;
     onJoinCode: (code: string) => void;
     onOpenDoctorHelp: () => void;
+    onOpenSpeedLab: () => void;
   }
 
   const {
     peers,
     signalState,
     transfer,
+    resumable,
+    sharedDraft,
     unit,
     onSelectPeer,
+    onPrepareResume,
+    onDismissResume,
     onCreateCode,
     onJoinCode,
     onOpenDoctorHelp,
+    onOpenSpeedLab,
   }: Props = $props();
 
   let joinInput = $state("");
   let showQr = $state(false);
   let waitedFourSeconds = $state(false);
+  let resumeError = $state<string | null>(null);
 
   $effect(() => {
     if (peers.length > 0) {
@@ -62,6 +74,13 @@
     {/if}
   </div>
 </section>
+
+{#if sharedDraft && sharedDraft.files.length > 0}
+  <section class="mb-surface-card surface-card" aria-label="Shared files">
+    <strong style="font-size:15px;">{sharedDraft.files.length} shared file(s) ready</strong>
+    <p style="margin:4px 0 0;color:var(--ink-2);font-size:13px;">Tap a device below to send.</p>
+  </section>
+{/if}
 
 <section aria-labelledby="mb-devices-heading">
   <h2 id="mb-devices-heading" class="mb-section-title">Devices on this Wi&#8209;Fi</h2>
@@ -144,6 +163,9 @@
       <NeumorphicButton variant="secondary" onclick={() => (showQr = !showQr)}>
         {showQr ? "Hide QR" : "Show QR"}
       </NeumorphicButton>
+      <NeumorphicButton variant="secondary" onclick={onOpenSpeedLab}>
+        Speed Lab
+      </NeumorphicButton>
     </div>
 
     {#if showQr || signalState.roomCode}
@@ -152,5 +174,39 @@
       </div>
     {/if}
   </div>
-</section>
 
+  {#if resumable.length > 0}
+    <div class="mb-surface-card surface-card" style="margin-top:16px;">
+      <h3 style="margin:0 0 8px;font-size:18px;font-weight:500;">Resumable transfers</h3>
+      {#if resumeError}
+        <p style="margin:0 0 8px;font-size:13px;font-weight:500;">{resumeError}</p>
+      {/if}
+      {#each resumable as rec (rec.fingerprintKey)}
+        <div style="padding-top:10px;border-top:1px solid var(--hairline);display:flex;flex-direction:column;gap:8px;">
+          <div style="font-weight:500;">{rec.rootName}</div>
+          <div class="tabular" style="font-size:13px;color:var(--ink-2);">
+            {formatBytes(rec.completedBlocks * rec.blockSize)} / {formatBytes(rec.fingerprint.totalBytes)} ({rec.completedBlocks}/{rec.totalBlocks} blocks)
+          </div>
+          <div style="display:flex;gap:8px;">
+            <NeumorphicButton
+              variant="secondary"
+              onclick={async () => {
+                resumeError = null;
+                try {
+                  await onPrepareResume(rec);
+                } catch (err) {
+                  resumeError = err instanceof Error ? err.message : String(err);
+                }
+              }}
+            >
+              Resume
+            </NeumorphicButton>
+            <NeumorphicButton variant="secondary" onclick={() => onDismissResume(rec.fingerprintKey)}>
+              Discard
+            </NeumorphicButton>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+</section>

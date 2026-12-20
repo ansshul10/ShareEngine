@@ -2,13 +2,19 @@
   import { onMount, type Component } from "svelte";
   import { createRouter, parseRoute, type ParsedRoute } from "$lib/router.js";
   import type { AppSession } from "$lib/engine/app-session.js";
+  import type { CollectedBundle } from "$lib/engine/file-collector.js";
+  import type { ProbeStepMeasurement } from "$lib/engine/probe.js";
+  import type { PwaState } from "$lib/engine/pwa.js";
+  import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import {
     applyTheme,
     clearHistory,
     historyStore,
     peersStore,
+    resumableStore,
     settingsStore,
+    sharedDraftFilesStore,
     signalStateStore,
     themeStore,
     transferStore,
@@ -23,22 +29,36 @@
     signalState: typeof signalStateStore extends { subscribe: (fn: (v: infer T) => void) => unknown } ? T : never;
     transfer: typeof transferStore extends { subscribe: (fn: (v: infer T) => void) => unknown } ? T : never;
     history: typeof historyStore extends { subscribe: (fn: (v: infer T) => void) => unknown } ? T : never;
+    resumable: ResumeTransferRecord[];
+    sharedDraft: { files: File[]; text?: string; url?: string } | null;
     settings: SettingsState;
     theme: ThemeChoice;
+    pwaState: PwaState;
     onNavigate: (path: string) => void;
     onCycleTheme: () => void;
     onChangeTheme: (choice: ThemeChoice) => void;
     onUpdateSettings: (patch: Partial<SettingsState>) => void;
     onSendFile: (peer: PeerInfo, file: File) => void;
-    onAcceptTransfer: (pickerPromise: Promise<FileSystemFileHandle> | null) => void;
+    onSendBundle: (peer: PeerInfo, bundle: CollectedBundle) => void;
+    onAcceptTransfer: (pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null) => void;
     onDeclineTransfer: () => void;
     onPauseTransfer: () => void;
     onResumeTransfer: () => void;
     onCancelTransfer: () => void;
     onResetTransfer: () => void;
+    onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
+    onDismissResume: (fingerprintKey: string) => void;
+    onRunSpeedLabProbe: (
+      peer: PeerInfo,
+      onStep: (m: ProbeStepMeasurement) => void,
+    ) => Promise<{ chosenN: number; probeCapacityBps: number; measurements: ProbeStepMeasurement[] }>;
     onCreateCode: () => void;
     onJoinCode: (code: string) => void;
     onClearHistory: () => void;
+    onClearSharedDraft: () => void;
+    onApplySwUpdate: () => void;
+    onInstallPwa: () => void;
+    onDismissPwaInstall: () => void;
   }
 
   const { initialShell = null }: { initialShell?: Component<ShellProps> | null } = $props();
@@ -53,11 +73,15 @@
   let signalState = $state(signalStateStore.get());
   let transfer = $state(transferStore.get());
   let history = $state(historyStore.get());
+  let resumable = $state(resumableStore.get());
+  let sharedDraft = $state(sharedDraftFilesStore.get());
   let settings = $state(settingsStore.get());
   let theme = $state(themeStore.get());
+  let pwaState = $state<PwaState>({ updateAvailable: false, canPromptInstall: false });
 
   let session: AppSession | null = null;
   let router: ReturnType<typeof createRouter> | null = null;
+  let pwaModule: typeof import("$lib/engine/pwa.js") | null = null;
 
   function cycleTheme(): void {
     const order: ThemeChoice[] = ["dark", "light", "system"];
@@ -75,13 +99,23 @@
     }
   }
 
+  async function ensureSession(): Promise<AppSession> {
+    if (session) return session;
+    const mod = await import("$lib/engine/app-session.js");
+    session = await mod.getAppSession();
+    return session;
+  }
+
   onMount(() => {
     applyTheme(themeStore.get());
+    let unsubPwa: (() => void) | undefined;
     const unsubs = [
       peersStore.subscribe((v) => (peers = v)),
       signalStateStore.subscribe((v) => (signalState = v)),
       transferStore.subscribe((v) => (transfer = v)),
       historyStore.subscribe((v) => (history = v)),
+      resumableStore.subscribe((v) => (resumable = v)),
+      sharedDraftFilesStore.subscribe((v) => (sharedDraft = v)),
       settingsStore.subscribe((v) => (settings = v)),
       themeStore.subscribe((v) => (theme = v)),
     ];
@@ -102,18 +136,24 @@
     };
     mq.addEventListener("change", onMqChange);
 
-    // Lazy-load signaling and WebRTC engine after first paint
-    void import("$lib/engine/app-session.js")
-      .then((mod) => mod.getAppSession())
-      .then((s) => {
-        session = s;
-        if (route.name === "join" && route.code) {
-          s.joinRoomCode(route.code);
-        }
+    // Lazy-load signaling, WebRTC engine, and PWA service worker after first paint
+    void ensureSession().then((s) => {
+      if (route.name === "join" && route.code) {
+        s.joinRoomCode(route.code);
+      }
+    });
+
+    void import("$lib/engine/pwa.js").then((pwa) => {
+      pwaModule = pwa;
+      pwa.initPwa();
+      unsubPwa = pwa.pwaStateStore.subscribe((val) => {
+        pwaState = val;
       });
+    });
 
     return () => {
       for (const u of unsubs) u();
+      unsubPwa?.();
       router?.destroy();
       mq.removeEventListener("change", onMqChange);
     };
@@ -127,8 +167,11 @@
     {signalState}
     {transfer}
     {history}
+    {resumable}
+    {sharedDraft}
     {settings}
     {theme}
+    {pwaState}
     onNavigate={(p) => router?.navigate(p)}
     onCycleTheme={cycleTheme}
     onChangeTheme={(c) => applyTheme(c)}
@@ -139,16 +182,10 @@
       }
     }}
     onSendFile={(peer, file) => {
-      if (session) {
-        void session.sendFile(peer, file);
-      } else {
-        void import("$lib/engine/app-session.js").then((m) =>
-          m.getAppSession().then((s) => {
-            session = s;
-            void s.sendFile(peer, file);
-          }),
-        );
-      }
+      void ensureSession().then((s) => s.sendFile(peer, file));
+    }}
+    onSendBundle={(peer, bundle) => {
+      void ensureSession().then((s) => s.sendBundle(peer, bundle));
     }}
     onAcceptTransfer={(pickerPromise) => {
       void session?.acceptTransfer(pickerPromise);
@@ -158,9 +195,23 @@
     onResumeTransfer={() => session?.resumeTransfer()}
     onCancelTransfer={() => session?.cancelTransfer()}
     onResetTransfer={() => session?.resetTransfer()}
+    onPrepareResume={async (record) => {
+      const s = await ensureSession();
+      await s.prepareResumeTransfer(record);
+    }}
+    onDismissResume={(key) => {
+      void session?.dismissResumableTransfer(key);
+    }}
+    onRunSpeedLabProbe={async (peer, onStep) => {
+      const s = await ensureSession();
+      return await s.runSpeedLabProbe(peer, onStep);
+    }}
     onCreateCode={() => session?.createRoomCode()}
     onJoinCode={(code) => session?.joinRoomCode(code)}
     onClearHistory={() => clearHistory()}
+    onClearSharedDraft={() => sharedDraftFilesStore.set(null)}
+    onApplySwUpdate={() => pwaModule?.applyServiceWorkerUpdate()}
+    onInstallPwa={() => void pwaModule?.triggerPwaInstall()}
+    onDismissPwaInstall={() => pwaModule?.dismissPwaInstall()}
   />
 {/if}
-

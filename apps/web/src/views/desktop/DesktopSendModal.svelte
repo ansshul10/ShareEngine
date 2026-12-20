@@ -1,31 +1,60 @@
 <script lang="ts">
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
+  import { shouldSkipCompressionByName } from "$lib/engine/compression.js";
+  import {
+    collectFromDataTransfer,
+    collectFromFileList,
+    type CollectedBundle,
+  } from "$lib/engine/file-collector.js";
   import { formatBytes } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
 
   interface Props {
     peer: PeerInfo;
-    initialFile?: File | null;
-    onSend: (peer: PeerInfo, file: File) => void;
+    initialBundle?: CollectedBundle | null;
+    onSend: (peer: PeerInfo, bundle: CollectedBundle) => void;
     onClose: () => void;
   }
 
-  const { peer, initialFile = null, onSend, onClose }: Props = $props();
-  let selectedFile = $derived<File | null>(initialFile ?? null);
+  const { peer, initialBundle = null, onSend, onClose }: Props = $props();
+  let pickedBundle = $state<CollectedBundle | null>(null);
+  const activeBundle = $derived<CollectedBundle | null>(pickedBundle ?? initialBundle);
   let dragOver = $state(false);
   let fileInput: HTMLInputElement | undefined;
+  let folderInput: HTMLInputElement | undefined;
+
+  const compressionHint = $derived.by(() => {
+    if (!activeBundle) return "";
+    if (activeBundle.isFolder) {
+      return `${activeBundle.entries.length} entries · small files (< 1 MiB) pack into 8 MiB streams`;
+    }
+    const first = activeBundle.entries[0];
+    if (first && shouldSkipCompressionByName(first.relativePath)) {
+      return "Already compressed format · adaptive zstd skipped";
+    }
+    return "256 KiB zstd sampling + 4 MiB BLAKE3 integrity";
+  });
 
   function onFilePick(ev: Event): void {
     const input = ev.currentTarget as HTMLInputElement;
-    const f = input.files?.[0];
-    if (f) selectedFile = f;
+    if (input.files && input.files.length > 0) {
+      pickedBundle = collectFromFileList(input.files, input.files.length > 1);
+    }
   }
 
-  function onDrop(ev: DragEvent): void {
+  function onFolderPick(ev: Event): void {
+    const input = ev.currentTarget as HTMLInputElement;
+    if (input.files && input.files.length > 0) {
+      pickedBundle = collectFromFileList(input.files, true);
+    }
+  }
+
+  async function onDrop(ev: DragEvent): Promise<void> {
     ev.preventDefault();
     dragOver = false;
-    const f = ev.dataTransfer?.files?.[0];
-    if (f) selectedFile = f;
+    if (!ev.dataTransfer) return;
+    const bundle = await collectFromDataTransfer(ev.dataTransfer);
+    if (bundle) pickedBundle = bundle;
   }
 </script>
 
@@ -49,47 +78,70 @@
       </NeumorphicButton>
     </div>
 
-    <label
+    <div
       class="dt-dropzone"
+      role="region"
+      aria-label="Drop files or folders"
       data-drag={dragOver ? "true" : "false"}
       ondragover={(ev) => {
         ev.preventDefault();
         dragOver = true;
       }}
       ondragleave={() => (dragOver = false)}
-      ondrop={onDrop}
+      ondrop={(ev) => void onDrop(ev)}
     >
       <input
         bind:this={fileInput}
         type="file"
+        multiple
         data-testid="send-file-input"
         class="sr-only"
         onchange={onFilePick}
       />
-      {#if selectedFile}
-        <strong style="font-size:18px;">{selectedFile.name}</strong>
+      <input
+        bind:this={folderInput}
+        type="file"
+        webkitdirectory
+        multiple
+        data-testid="send-folder-input"
+        class="sr-only"
+        onchange={onFolderPick}
+      />
+      {#if activeBundle}
+        <strong style="font-size:18px;">{activeBundle.rootName}</strong>
         <span class="tabular" style="color:var(--ink-2);font-size:14px;">
-          {formatBytes(selectedFile.size)}
+          {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"} · {formatBytes(activeBundle.totalBytes)}
         </span>
-        <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
-          Choose another file
-        </NeumorphicButton>
+        <span style="font-size:12px;color:var(--ink-3);">{compressionHint}</span>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+          <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
+            Choose files
+          </NeumorphicButton>
+          <NeumorphicButton variant="secondary" onclick={() => folderInput?.click()}>
+            Choose folder
+          </NeumorphicButton>
+        </div>
       {:else}
-        <span style="font-size:16px;font-weight:500;">Drop a file here, or pick one from disk</span>
+        <span style="font-size:16px;font-weight:500;">Drop files or a folder here, or pick from disk</span>
         <span style="font-size:14px;color:var(--ink-2);">Speed is measured live once accepted.</span>
-        <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
-          Select file
-        </NeumorphicButton>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+          <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
+            Select files
+          </NeumorphicButton>
+          <NeumorphicButton variant="secondary" onclick={() => folderInput?.click()}>
+            Select folder
+          </NeumorphicButton>
+        </div>
       {/if}
-    </label>
+    </div>
 
     <div class="dt-actions-row">
       <NeumorphicButton variant="secondary" onclick={onClose}>Cancel</NeumorphicButton>
       <NeumorphicButton
         variant="primary"
-        disabled={!selectedFile}
+        disabled={!activeBundle}
         onclick={() => {
-          if (selectedFile) onSend(peer, selectedFile);
+          if (activeBundle) onSend(peer, activeBundle);
         }}
       >
         Send

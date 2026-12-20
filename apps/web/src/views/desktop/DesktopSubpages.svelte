@@ -139,6 +139,27 @@
     </div>
 
     <div class="dt-accordion-row">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;">
+        <div>
+          <span style="font-weight:500;">Adaptive compression (zstd)</span>
+          <p style="margin:4px 0 0;font-size:14px;color:var(--ink-2);">
+            Samples 256 KiB at level 1 and enables compression only when ratio &lt; 0.80 and CPU outpaces the link.
+          </p>
+        </div>
+        <SegmentedToggle
+          value={settings.compression}
+          ariaLabel="Compression mode"
+          options={[
+            { value: "auto", label: "Auto" },
+            { value: "off", label: "Off" },
+            { value: "on", label: "On" },
+          ]}
+          onchange={(v) => onUpdateSettings({ compression: v as "auto" | "off" | "on" })}
+        />
+      </div>
+    </div>
+
+    <div class="dt-accordion-row">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;">
         <div>
           <div style="font-weight:500;">Allow STUN (router NAT hairpinning)</div>

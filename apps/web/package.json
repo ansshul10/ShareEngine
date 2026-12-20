@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --port 5173",
     "build:wasm": "node scripts/build-wasm.mjs",
-    "build": "node scripts/build-wasm.mjs && node scripts/prepare-fonts.mjs && vite build",
+    "build": "node scripts/build-wasm.mjs && node scripts/prepare-fonts.mjs && node scripts/prepare-pwa-icons.mjs && vite build",
     "preview": "vite preview --port 4173 --strictPort",
     "typecheck": "svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.json",
     "check:contrast": "node scripts/check-contrast.mjs",

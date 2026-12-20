@@ -114,6 +114,20 @@
       />
     </div>
 
+    <div>
+      <div style="font-weight:500;margin-bottom:8px;">Adaptive compression (zstd)</div>
+      <SegmentedToggle
+        value={settings.compression}
+        ariaLabel="Compression mode"
+        options={[
+          { value: "auto", label: "Auto" },
+          { value: "off", label: "Off" },
+          { value: "on", label: "On" },
+        ]}
+        onchange={(v) => onUpdateSettings({ compression: v as "auto" | "off" | "on" })}
+      />
+    </div>
+
     <div style="padding-top:12px;border-top:1px solid var(--hairline);">
       <div style="font-weight:500;">Allow STUN (router NAT)</div>
       <p style="margin:4px 0 10px;font-size:13px;color:var(--ink-2);">
@@ -127,6 +141,7 @@
     </div>
 
     <div style="display:flex;gap:12px;font-size:13px;color:var(--ink-2);padding-top:8px;">
+      <a href="/lab" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/lab"); }}>Speed Lab</a>
       <a href="/help" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/help"); }}>Help</a>
       <a href="/privacy" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/privacy"); }}>Privacy</a>
       <a href="/terms" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/terms"); }}>Terms</a>

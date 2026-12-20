@@ -4,7 +4,9 @@
   import InputPill from "../../components/shared/InputPill.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import QrCodeBox from "../../components/shared/QrCodeBox.svelte";
-  import { formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import { collectFromDataTransfer, type CollectedBundle } from "$lib/engine/file-collector.js";
+  import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
+  import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type { ActiveTransferView, SignalConnectionState } from "$lib/state/stores.js";
 
@@ -12,9 +14,13 @@
     peers: PeerInfo[];
     signalState: SignalConnectionState;
     transfer: ActiveTransferView;
+    resumable: ResumeTransferRecord[];
+    sharedDraft: { files: File[]; text?: string; url?: string } | null;
     unit: SpeedUnit;
     onSelectPeer: (peer: PeerInfo) => void;
-    onDropFileOnPeer: (peer: PeerInfo, file: File) => void;
+    onDropBundleOnPeer: (peer: PeerInfo, bundle: CollectedBundle) => void;
+    onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
+    onDismissResume: (fingerprintKey: string) => void;
     onCreateCode: () => void;
     onJoinCode: (code: string) => void;
     onOpenDoctorHelp: () => void;
@@ -24,9 +30,13 @@
     peers,
     signalState,
     transfer,
+    resumable,
+    sharedDraft,
     unit,
     onSelectPeer,
-    onDropFileOnPeer,
+    onDropBundleOnPeer,
+    onPrepareResume,
+    onDismissResume,
     onCreateCode,
     onJoinCode,
     onOpenDoctorHelp,
@@ -36,6 +46,7 @@
   let joinInput = $state("");
   let waitedFourSeconds = $state(false);
   let showManualRoom = $state(false);
+  let resumeError = $state<string | null>(null);
 
   $effect(() => {
     if (peers.length > 0) {
@@ -53,12 +64,13 @@
     signalState.roomCode ? `${window.location.origin}/j/${signalState.roomCode}` : window.location.origin,
   );
 
-  function handleDrop(ev: DragEvent, peer: PeerInfo): void {
+  async function handleDrop(ev: DragEvent, peer: PeerInfo): Promise<void> {
     ev.preventDefault();
     dragPeerId = null;
-    const file = ev.dataTransfer?.files?.[0];
-    if (file) {
-      onDropFileOnPeer(peer, file);
+    if (!ev.dataTransfer) return;
+    const bundle = await collectFromDataTransfer(ev.dataTransfer);
+    if (bundle) {
+      onDropBundleOnPeer(peer, bundle);
     }
   }
 </script>
@@ -93,6 +105,17 @@
   </svg>
 </section>
 
+{#if sharedDraft && sharedDraft.files.length > 0}
+  <section class="dt-surface-card surface-card" aria-label="Shared items ready to send">
+    <h2 style="margin:0 0 6px;font-size:20px;font-weight:500;">
+      Ready to send {sharedDraft.files.length} shared file(s)
+    </h2>
+    <p style="margin:0;color:var(--ink-2);font-size:14px;">
+      Click any nearby device below to transfer your shared files.
+    </p>
+  </section>
+{/if}
+
 <section aria-labelledby="devices-heading">
   <div class="dt-section-head">
     <h2 id="devices-heading" class="dt-section-title">Devices on this network</h2>
@@ -117,11 +140,11 @@
           ondragleave={() => {
             if (dragPeerId === peer.deviceId) dragPeerId = null;
           }}
-          ondrop={(ev) => handleDrop(ev, peer)}
+          ondrop={(ev) => void handleDrop(ev, peer)}
         >
           <DeviceIcon kind={peer.kind} size={30} />
           <p class="dt-tile-name">{peer.name}</p>
-          <p class="dt-tile-caption">{peer.browser} · Drop a file or click to send</p>
+          <p class="dt-tile-caption">{peer.browser} · Drop files/folder or click to send</p>
           <div class="dt-badges">
             <Badge>Web</Badge>
             {#if peer.caps.turbo}
@@ -230,5 +253,41 @@
       </div>
     </div>
   {/if}
-</section>
 
+  {#if resumable.length > 0}
+    <div class="dt-surface-card surface-card" style="margin-top:24px;">
+      <h3 style="margin:0 0 12px;font-size:20px;font-weight:500;">Resumable transfers</h3>
+      {#if resumeError}
+        <p style="margin:0 0 12px;font-size:14px;font-weight:500;">{resumeError}</p>
+      {/if}
+      {#each resumable as rec (rec.fingerprintKey)}
+        <div class="dt-accordion-row" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+          <div>
+            <strong>{rec.rootName}</strong>
+            <div class="tabular" style="font-size:14px;color:var(--ink-2);">
+              Resumable · {formatBytes(rec.completedBlocks * rec.blockSize)} of {formatBytes(rec.fingerprint.totalBytes)} ({rec.completedBlocks}/{rec.totalBlocks} blocks verified)
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;">
+            <NeumorphicButton
+              variant="secondary"
+              onclick={async () => {
+                resumeError = null;
+                try {
+                  await onPrepareResume(rec);
+                } catch (err) {
+                  resumeError = err instanceof Error ? err.message : String(err);
+                }
+              }}
+            >
+              Resume
+            </NeumorphicButton>
+            <NeumorphicButton variant="secondary" onclick={() => onDismissResume(rec.fingerprintKey)}>
+              Discard
+            </NeumorphicButton>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+</section>

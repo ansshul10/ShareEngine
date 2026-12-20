@@ -1,66 +1,59 @@
 <!doctype html>
 <html lang="en" data-theme="dark">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta
-      name="description"
-      content="ShareEngine sends files, text, and links across devices on the same Wi-Fi or local network directly over encrypted peer-to-peer channels."
-    />
-    <meta name="theme-color" content="#111111" />
-    <title>ShareEngine — Send at the Speed of Your Wi-Fi</title>
-    <link rel="preload" href="/fonts/bebas-neue-400.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="manifest" href="/manifest.webmanifest" />
-  </head>
-  <body>
-    <div id="app">
-      <div class="ssr-root">
-        <div class="ssr-utility"></div>
-        <header class="ssr-nav">
-          <div class="ssr-nav-inner">
-            <svg class="ssr-logo-svg" viewBox="0 0 64 64" aria-hidden="true">
-              <rect width="64" height="64" rx="18" fill="#F86939" />
-              <path d="M26 20 L16 32 L26 44" fill="none" stroke="#111111" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M38 20 L48 32 L38 44" fill="none" stroke="#111111" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-            <span>ShareEngine</span>
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description"
+    content="ShareEngine sends files, text, and links across devices on the same Wi-Fi or local network directly over encrypted peer-to-peer channels." />
+  <meta name="theme-color" content="#111111" />
+  <title>ShareEngine — Send at the Speed of Your Wi-Fi</title>
+  <link rel="preload" href="/fonts/bebas-neue-400.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+</head>
+
+<body>
+  <div id="app">
+    <div class="ssr-root">
+      <div class="ssr-utility"></div>
+      <header class="ssr-nav">
+        <div class="ssr-nav-inner">
+          <svg class="ssr-logo-svg" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="18" fill="#F86939" />
+            <path d="M26 20 L16 32 L26 44" fill="none" stroke="#111111" stroke-width="6" stroke-linecap="round"
+              stroke-linejoin="round" />
+            <path d="M38 20 L48 32 L38 44" fill="none" stroke="#111111" stroke-width="6" stroke-linecap="round"
+              stroke-linejoin="round" />
+          </svg>
+          <span>ShareEngine</span>
+        </div>
+      </header>
+      <main class="ssr-main">
+        <section class="ssr-hero hero-block" aria-label="ShareEngine Speed Overview">
+          <div>
+            <h1 class="ssr-headline">SEND AT THE SPEED OF YOUR WI-FI.</h1>
+            <p class="ssr-sub">
+              Direct encrypted transfers between devices on the same local network. File bytes stay off our servers.
+            </p>
+            <div class="ssr-speed" aria-hidden="true"></div>
           </div>
-        </header>
-        <main class="ssr-main">
-          <section class="ssr-hero hero-block" aria-label="ShareEngine Speed Overview">
-            <div>
-              <h1 class="ssr-headline">SEND AT THE SPEED OF YOUR WI-FI.</h1>
-              <p class="ssr-sub">
-                Direct encrypted transfers between devices on the same local network. File bytes stay off our servers.
-              </p>
-              <div class="ssr-speed" aria-hidden="true"></div>
-            </div>
-            <svg class="ssr-arc" viewBox="0 0 220 150" aria-hidden="true">
-              <path
-                d="M28 126 A 84 84 0 0 1 196 126"
-                fill="none"
-                stroke="rgba(248, 105, 57, 0.22)"
-                stroke-width="14"
-                stroke-linecap="round"
-              />
-              <path
-                d="M28 126 A 84 84 0 0 1 154 52"
-                fill="none"
-                stroke="#F86939"
-                stroke-width="14"
-                stroke-linecap="round"
-              />
-            </svg>
-          </section>
-          <section aria-label="Devices on this network">
-            <h2 class="ssr-section-title">Devices on this network</h2>
-            <div class="ssr-empty">Looking for devices on this Wi&#8209;Fi…</div>
-          </section>
-        </main>
-      </div>
+          <svg class="ssr-arc" viewBox="0 0 220 150" aria-hidden="true">
+            <path d="M28 126 A 84 84 0 0 1 196 126" fill="none" stroke="rgba(248, 105, 57, 0.22)" stroke-width="14"
+              stroke-linecap="round" />
+            <path d="M28 126 A 84 84 0 0 1 154 52" fill="none" stroke="#F86939" stroke-width="14"
+              stroke-linecap="round" />
+          </svg>
+        </section>
+        <section aria-label="Devices on this network">
+          <h2 class="ssr-section-title">Devices on this network</h2>
+          <div class="ssr-empty">Looking for devices on this Wi&#8209;Fi…</div>
+        </section>
+      </main>
     </div>
-    <script type="module" src="/src/main.ts"></script>
-  </body>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+
 </html>

@@ -2,24 +2,29 @@
   import Badge from "../../components/shared/Badge.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import { formatBytes } from "$lib/state/format.js";
-  import type { SaveFilePickerWindow } from "$lib/engine/webrtc-transfer.js";
+  import type { PickerWindow } from "$lib/engine/webrtc-transfer.js";
   import type { ActiveTransferView } from "$lib/state/stores.js";
 
   interface Props {
     transfer: ActiveTransferView;
-    onAccept: (pickerPromise: Promise<FileSystemFileHandle> | null) => void;
+    onAccept: (pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null) => void;
     onDecline: () => void;
   }
 
   const { transfer, onAccept, onDecline }: Props = $props();
 
   function handleAcceptClick(): void {
-    // Section 15.2: invoke showSaveFilePicker synchronously on line 1 before any await
-    const picker = (window as SaveFilePickerWindow).showSaveFilePicker;
-    const pickerPromise =
-      typeof picker === "function"
-        ? picker({ suggestedName: transfer.file?.name ?? "shareengine-file" })
-        : null;
+    // Section 15.2: invoke showDirectoryPicker / showSaveFilePicker synchronously on line 1
+    const win = window as PickerWindow;
+    const isFolder = transfer.manifest?.isFolder === true;
+    let pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null = null;
+    if (isFolder && typeof win.showDirectoryPicker === "function") {
+      pickerPromise = win.showDirectoryPicker({ mode: "readwrite" });
+    } else if (!isFolder && typeof win.showSaveFilePicker === "function") {
+      pickerPromise = win.showSaveFilePicker({
+        suggestedName: transfer.file?.name ?? "shareengine-file",
+      });
+    }
     onAccept(pickerPromise);
   }
 </script>
@@ -28,20 +33,30 @@
   <div class="mb-sheet sheet-card" role="dialog" aria-modal="true" aria-labelledby="mb-recv-title">
     <div>
       <h2 id="mb-recv-title" style="margin:0;font-size:20px;font-weight:500;">
-        Incoming file from {transfer.peer?.name ?? "Nearby Device"}
+        Incoming {transfer.manifest?.isFolder ? "folder" : "file"} from {transfer.peer?.name ?? "Nearby Device"}
       </h2>
-      <div style="margin-top:8px;">
+      <div class="mb-badges" style="margin-top:8px;">
         <Badge>Web</Badge>
+        {#if transfer.manifest?.isFolder}
+          <Badge>{transfer.manifest.entryCount} files</Badge>
+        {/if}
       </div>
     </div>
 
     <div
       style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);"
     >
-      <div style="font-weight:500;word-break:break-word;">{transfer.file?.name ?? "File"}</div>
+      <div style="font-weight:500;word-break:break-word;">
+        {transfer.manifest?.rootName ?? transfer.file?.name ?? "File"}
+      </div>
       <div class="tabular" style="font-size:14px;color:var(--ink-2);margin-top:4px;">
         Size: {formatBytes(transfer.totalBytes)}
       </div>
+      {#if transfer.verifiedBlocks > 0}
+        <p style="margin:6px 0 0;font-size:13px;font-weight:500;">
+          Resumable: {transfer.verifiedBlocks}/{transfer.totalBlocks} blocks already saved.
+        </p>
+      {/if}
       {#if transfer.storageAvailableBytes !== null}
         <div class="tabular" style="font-size:14px;color:var(--ink-2);margin-top:4px;">
           Available space: {formatBytes(transfer.storageAvailableBytes)}
@@ -66,4 +81,3 @@
     </div>
   </div>
 </div>
-

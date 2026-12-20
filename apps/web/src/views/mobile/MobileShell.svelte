@@ -3,6 +3,10 @@
   import LogoSvg from "../../components/shared/LogoSvg.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import MobileHome from "./MobileHome.svelte";
+  import type { CollectedBundle } from "$lib/engine/file-collector.js";
+  import type { ProbeStepMeasurement } from "$lib/engine/probe.js";
+  import type { PwaState } from "$lib/engine/pwa.js";
+  import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
   import type { ParsedRoute } from "$lib/router.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type {
@@ -19,22 +23,36 @@
     signalState: SignalConnectionState;
     transfer: ActiveTransferView;
     history: HistoryEntry[];
+    resumable: ResumeTransferRecord[];
+    sharedDraft: { files: File[]; text?: string; url?: string } | null;
     settings: SettingsState;
     theme: ThemeChoice;
+    pwaState: PwaState;
     onNavigate: (path: string) => void;
     onCycleTheme: () => void;
     onChangeTheme: (choice: ThemeChoice) => void;
     onUpdateSettings: (patch: Partial<SettingsState>) => void;
     onSendFile: (peer: PeerInfo, file: File) => void;
-    onAcceptTransfer: (pickerPromise: Promise<FileSystemFileHandle> | null) => void;
+    onSendBundle: (peer: PeerInfo, bundle: CollectedBundle) => void;
+    onAcceptTransfer: (pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null) => void;
     onDeclineTransfer: () => void;
     onPauseTransfer: () => void;
     onResumeTransfer: () => void;
     onCancelTransfer: () => void;
     onResetTransfer: () => void;
+    onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
+    onDismissResume: (fingerprintKey: string) => void;
+    onRunSpeedLabProbe: (
+      peer: PeerInfo,
+      onStep: (m: ProbeStepMeasurement) => void,
+    ) => Promise<{ chosenN: number; probeCapacityBps: number; measurements: ProbeStepMeasurement[] }>;
     onCreateCode: () => void;
     onJoinCode: (code: string) => void;
     onClearHistory: () => void;
+    onClearSharedDraft: () => void;
+    onApplySwUpdate: () => void;
+    onInstallPwa: () => void;
+    onDismissPwaInstall: () => void;
   }
 
   const {
@@ -43,25 +61,36 @@
     signalState,
     transfer,
     history,
+    resumable,
+    sharedDraft,
     settings,
     theme,
+    pwaState,
     onNavigate,
     onCycleTheme,
     onChangeTheme,
     onUpdateSettings,
-    onSendFile,
+    onSendBundle,
     onAcceptTransfer,
     onDeclineTransfer,
     onPauseTransfer,
     onResumeTransfer,
     onCancelTransfer,
     onResetTransfer,
+    onPrepareResume,
+    onDismissResume,
+    onRunSpeedLabProbe,
     onCreateCode,
     onJoinCode,
     onClearHistory,
+    onClearSharedDraft,
+    onApplySwUpdate,
+    onInstallPwa,
+    onDismissPwaInstall,
   }: Props = $props();
 
   let sheetPeer = $state<PeerInfo | null>(null);
+  let sheetInitialBundle = $state<CollectedBundle | null>(null);
 
   const showTransferCard = $derived(
     transfer.status !== "idle" && !(transfer.direction === "receive" && transfer.status === "offered"),
@@ -113,14 +142,32 @@
         {peers}
         {signalState}
         {transfer}
+        {resumable}
+        {sharedDraft}
         unit={settings.unit}
-        onSelectPeer={(peer) => {
+        onSelectPeer={async (peer) => {
           sheetPeer = peer;
+          if (sharedDraft && sharedDraft.files.length > 0) {
+            const { collectFromFileList } = await import("$lib/engine/file-collector.js");
+            sheetInitialBundle = collectFromFileList(sharedDraft.files, sharedDraft.files.length > 1);
+            onClearSharedDraft();
+          } else {
+            sheetInitialBundle = null;
+          }
         }}
+        {onPrepareResume}
+        {onDismissResume}
         {onCreateCode}
         {onJoinCode}
         onOpenDoctorHelp={() => onNavigate("/help")}
+        onOpenSpeedLab={() => onNavigate("/lab")}
       />
+    {:else if route.name === "lab"}
+      <section class="mb-surface-card surface-card">
+        {#await import("./MobileLab.svelte") then { default: MobileLab }}
+          <MobileLab {peers} unit={settings.unit} onRunProbe={onRunSpeedLabProbe} />
+        {/await}
+      </section>
     {:else}
       {#await import("./MobileSubpages.svelte") then { default: MobileSubpages }}
         <MobileSubpages
@@ -132,6 +179,7 @@
           {onNavigate}
           onSelectPeer={(peer) => {
             sheetPeer = peer;
+            sheetInitialBundle = null;
             onNavigate("/");
           }}
           {onChangeTheme}
@@ -160,12 +208,15 @@
   {#await import("./MobileSendSheet.svelte") then { default: MobileSendSheet }}
     <MobileSendSheet
       peer={sheetPeer}
-      onSend={(peer, file) => {
+      initialBundle={sheetInitialBundle}
+      onSend={(peer, bundle) => {
         sheetPeer = null;
-        onSendFile(peer, file);
+        sheetInitialBundle = null;
+        onSendBundle(peer, bundle);
       }}
       onClose={() => {
         sheetPeer = null;
+        sheetInitialBundle = null;
       }}
     />
   {/await}
@@ -181,3 +232,21 @@
   {/await}
 {/if}
 
+{#if pwaState.updateAvailable}
+  {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
+    <ToastBanner
+      message="Update available"
+      actionLabel="Reload"
+      onAction={onApplySwUpdate}
+    />
+  {/await}
+{:else if pwaState.canPromptInstall}
+  {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
+    <ToastBanner
+      message="Install ShareEngine on this device"
+      actionLabel="Install"
+      onAction={onInstallPwa}
+      onDismiss={onDismissPwaInstall}
+    />
+  {/await}
+{/if}

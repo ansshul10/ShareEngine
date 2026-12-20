@@ -367,6 +367,32 @@ input {
   transition: width 150ms linear;
 }
 
+.se-toast {
+  position: fixed;
+  right: var(--space-xl);
+  bottom: var(--space-xl);
+  z-index: 60;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 14px 18px;
+  border-radius: var(--r-md);
+  background-color: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-out);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+}
+
+@media (max-width: 768px) {
+  .se-toast {
+    left: var(--space-lg);
+    right: var(--space-lg);
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

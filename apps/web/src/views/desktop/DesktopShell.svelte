@@ -3,6 +3,10 @@
   import LogoSvg from "../../components/shared/LogoSvg.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import DesktopHome from "./DesktopHome.svelte";
+  import type { CollectedBundle } from "$lib/engine/file-collector.js";
+  import type { ProbeStepMeasurement } from "$lib/engine/probe.js";
+  import type { PwaState } from "$lib/engine/pwa.js";
+  import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
   import type { ParsedRoute } from "$lib/router.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type {
@@ -19,22 +23,36 @@
     signalState: SignalConnectionState;
     transfer: ActiveTransferView;
     history: HistoryEntry[];
+    resumable: ResumeTransferRecord[];
+    sharedDraft: { files: File[]; text?: string; url?: string } | null;
     settings: SettingsState;
     theme: ThemeChoice;
+    pwaState: PwaState;
     onNavigate: (path: string) => void;
     onCycleTheme: () => void;
     onChangeTheme: (choice: ThemeChoice) => void;
     onUpdateSettings: (patch: Partial<SettingsState>) => void;
     onSendFile: (peer: PeerInfo, file: File) => void;
-    onAcceptTransfer: (pickerPromise: Promise<FileSystemFileHandle> | null) => void;
+    onSendBundle: (peer: PeerInfo, bundle: CollectedBundle) => void;
+    onAcceptTransfer: (pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null) => void;
     onDeclineTransfer: () => void;
     onPauseTransfer: () => void;
     onResumeTransfer: () => void;
     onCancelTransfer: () => void;
     onResetTransfer: () => void;
+    onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
+    onDismissResume: (fingerprintKey: string) => void;
+    onRunSpeedLabProbe: (
+      peer: PeerInfo,
+      onStep: (m: ProbeStepMeasurement) => void,
+    ) => Promise<{ chosenN: number; probeCapacityBps: number; measurements: ProbeStepMeasurement[] }>;
     onCreateCode: () => void;
     onJoinCode: (code: string) => void;
     onClearHistory: () => void;
+    onClearSharedDraft: () => void;
+    onApplySwUpdate: () => void;
+    onInstallPwa: () => void;
+    onDismissPwaInstall: () => void;
   }
 
   const {
@@ -43,26 +61,36 @@
     signalState,
     transfer,
     history,
+    resumable,
+    sharedDraft,
     settings,
     theme,
+    pwaState,
     onNavigate,
     onCycleTheme,
     onChangeTheme,
     onUpdateSettings,
-    onSendFile,
+    onSendBundle,
     onAcceptTransfer,
     onDeclineTransfer,
     onPauseTransfer,
     onResumeTransfer,
     onCancelTransfer,
     onResetTransfer,
+    onPrepareResume,
+    onDismissResume,
+    onRunSpeedLabProbe,
     onCreateCode,
     onJoinCode,
     onClearHistory,
+    onClearSharedDraft,
+    onApplySwUpdate,
+    onInstallPwa,
+    onDismissPwaInstall,
   }: Props = $props();
 
   let modalPeer = $state<PeerInfo | null>(null);
-  let modalInitialFile = $state<File | null>(null);
+  let modalInitialBundle = $state<CollectedBundle | null>(null);
 
   const showTransferPanel = $derived(
     transfer.status !== "idle" && !(transfer.direction === "receive" && transfer.status === "offered"),
@@ -178,19 +206,35 @@
         {peers}
         {signalState}
         {transfer}
+        {resumable}
+        {sharedDraft}
         unit={settings.unit}
-        onSelectPeer={(peer) => {
+        onSelectPeer={async (peer) => {
           modalPeer = peer;
-          modalInitialFile = null;
+          if (sharedDraft && sharedDraft.files.length > 0) {
+            const { collectFromFileList } = await import("$lib/engine/file-collector.js");
+            modalInitialBundle = collectFromFileList(sharedDraft.files, sharedDraft.files.length > 1);
+            onClearSharedDraft();
+          } else {
+            modalInitialBundle = null;
+          }
         }}
-        onDropFileOnPeer={(peer, file) => {
+        onDropBundleOnPeer={(peer, bundle) => {
           modalPeer = peer;
-          modalInitialFile = file;
+          modalInitialBundle = bundle;
         }}
+        {onPrepareResume}
+        {onDismissResume}
         {onCreateCode}
         {onJoinCode}
         onOpenDoctorHelp={() => onNavigate("/help")}
       />
+    {:else if route.name === "lab"}
+      <section class="dt-surface-card surface-card">
+        {#await import("./DesktopLab.svelte") then { default: DesktopLab }}
+          <DesktopLab {peers} unit={settings.unit} onRunProbe={onRunSpeedLabProbe} />
+        {/await}
+      </section>
     {:else}
       {#await import("./DesktopSubpages.svelte") then { default: DesktopSubpages }}
         <DesktopSubpages
@@ -202,7 +246,7 @@
           {onNavigate}
           onSelectPeer={(peer) => {
             modalPeer = peer;
-            modalInitialFile = null;
+            modalInitialBundle = null;
             onNavigate("/");
           }}
           {onChangeTheme}
@@ -258,15 +302,15 @@
   {#await import("./DesktopSendModal.svelte") then { default: DesktopSendModal }}
     <DesktopSendModal
       peer={modalPeer}
-      initialFile={modalInitialFile}
-      onSend={(peer, file) => {
+      initialBundle={modalInitialBundle}
+      onSend={(peer, bundle) => {
         modalPeer = null;
-        modalInitialFile = null;
-        onSendFile(peer, file);
+        modalInitialBundle = null;
+        onSendBundle(peer, bundle);
       }}
       onClose={() => {
         modalPeer = null;
-        modalInitialFile = null;
+        modalInitialBundle = null;
       }}
     />
   {/await}
@@ -282,3 +326,21 @@
   {/await}
 {/if}
 
+{#if pwaState.updateAvailable}
+  {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
+    <ToastBanner
+      message="Update available"
+      actionLabel="Reload"
+      onAction={onApplySwUpdate}
+    />
+  {/await}
+{:else if pwaState.canPromptInstall}
+  {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
+    <ToastBanner
+      message="Install ShareEngine for faster LAN access"
+      actionLabel="Install"
+      onAction={onInstallPwa}
+      onDismiss={onDismissPwaInstall}
+    />
+  {/await}
+{/if}
