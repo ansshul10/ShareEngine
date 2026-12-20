@@ -1,4 +1,5 @@
 import { BlockBitmap } from "./block-bitmap.js";
+import { BoundedBroadcastRing } from "./broadcast-ring.js";
 import {
   COMPRESSION_MAX_LINK_BYTES_PER_SEC,
   evaluateCompressionSample,
@@ -68,7 +69,7 @@ type WorkerCommand =
       totalBytes: number;
       rootName: string;
       isFolder: boolean;
-      storageMode: "opfs-file" | "opfs-zip64" | "fsa-file" | "fsa-dir";
+      storageMode: "opfs-file" | "opfs-zip64" | "opfs-text" | "fsa-file" | "fsa-dir";
       opfsFileName: string;
       entries: ManifestEntryWire[];
       packTotalBytes: number[];
@@ -76,6 +77,20 @@ type WorkerCommand =
       existingHashes: Record<number, string>;
       probeCapacityBps: number;
     }
+  | { type: "attach-broadcast-peer-channels"; peerId: string; channels: RTCDataChannel[] }
+  | {
+      type: "start-broadcast-bundle";
+      transferId: number;
+      peerIds: string[];
+      files: SendBundleFileInput[];
+      manifestEntries: ManifestEntryWire[];
+      packTotalBytes: number[];
+      payloadBytes: number;
+      initialCredits: number;
+    }
+  | { type: "broadcast-peer-ready"; peerId: string; payloadBytes: number }
+  | { type: "broadcast-credit-grant"; peerId: string; grant: number }
+  | { type: "broadcast-peer-drop"; peerId: string }
   | { type: "expected-block-hash"; blockIndex: number; hashHex: string }
   | { type: "disk-write-ack"; globalBlockIndex: number }
   | { type: "verify-root"; expectedRootHashHex: string }
@@ -126,7 +141,7 @@ interface RecvSession {
   totalBytes: number;
   rootName: string;
   isFolder: boolean;
-  storageMode: "opfs-file" | "opfs-zip64" | "fsa-file" | "fsa-dir";
+  storageMode: "opfs-file" | "opfs-zip64" | "opfs-text" | "fsa-file" | "fsa-dir";
   opfsFileName: string;
   entries: ManifestEntryWire[];
   packTotalBytes: number[];
@@ -139,6 +154,7 @@ interface RecvSession {
   completedRawBlocks: Map<number, Uint8Array>;
   verifyingSet: Set<number>;
   verifiedOrderBuffer: Map<number, Uint8Array>;
+  textBlocks: Map<number, Uint8Array>;
   packUnpackers: Map<number, { nextLocalIdx: number; queue: Map<number, Uint8Array>; unpacker: PackUnpackStream }>;
   zip64: Zip64Writer | null;
   nextZipGlobalBlock: number;
@@ -156,7 +172,51 @@ interface RecvSession {
   eofSeen: boolean;
 }
 
+interface BroadcastPeerState {
+  peerId: string;
+  channels: RTCDataChannel[];
+  openCount: number;
+  credits: CreditWindow;
+  payloadBytes: number;
+  started: boolean;
+  dropped: boolean;
+  done: boolean;
+  sentBytes: number;
+  sentBlocks: number;
+  nextCursor: number;
+}
+
+interface BroadcastSession {
+  transferId: number;
+  descriptors: StreamBlockDescriptor[];
+  packs: VirtualPack[];
+  blockHashesHex: string[];
+  ring: BoundedBroadcastRing<Uint8Array>;
+  peers: Map<string, BroadcastPeerState>;
+  producerDone: boolean;
+  producerError: Error | null;
+  waiters: Array<() => void>;
+}
+
 let recv: RecvSession | null = null;
+const pendingExpectedHashes = new Map<number, string>();
+let pendingExpectedRootHashHex: string | null = null;
+let broadcast: BroadcastSession | null = null;
+const pendingBroadcastChannels = new Map<string, RTCDataChannel[]>();
+
+function wakeBroadcastWaiters(): void {
+  if (!broadcast) return;
+  const list = broadcast.waiters;
+  broadcast.waiters = [];
+  for (const w of list) w();
+}
+
+function waitBroadcastEvent(): Promise<void> {
+  if (!broadcast) return Promise.resolve();
+  return new Promise((resolve) => {
+    broadcast!.waiters.push(resolve);
+  });
+}
 
 function bindWorkerChannel(dc: RTCDataChannel, role: "sender" | "receiver"): void {
   dc.binaryType = "arraybuffer";
@@ -365,6 +425,8 @@ self.onmessage = (ev: MessageEvent<WorkerCommand>) => {
     }
 
     case "start-send-bundle":
+      pendingExpectedHashes.clear();
+      pendingExpectedRootHashHex = null;
       void runSenderBundle(msg);
       return;
 
@@ -376,10 +438,49 @@ self.onmessage = (ev: MessageEvent<WorkerCommand>) => {
       void initReceiverBundle(msg);
       return;
 
+    case "attach-broadcast-peer-channels":
+      attachBroadcastPeerChannels(msg.peerId, msg.channels);
+      return;
+
+    case "start-broadcast-bundle":
+      pendingExpectedHashes.clear();
+      pendingExpectedRootHashHex = null;
+      void runBroadcastBundle(msg);
+      return;
+
+    case "broadcast-peer-ready":
+      if (broadcast) {
+        const p = broadcast.peers.get(msg.peerId);
+        if (p && !p.started && !p.dropped) {
+          p.payloadBytes = msg.payloadBytes;
+          p.started = true;
+          void pumpBroadcastPeer(p);
+        }
+      }
+      return;
+
+    case "broadcast-credit-grant":
+      broadcast?.peers.get(msg.peerId)?.credits.grant(msg.grant);
+      return;
+
+    case "broadcast-peer-drop":
+      if (broadcast) {
+        const p = broadcast.peers.get(msg.peerId);
+        if (p) {
+          p.dropped = true;
+          p.credits.close();
+          broadcast.ring.unregisterPeer(msg.peerId);
+          wakeBroadcastWaiters();
+        }
+      }
+      return;
+
     case "expected-block-hash":
       if (recv) {
         recv.expectedHashes.set(msg.blockIndex, msg.hashHex);
         void maybeVerifyBlock(msg.blockIndex);
+      } else {
+        pendingExpectedHashes.set(msg.blockIndex, msg.hashHex);
       }
       return;
 
@@ -402,6 +503,8 @@ self.onmessage = (ev: MessageEvent<WorkerCommand>) => {
       if (recv) {
         recv.expectedRootHashHex = msg.expectedRootHashHex;
         void maybeFinalizeReceiver();
+      } else {
+        pendingExpectedRootHashHex = msg.expectedRootHashHex;
       }
       return;
 
@@ -418,6 +521,8 @@ self.onmessage = (ev: MessageEvent<WorkerCommand>) => {
     case "interrupt":
       canceled = true;
       paused = false;
+      pendingExpectedHashes.clear();
+      pendingExpectedRootHashHex = null;
       senderCredits?.close();
       for (const r of resumeResolvers) r();
       resumeResolvers = [];
@@ -427,7 +532,15 @@ self.onmessage = (ev: MessageEvent<WorkerCommand>) => {
     case "cancel":
       canceled = true;
       paused = false;
+      pendingExpectedHashes.clear();
+      pendingExpectedRootHashHex = null;
       senderCredits?.close();
+      if (broadcast) {
+        for (const p of broadcast.peers.values()) p.credits.close();
+        wakeBroadcastWaiters();
+        broadcast = null;
+      }
+      pendingBroadcastChannels.clear();
       probeContinueResolve?.();
       probeContinueResolve = null;
       for (const r of resumeResolvers) r();
@@ -774,6 +887,7 @@ async function initReceiverBundle(
       completedRawBlocks: new Map(),
       verifyingSet: new Set(),
       verifiedOrderBuffer: new Map(),
+      textBlocks: new Map(),
       packUnpackers: new Map(),
       zip64,
       nextZipGlobalBlock: 0,
@@ -785,11 +899,17 @@ async function initReceiverBundle(
       lastProgressAt: 0,
       monitor: new ThroughputMonitor(),
       probeCapacityBps: msg.probeCapacityBps,
-      expectedRootHashHex: null,
+      expectedRootHashHex: pendingExpectedRootHashHex,
       verifyingRoot: false,
       finished: false,
       eofSeen: false,
     };
+
+    pendingExpectedRootHashHex = null;
+    for (const [bIdx, hex] of pendingExpectedHashes) {
+      recv.expectedHashes.set(bIdx, hex);
+    }
+    pendingExpectedHashes.clear();
 
     // Write empty files immediately in fsa-dir if totalBlocks === 0
     if (msg.storageMode === "fsa-dir") {
@@ -808,6 +928,10 @@ async function initReceiverBundle(
       await flushZipBlocks();
     }
     self.postMessage({ type: "recv-initialized" });
+    for (const bIdx of recv.expectedHashes.keys()) {
+      void maybeVerifyBlock(bIdx);
+    }
+    void maybeFinalizeReceiver();
   } catch (err) {
     canceled = true;
     await cleanupReceiverOnCancel();
@@ -961,6 +1085,15 @@ async function maybeVerifyBlock(globalIdx: number): Promise<void> {
     } else if (recv.storageMode === "opfs-zip64") {
       recv.verifiedOrderBuffer.set(globalIdx, buf);
       await flushZipBlocks();
+    } else if (recv.storageMode === "opfs-text") {
+      recv.textBlocks.set(globalIdx, buf);
+      self.postMessage({
+        type: "block-verified",
+        globalBlockIndex: globalIdx,
+        hashHex: actualHex,
+        bitmapBase64: recv.bitmap.toBase64(),
+        completedBlocks: recv.bitmap.completedCount(),
+      });
     }
 
     await maybeFinalizeReceiver();
@@ -1157,6 +1290,27 @@ async function maybeFinalizeReceiver(): Promise<void> {
       return;
     }
 
+    if (recv.storageMode === "opfs-text") {
+      const assembled = new Uint8Array(recv.totalBytes);
+      let cursor = 0;
+      for (let i = 0; i < recv.descriptors.length; i++) {
+        const blk = recv.textBlocks.get(i);
+        if (blk) {
+          assembled.set(blk, cursor);
+          cursor += blk.byteLength;
+        }
+      }
+      recv.textBlocks.clear();
+      const text = new TextDecoder().decode(assembled.subarray(0, recv.totalBytes));
+      self.postMessage({
+        type: "recv-verified-text",
+        text,
+        totalBytes: recv.totalBytes,
+        rootHashHex: computedRoot,
+      });
+      return;
+    }
+
     if (recv.storageMode === "opfs-file") {
       recv.access?.flush();
       recv.access?.close();
@@ -1212,3 +1366,272 @@ function flushCloseReceiverForResume(): void {
 
 // Re-export SMALL_FILE_THRESHOLD marker reference to keep pack threshold aligned
 void SMALL_FILE_THRESHOLD;
+
+function attachBroadcastPeerChannels(peerId: string, dcs: RTCDataChannel[]): void {
+  const existingPeer = broadcast?.peers.get(peerId);
+  if (existingPeer) {
+    existingPeer.channels = dcs;
+    existingPeer.openCount = 0;
+  } else {
+    pendingBroadcastChannels.set(peerId, dcs);
+  }
+  let openCount = 0;
+  let reported = false;
+  for (const dc of dcs) {
+    dc.binaryType = "arraybuffer";
+    dc.bufferedAmountLowThreshold = LOW_THRESHOLD_BYTES;
+    const onOpen = () => {
+      openCount += 1;
+      const pState = broadcast?.peers.get(peerId);
+      if (pState) {
+        pState.channels = dcs;
+        pState.openCount = openCount;
+      }
+      if (!reported && openCount >= dcs.length) {
+        reported = true;
+        self.postMessage({ type: "broadcast-peer-channels-open", peerId });
+      }
+    };
+    if (dc.readyState === "open") onOpen();
+    else dc.onopen = onOpen;
+  }
+}
+
+async function readDescriptorFromSource(
+  d: StreamBlockDescriptor,
+  packs: VirtualPack[],
+): Promise<Uint8Array> {
+  if (d.isPack) {
+    return await readPackSlice(packs[d.packIndex]!, d.byteOffsetInStream, d.byteLength);
+  }
+  const ab = await d.largeFile!
+    .slice(d.byteOffsetInStream, d.byteOffsetInStream + d.byteLength)
+    .arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+async function runBroadcastBundle(
+  msg: Extract<WorkerCommand, { type: "start-broadcast-bundle" }>,
+): Promise<void> {
+  try {
+    canceled = false;
+    paused = false;
+    const { descriptors, packs } = buildDescriptors(msg.manifestEntries, msg.packTotalBytes, msg.files);
+    const totalBlocks = descriptors.length;
+    const ring = new BoundedBroadcastRing<Uint8Array>(8);
+    const peersMap = new Map<string, BroadcastPeerState>();
+
+    for (const pid of msg.peerIds) {
+      ring.registerPeer(pid, 0);
+      const chans = pendingBroadcastChannels.get(pid) ?? [];
+      pendingBroadcastChannels.delete(pid);
+      peersMap.set(pid, {
+        peerId: pid,
+        channels: chans,
+        openCount: chans.filter((c) => c.readyState === "open").length,
+        credits: new CreditWindow(msg.initialCredits, DEFAULT_CREDIT_WINDOW_BLOCKS),
+        payloadBytes: msg.payloadBytes,
+        started: false,
+        dropped: false,
+        done: false,
+        sentBytes: 0,
+        sentBlocks: 0,
+        nextCursor: 0,
+      });
+    }
+
+    broadcast = {
+      transferId: msg.transferId,
+      descriptors,
+      packs,
+      blockHashesHex: new Array<string>(totalBlocks),
+      ring,
+      peers: peersMap,
+      producerDone: false,
+      producerError: null,
+      waiters: [],
+    };
+
+    if (totalBlocks === 0) {
+      broadcast.producerDone = true;
+      wakeBroadcastWaiters();
+      return;
+    }
+
+    for (let idx = 0; idx < totalBlocks; idx++) {
+      if (canceled || !broadcast) return;
+      // Keep producer within 6 blocks of the fastest active peer so RAM stays bounded
+      // while NEVER blocking on lagging/stalled receivers.
+      while (!canceled && broadcast) {
+        const activePeers = Array.from(broadcast.peers.values()).filter((p) => !p.dropped && !p.done);
+        if (activePeers.length === 0) {
+          broadcast.producerDone = true;
+          wakeBroadcastWaiters();
+          return;
+        }
+        const fastestCursor = Math.max(...activePeers.map((p) => p.nextCursor));
+        if (idx <= fastestCursor + 5) break;
+        await waitBroadcastEvent();
+      }
+      if (canceled || !broadcast) return;
+
+      const d = descriptors[idx]!;
+      const view = await readDescriptorFromSource(d, packs);
+      const hashHex = await hashPool.hashBlock(view);
+      if (canceled || !broadcast) return;
+
+      broadcast.blockHashesHex[idx] = hashHex;
+      self.postMessage({ type: "broadcast-block-hash", blockIndex: idx, hashHex });
+      broadcast.ring.pushBlock(idx, view, hashHex);
+      wakeBroadcastWaiters();
+    }
+
+    if (broadcast) {
+      broadcast.producerDone = true;
+      wakeBroadcastWaiters();
+    }
+  } catch (err) {
+    if (broadcast) {
+      broadcast.producerError = err instanceof Error ? err : new Error(String(err));
+      broadcast.producerDone = true;
+      wakeBroadcastWaiters();
+    }
+    self.postMessage({
+      type: "worker-error",
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+async function pumpBroadcastPeer(peer: BroadcastPeerState): Promise<void> {
+  const b = broadcast;
+  if (!b) return;
+  try {
+    const startMs = performance.now();
+    let lastEmit = 0;
+    const totalPayloadBytes = b.descriptors.reduce((acc, d) => acc + d.byteLength, 0);
+    const frameBuf = new Uint8Array(FRAME_HEADER_LEN + peer.payloadBytes);
+
+    if (b.descriptors.length === 0) {
+      const dc = await pickOpenChannel(peer.channels, FRAME_HEADER_LEN);
+      if (dc && !canceled && !peer.dropped) {
+        encodeFrameHeaderInto(frameBuf, {
+          frameType: FrameType.Data,
+          flags: FRAME_FLAG_EOF,
+          transferId: b.transferId,
+          fileIndex: 0,
+          offset: 0n,
+          payloadLen: 0,
+        });
+        dc.send(frameBuf.subarray(0, FRAME_HEADER_LEN));
+      }
+      const rootHashHex = await hashPool.hashRoot([]);
+      peer.done = true;
+      self.postMessage({
+        type: "broadcast-peer-send-finished",
+        peerId: peer.peerId,
+        rootHashHex,
+        totalSent: 0,
+      });
+      wakeBroadcastWaiters();
+      return;
+    }
+
+    while (!canceled && !peer.dropped && peer.sentBlocks < b.descriptors.length) {
+      while (
+        !canceled &&
+        !peer.dropped &&
+        !b.ring.hasPendingForPeer(peer.peerId) &&
+        !b.producerDone
+      ) {
+        await waitBroadcastEvent();
+      }
+      if (canceled || peer.dropped) return;
+      if (b.producerError) throw b.producerError;
+
+      const pulled = b.ring.pullNextForPeer(peer.peerId);
+      if (!pulled) {
+        if (b.producerDone) break;
+        continue;
+      }
+
+      const okCredit = await peer.credits.acquire(1);
+      if (!okCredit || canceled || peer.dropped) return;
+
+      const desc = b.descriptors[pulled.blockIndex]!;
+      const blockView =
+        pulled.source === "ring" && pulled.entry
+          ? pulled.entry.payload
+          : await readDescriptorFromSource(desc, b.packs);
+
+      let pos = 0;
+      const isFinalBlock = peer.sentBlocks === b.descriptors.length - 1;
+      while (pos < blockView.byteLength) {
+        if (canceled || peer.dropped) return;
+        await waitIfPaused();
+        if (canceled || peer.dropped) return;
+
+        const chunkLen = Math.min(peer.payloadBytes, blockView.byteLength - pos);
+        const dc = await pickOpenChannel(peer.channels, FRAME_HEADER_LEN + chunkLen);
+        if (!dc || canceled || peer.dropped) return;
+
+        const isLastOverall = isFinalBlock && pos + chunkLen >= blockView.byteLength;
+        encodeFrameHeaderInto(frameBuf, {
+          frameType: FrameType.Data,
+          flags: isLastOverall ? FRAME_FLAG_EOF : 0,
+          transferId: b.transferId,
+          fileIndex: desc.streamIndex,
+          offset: BigInt(desc.byteOffsetInStream + pos),
+          payloadLen: chunkLen,
+        });
+        frameBuf.set(blockView.subarray(pos, pos + chunkLen), FRAME_HEADER_LEN);
+        const frameLen = FRAME_HEADER_LEN + chunkLen;
+        dc.send(frameLen === frameBuf.byteLength ? frameBuf : frameBuf.subarray(0, frameLen));
+
+        pos += chunkLen;
+        peer.sentBytes += chunkLen;
+
+        const now = performance.now();
+        if (now - lastEmit >= 200 || isLastOverall) {
+          const secs = Math.max((now - startMs) / 1000, 0.001);
+          self.postMessage({
+            type: "broadcast-peer-progress",
+            peerId: peer.peerId,
+            bytesTransferred: peer.sentBytes,
+            speedBytesPerSec: peer.sentBytes / secs,
+            verifiedBlocks: peer.sentBlocks + (pos >= blockView.byteLength ? 1 : 0),
+          });
+          lastEmit = now;
+        }
+      }
+
+      peer.sentBlocks += 1;
+      peer.nextCursor = peer.sentBlocks;
+      wakeBroadcastWaiters();
+    }
+
+    while (!b.producerDone && !canceled && !peer.dropped) {
+      await waitBroadcastEvent();
+    }
+    if (canceled || peer.dropped) return;
+    if (b.producerError) throw b.producerError;
+
+    const rootHashHex = await hashPool.hashRoot(b.blockHashesHex);
+    peer.done = true;
+    self.postMessage({
+      type: "broadcast-peer-send-finished",
+      peerId: peer.peerId,
+      rootHashHex,
+      totalSent: totalPayloadBytes,
+    });
+    wakeBroadcastWaiters();
+  } catch (err) {
+    peer.dropped = true;
+    wakeBroadcastWaiters();
+    self.postMessage({
+      type: "broadcast-peer-error",
+      peerId: peer.peerId,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+}

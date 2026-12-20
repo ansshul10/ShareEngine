@@ -1,6 +1,13 @@
 import type { PeerInfo, TransferFileMeta, TransferManifestSummary } from "$lib/proto/index.js";
 import type { CompressionSetting } from "$lib/engine/compression.js";
+import {
+  appendHistoryToIdb,
+  clearHistoryFromIdb,
+  loadHistoryFromIdb,
+  type HistoryRecord,
+} from "$lib/engine/history-store.js";
 import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
+import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
 import type { SpeedUnit } from "./format.js";
 import type { SpeedDoctorDiagnosis } from "./speed-doctor.js";
 import type { TransferStatus } from "./transfer-machine.js";
@@ -120,30 +127,9 @@ export function applyTheme(choice: ThemeChoice): void {
   }
 }
 
-export interface HistoryEntry {
-  id: string;
-  timestamp: number;
-  direction: "send" | "receive";
-  peerName: string;
-  fileName: string;
-  fileSize: number;
-  status: "done" | "failed" | "canceled";
-  avgBytesPerSec: number | null;
-  verifiedIntegrity?: boolean;
-}
+export type HistoryEntry = HistoryRecord;
 
-const HISTORY_KEY = "se_history";
 const COMPLETED_COUNT_KEY = "se_completed_transfers";
-
-function loadHistory(): HistoryEntry[] {
-  if (typeof localStorage === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(HISTORY_KEY);
-    return raw ? (JSON.parse(raw) as HistoryEntry[]) : [];
-  } catch {
-    return [];
-  }
-}
 
 function loadCompletedCount(): number {
   if (typeof localStorage === "undefined") return 0;
@@ -163,16 +149,16 @@ export function incrementCompletedTransfers(): void {
   });
 }
 
-export const historyStore = createStore<HistoryEntry[]>(loadHistory());
+export const historyStore = createStore<HistoryEntry[]>([]);
+
+export async function refreshHistoryStore(): Promise<void> {
+  const entries = await loadHistoryFromIdb();
+  historyStore.set(entries);
+}
 
 export function appendHistory(entry: HistoryEntry): void {
-  historyStore.update((items) => {
-    const next = [entry, ...items].slice(0, 100);
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
-    }
-    return next;
-  });
+  historyStore.update((items) => [entry, ...items.filter((i) => i.id !== entry.id)].slice(0, 500));
+  void appendHistoryToIdb(entry).then((next) => historyStore.set(next));
   if (entry.status === "done") {
     incrementCompletedTransfers();
   }
@@ -180,9 +166,7 @@ export function appendHistory(entry: HistoryEntry): void {
 
 export function clearHistory(): void {
   historyStore.set([]);
-  if (typeof localStorage !== "undefined") {
-    localStorage.removeItem(HISTORY_KEY);
-  }
+  void clearHistoryFromIdb();
 }
 
 export interface SignalConnectionState {
@@ -203,12 +187,37 @@ export const signalStateStore = createStore<SignalConnectionState>({
 
 export const peersStore = createStore<PeerInfo[]>([]);
 export const resumableStore = createStore<ResumeTransferRecord[]>([]);
+export const trustedDevicesStore = createStore<TrustedDeviceRecord[]>([]);
 export const sharedDraftFilesStore = createStore<{ files: File[]; text?: string; url?: string } | null>(null);
+
+export interface PendingPairingPrompt {
+  pairingId: string;
+  direction: "outgoing" | "incoming";
+  peer: PeerInfo;
+  initiatorName: string;
+  sasDigest: string;
+  sasWords: string[];
+  remoteConfirmed: boolean;
+  localConfirmed: boolean;
+}
+
+export const pairingPromptStore = createStore<PendingPairingPrompt | null>(null);
+
+export interface BroadcastRecipientView {
+  peerId: string;
+  peerName: string;
+  status: "offered" | "accepted" | "transferring" | "paused" | "verifying" | "done" | "declined" | "failed";
+  bytesTransferred: number;
+  verifiedBlocks: number;
+  totalBytes: number;
+  verifiedIntegrity: boolean;
+}
 
 export interface ActiveTransferView {
   transferId: number | null;
   status: TransferStatus;
   direction: "send" | "receive" | null;
+  offerKind: "bundle" | "text";
   peer: PeerInfo | null;
   file: TransferFileMeta | null;
   manifest: TransferManifestSummary | null;
@@ -235,12 +244,20 @@ export interface ActiveTransferView {
   downloadName: string | null;
   savedViaFsa: boolean;
   savedViaDirectory: boolean;
+  textPayload: string | null;
+  textSafeUrl: string | null;
+  sasWords: string[] | null;
+  peerTrusted: boolean;
+  peerAutoAccepted: boolean;
+  keyMismatchWarning: string | null;
+  broadcastRecipients: BroadcastRecipientView[];
 }
 
 export const INITIAL_TRANSFER_VIEW: ActiveTransferView = {
   transferId: null,
   status: "idle",
   direction: null,
+  offerKind: "bundle",
   peer: null,
   file: null,
   manifest: null,
@@ -267,6 +284,13 @@ export const INITIAL_TRANSFER_VIEW: ActiveTransferView = {
   downloadName: null,
   savedViaFsa: false,
   savedViaDirectory: false,
+  textPayload: null,
+  textSafeUrl: null,
+  sasWords: null,
+  peerTrusted: false,
+  peerAutoAccepted: false,
+  keyMismatchWarning: null,
+  broadcastRecipients: [],
 };
 
 export const transferStore = createStore<ActiveTransferView>(INITIAL_TRANSFER_VIEW);

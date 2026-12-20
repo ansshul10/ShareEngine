@@ -36,16 +36,31 @@ import {
   type ResumeTransferRecord,
 } from "./resume-store.js";
 import { sanitizeFileName, sanitizeRelativePath } from "./sanitize.js";
+import { deriveSasDigestHex, deriveSasWords, extractSafeHttpUrl } from "./sas.js";
 import type { SignalingClient } from "./signaling.js";
+import {
+  forgetTrustedDevice,
+  getTrustedDevice,
+  listTrustedDevices,
+  OfferRateLimiter,
+  pairTrustedDevice,
+  renameTrustedDevice,
+  setPeerBlocked,
+  setTrustedAutoAccept,
+  verifyPinnedPubKey,
+} from "./trusted-store.js";
 import { formatMeasuredSpeed } from "$lib/state/format.js";
 import { computeLinkEfficiencyPct, diagnoseSpeed } from "$lib/state/speed-doctor.js";
 import {
   appendHistory,
   INITIAL_TRANSFER_VIEW,
+  pairingPromptStore,
   peersStore,
+  refreshHistoryStore,
   resumableStore,
   settingsStore,
   transferStore,
+  trustedDevicesStore,
 } from "$lib/state/stores.js";
 import { isTransferActive, transitionTransfer } from "$lib/state/transfer-machine.js";
 
@@ -63,6 +78,7 @@ export interface PickerWindow extends Window {
 
 interface IncomingOfferContext {
   transferId: number;
+  offerKind: "bundle" | "text";
   fromPeer: PeerInfo;
   file: TransferFileMeta;
   manifest: TransferManifestSummary;
@@ -70,6 +86,24 @@ interface IncomingOfferContext {
   chunkBytes: number;
   resumeOfTransferId?: number | undefined;
   existingResume: ResumeTransferRecord | null;
+}
+
+interface BroadcastPeerSession {
+  peer: PeerInfo;
+  count: number;
+  pcs: RTCPeerConnection[];
+  remoteDescSet: boolean[];
+  localSdpSent: boolean[];
+  pendingIce: RTCIceCandidateInit[][];
+  ctrlChannel: RTCDataChannel | null;
+  ctrlOpen: boolean;
+  workerOpen: boolean;
+  handshakeStarted: boolean;
+  manifestSent: boolean;
+  recvReady: boolean;
+  finished: boolean;
+  dropped: boolean;
+  sentBlockHashes: Set<number>;
 }
 
 interface PendingProbeSession {
@@ -117,6 +151,10 @@ export class WebRtcTransferManager {
   private probeResolveStep: ((ack: { stepN: number; bytesReceived: number; elapsedMs: number }) => void) | null =
     null;
   private labProbe: PendingProbeSession | null = null;
+  private offerRateLimiter = new OfferRateLimiter(5, 10_000, 15_000);
+  private broadcastPeers = new Map<string, BroadcastPeerSession>();
+  private broadcastProducerStarted = false;
+  private broadcastHashes: string[] = [];
 
   constructor(identity: DeviceIdentity, signal: SignalingClient) {
     this.identity = identity;
@@ -126,6 +164,13 @@ export class WebRtcTransferManager {
     });
     this.attachGuards();
     void this.refreshResumableList();
+    void this.refreshTrustedList();
+    void refreshHistoryStore();
+  }
+
+  async refreshTrustedList(): Promise<void> {
+    const list = await listTrustedDevices();
+    trustedDevicesStore.set(list);
   }
 
   async refreshResumableList(): Promise<void> {
@@ -166,10 +211,288 @@ export class WebRtcTransferManager {
     await this.sendBundle(peer, bundle);
   }
 
+  async sendText(peer: PeerInfo, rawText: string): Promise<void> {
+    const clean = rawText;
+    if (!clean.trim()) {
+      throw new Error("Enter text or a link before sending.");
+    }
+    const safeUrl = extractSafeHttpUrl(clean);
+    const label = safeUrl ? "Shared link" : "Text snippet";
+    const file = new File([clean], label, { type: "text/plain;charset=utf-8" });
+    const bundle = collectFromFileList([file], false);
+    await this.sendBundleInternal(peer, bundle, "text", undefined, clean, safeUrl);
+  }
+
   async sendBundle(
     peer: PeerInfo,
     bundle: CollectedBundle,
     resumeRecord?: ResumeTransferRecord,
+  ): Promise<void> {
+    await this.sendBundleInternal(peer, bundle, "bundle", resumeRecord, null, null);
+  }
+
+  async sendBroadcastBundle(peers: PeerInfo[], bundle: CollectedBundle): Promise<void> {
+    if (peers.length === 0) throw new Error("Select at least one recipient.");
+    if (peers.length === 1) {
+      await this.sendBundle(peers[0]!, bundle);
+      return;
+    }
+    if (isTransferActive(transferStore.get().status)) {
+      throw new Error("A transfer is already active.");
+    }
+    if (bundle.entries.length === 0) {
+      throw new Error("Select at least one file to broadcast.");
+    }
+
+    const plan = buildSendPlan(bundle.entries);
+    const fingerprint = await this.computeBundleFingerprint(bundle, plan);
+    const totalBlocks = this.countTotalBlocks(plan);
+    const transferId = (crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) || 1;
+    const perPeerConns = peers.length <= 2 ? 2 : 1;
+    const groupId = `bc-${transferId}`;
+
+    const summary: TransferManifestSummary = {
+      isFolder: bundle.isFolder,
+      rootName: bundle.rootName,
+      entryCount: bundle.entries.length,
+      totalBytes: bundle.totalBytes,
+      blockSize: DEFAULT_BLOCK_SIZE,
+      totalBlocks,
+      packCount: plan.packs.length,
+      smallFileCount: plan.smallFileCount,
+      previewNames: bundle.entries.slice(0, 5).map((e) => e.relativePath),
+      fingerprint,
+    };
+
+    const fileMeta: TransferFileMeta = {
+      name: bundle.rootName,
+      size: bundle.totalBytes,
+      mime: bundle.isFolder ? "application/x-directory" : (bundle.entries[0]?.mime || "application/octet-stream"),
+    };
+
+    this.pendingBundle = bundle;
+    this.pendingSendPlan = plan;
+    this.pendingSummary = summary;
+    this.activePeer = peers[0]!;
+    this.activeTransferId = transferId;
+    this.activeResumeKey = null;
+    this.broadcastProducerStarted = false;
+    this.broadcastHashes = [];
+    this.broadcastPeers.clear();
+
+    const worker = new Worker(new URL("./io-worker.ts", import.meta.url), { type: "module" });
+    this.worker = worker;
+
+    for (const p of peers) {
+      this.broadcastPeers.set(p.deviceId, {
+        peer: p,
+        count: perPeerConns,
+        pcs: [],
+        remoteDescSet: new Array<boolean>(perPeerConns).fill(false),
+        localSdpSent: new Array<boolean>(perPeerConns).fill(false),
+        pendingIce: Array.from({ length: perPeerConns }, () => []),
+        ctrlChannel: null,
+        ctrlOpen: false,
+        workerOpen: false,
+        handshakeStarted: false,
+        manifestSent: false,
+        recvReady: false,
+        finished: false,
+        dropped: false,
+        sentBlockHashes: new Set<number>(),
+      });
+    }
+
+    worker.onmessage = (ev: MessageEvent<{ type: string; [key: string]: unknown }>) => {
+      const m = ev.data;
+      if (m.type === "broadcast-peer-channels-open") {
+        const bp = this.broadcastPeers.get(String(m.peerId));
+        if (bp) {
+          bp.workerOpen = true;
+          void this.maybeStartBroadcastPeerHandshake(bp);
+        }
+      } else if (m.type === "broadcast-block-hash") {
+        const idx = Number(m.blockIndex);
+        const hex = String(m.hashHex ?? "");
+        this.broadcastHashes[idx] = hex;
+        for (const bp of this.broadcastPeers.values()) {
+          if (bp.ctrlOpen && bp.manifestSent && !bp.dropped && !bp.sentBlockHashes.has(idx)) {
+            bp.sentBlockHashes.add(idx);
+            bp.ctrlChannel?.send(JSON.stringify({ t: "blockHash", blockIndex: idx, hashHex: hex }));
+          }
+        }
+      } else if (m.type === "broadcast-peer-progress") {
+        const pid = String(m.peerId);
+        const bytes = Number(m.bytesTransferred);
+        const blocks = Number(m.verifiedBlocks ?? 0);
+        const bps = Number(m.speedBytesPerSec ?? 0);
+        transferStore.update((s) => {
+          const nextRecs = s.broadcastRecipients.map((r) =>
+            r.peerId === pid
+              ? { ...r, status: "transferring" as const, bytesTransferred: bytes, verifiedBlocks: blocks }
+              : r,
+          );
+          const maxBytes = Math.max(0, ...nextRecs.map((r) => r.bytesTransferred));
+          const maxBlocks = Math.max(0, ...nextRecs.map((r) => r.verifiedBlocks));
+          return {
+            ...s,
+            status: s.status === "accepted" || s.status === "offered" ? "transferring" : s.status,
+            bytesTransferred: maxBytes,
+            verifiedBlocks: maxBlocks,
+            speedBytesPerSec: bps > 0 ? bps : s.speedBytesPerSec,
+            broadcastRecipients: nextRecs,
+          };
+        });
+      } else if (m.type === "broadcast-peer-send-finished") {
+        const bp = this.broadcastPeers.get(String(m.peerId));
+        if (bp && !bp.dropped && bp.ctrlChannel?.readyState === "open") {
+          bp.ctrlChannel.send(
+            JSON.stringify({ t: "send-finished", rootHashHex: String(m.rootHashHex ?? "") }),
+          );
+        }
+      } else if (m.type === "broadcast-peer-error") {
+        const pid = String(m.peerId);
+        const bp = this.broadcastPeers.get(pid);
+        if (bp) bp.dropped = true;
+        this.markBroadcastRecipientStatus(pid, "failed");
+      } else if (m.type === "worker-error") {
+        this.failTransfer(String(m.message));
+      }
+    };
+
+    transferStore.set({
+      ...INITIAL_TRANSFER_VIEW,
+      transferId,
+      status: transitionTransfer({ status: "idle" }, { type: "OFFER" }).status,
+      direction: "send",
+      offerKind: "bundle",
+      peer: peers[0]!,
+      file: fileMeta,
+      manifest: summary,
+      totalBytes: bundle.totalBytes,
+      totalBlocks,
+      peerConnections: perPeerConns,
+      broadcastRecipients: peers.map((p) => ({
+        peerId: p.deviceId,
+        peerName: p.name,
+        status: "offered" as const,
+        bytesTransferred: 0,
+        verifiedBlocks: 0,
+        totalBytes: bundle.totalBytes,
+        verifiedIntegrity: false,
+      })),
+      liveAnnouncement: `Waiting for ${peers.length} devices to accept ${bundle.rootName}`,
+    });
+
+    for (const p of peers) {
+      this.signal.sendSignal(p.deviceId, {
+        kind: "transferOffer",
+        transferId,
+        file: fileMeta,
+        peerConnections: perPeerConns,
+        chunkBytes: DEFAULT_CHUNK_SIZE,
+        offerKind: "bundle",
+        broadcastGroupId: groupId,
+        manifest: summary,
+      } satisfies PeerSignalPayload);
+    }
+  }
+
+  async initiatePairing(peer: PeerInfo): Promise<void> {
+    if (!peer.pubKey) {
+      throw new Error("Peer has not advertised an identity key yet.");
+    }
+    const sasWords = await deriveSasWords(this.identity.pubKey, peer.pubKey);
+    const sasDigest = await deriveSasDigestHex(this.identity.pubKey, peer.pubKey);
+    const pairingId = `pair-${crypto.getRandomValues(new Uint32Array(1))[0] ?? 1}`;
+    pairingPromptStore.set({
+      pairingId,
+      direction: "outgoing",
+      peer,
+      initiatorName: settingsStore.get().deviceName,
+      sasDigest,
+      sasWords,
+      remoteConfirmed: false,
+      localConfirmed: false,
+    });
+    this.signal.sendSignal(peer.deviceId, {
+      kind: "pairRequest",
+      pairingId,
+      initiatorName: settingsStore.get().deviceName,
+      sasDigest,
+    } satisfies PeerSignalPayload);
+  }
+
+  async confirmCurrentPairing(): Promise<void> {
+    const prompt = pairingPromptStore.get();
+    if (!prompt) return;
+    await pairTrustedDevice({
+      peer: prompt.peer,
+      sasWords: prompt.sasWords,
+    });
+    await this.refreshTrustedList();
+    this.signal.sendSignal(prompt.peer.deviceId, {
+      kind: "pairConfirm",
+      pairingId: prompt.pairingId,
+      sasDigest: prompt.sasDigest,
+    } satisfies PeerSignalPayload);
+
+    if (prompt.remoteConfirmed || prompt.direction === "incoming") {
+      pairingPromptStore.set(null);
+    } else {
+      pairingPromptStore.update((cur) => (cur ? { ...cur, localConfirmed: true } : null));
+    }
+  }
+
+  rejectCurrentPairing(): void {
+    const prompt = pairingPromptStore.get();
+    if (!prompt) return;
+    this.signal.sendSignal(prompt.peer.deviceId, {
+      kind: "pairReject",
+      pairingId: prompt.pairingId,
+    } satisfies PeerSignalPayload);
+    pairingPromptStore.set(null);
+  }
+
+  async markCurrentTransferPeerVerified(): Promise<void> {
+    const cur = transferStore.get();
+    if (!cur.peer || !cur.peer.pubKey) return;
+    const sasWords = cur.sasWords ?? (await deriveSasWords(this.identity.pubKey, cur.peer.pubKey));
+    await pairTrustedDevice({
+      peer: cur.peer,
+      sasWords,
+    });
+    await this.refreshTrustedList();
+    transferStore.update((s) => ({ ...s, peerTrusted: true, sasWords }));
+  }
+
+  async renamePairedDevice(deviceId: string, nickname: string): Promise<void> {
+    await renameTrustedDevice(deviceId, nickname);
+    await this.refreshTrustedList();
+  }
+
+  async togglePairedAutoAccept(deviceId: string, enabled: boolean): Promise<void> {
+    await setTrustedAutoAccept(deviceId, enabled);
+    await this.refreshTrustedList();
+  }
+
+  async togglePeerBlocked(peer: PeerInfo, blocked: boolean): Promise<void> {
+    await setPeerBlocked(peer, blocked);
+    await this.refreshTrustedList();
+  }
+
+  async forgetPairedDevice(deviceId: string): Promise<void> {
+    await forgetTrustedDevice(deviceId);
+    await this.refreshTrustedList();
+  }
+
+  private async sendBundleInternal(
+    peer: PeerInfo,
+    bundle: CollectedBundle,
+    offerKind: "bundle" | "text",
+    resumeRecord?: ResumeTransferRecord,
+    textPayload: string | null = null,
+    textSafeUrl: string | null = null,
   ): Promise<void> {
     if (isTransferActive(transferStore.get().status)) {
       throw new Error("A transfer is already active.");
@@ -181,12 +504,16 @@ export class WebRtcTransferManager {
     const plan = buildSendPlan(bundle.entries);
     const fingerprint = await this.computeBundleFingerprint(bundle, plan);
     const totalBlocks = this.countTotalBlocks(plan);
-    const useProbeCount = bundle.totalBytes >= PROBE_THRESHOLD_BYTES ? 8 : 2;
+    const useProbeCount =
+      offerKind === "text" ? 1 : bundle.totalBytes >= PROBE_THRESHOLD_BYTES ? 8 : 2;
     const transferId = (crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) || 1;
+    const trusted = await getTrustedDevice(peer.deviceId);
+    const displayPeer: PeerInfo =
+      trusted?.nickname && !trusted.blocked ? { ...peer, name: trusted.nickname } : peer;
 
     const previewNames = bundle.entries.slice(0, 5).map((e) => e.relativePath);
     const summary: TransferManifestSummary = {
-      isFolder: bundle.isFolder,
+      isFolder: offerKind === "text" ? false : bundle.isFolder,
       rootName: bundle.rootName,
       entryCount: bundle.entries.length,
       totalBytes: bundle.totalBytes,
@@ -201,13 +528,18 @@ export class WebRtcTransferManager {
     const fileMeta: TransferFileMeta = {
       name: bundle.rootName,
       size: bundle.totalBytes,
-      mime: bundle.isFolder ? "application/x-directory" : (bundle.entries[0]?.mime || "application/octet-stream"),
+      mime:
+        offerKind === "text"
+          ? "text/plain"
+          : bundle.isFolder
+            ? "application/x-directory"
+            : (bundle.entries[0]?.mime || "application/octet-stream"),
     };
 
     this.pendingBundle = bundle;
     this.pendingSendPlan = plan;
     this.pendingSummary = summary;
-    this.activePeer = peer;
+    this.activePeer = displayPeer;
     this.activeTransferId = transferId;
     this.activeResumeKey = buildFingerprintKey(fingerprint);
     this.senderPrecomputedHashes = {
@@ -220,21 +552,26 @@ export class WebRtcTransferManager {
       transferId,
       status: transitionTransfer({ status: "idle" }, { type: "OFFER" }).status,
       direction: "send",
-      peer,
+      offerKind,
+      peer: displayPeer,
       file: fileMeta,
       manifest: summary,
       totalBytes: bundle.totalBytes,
       totalBlocks,
       peerConnections: useProbeCount,
-      liveAnnouncement: `Waiting for ${peer.name} to accept ${bundle.rootName}`,
+      peerTrusted: Boolean(trusted?.verified),
+      textPayload,
+      textSafeUrl,
+      liveAnnouncement: `Waiting for ${displayPeer.name} to accept ${bundle.rootName}`,
     });
 
-    this.signal.sendSignal(peer.deviceId, {
+    this.signal.sendSignal(displayPeer.deviceId, {
       kind: "transferOffer",
       transferId,
       file: fileMeta,
       peerConnections: useProbeCount,
       chunkBytes: DEFAULT_CHUNK_SIZE,
+      offerKind,
       manifest: summary,
       ...(resumeRecord ? { resumeOfTransferId: resumeRecord.transferId } : {}),
     } satisfies PeerSignalPayload);
@@ -242,7 +579,8 @@ export class WebRtcTransferManager {
 
   /**
    * Section 15.2: `pickerPromise` MUST already be invoked synchronously inside the user
-   * click handler before calling this async method.
+   * click handler before calling this async method. (For auto-accepted trusted transfers,
+   * `pickerPromise` is `null` and OPFS 4 MiB aligned staging is used cleanly.)
    */
   async acceptIncoming(
     pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null,
@@ -252,7 +590,7 @@ export class WebRtcTransferManager {
     if (!offer) return;
 
     let pickedHandle: FileSystemFileHandle | FileSystemDirectoryHandle | null = null;
-    if (pickerPromise !== null) {
+    if (pickerPromise !== null && offer.offerKind !== "text") {
       try {
         pickedHandle = await pickerPromise;
       } catch (err) {
@@ -263,24 +601,30 @@ export class WebRtcTransferManager {
       }
     }
 
-    const useResume = existingResume ?? offer.existingResume;
+    const useResume = offer.offerKind === "text" ? null : (existingResume ?? offer.existingResume);
     let fileHandle: FileSystemFileHandle | null = null;
     let dirHandle: FileSystemDirectoryHandle | null = null;
-    let storageMode: "opfs-file" | "opfs-zip64" | "fsa-file" | "fsa-dir" =
-      offer.manifest.isFolder ? "opfs-zip64" : "opfs-file";
+    let storageMode: "opfs-file" | "opfs-zip64" | "opfs-text" | "fsa-file" | "fsa-dir" =
+      offer.offerKind === "text"
+        ? "opfs-text"
+        : offer.manifest.isFolder
+          ? "opfs-zip64"
+          : "opfs-file";
 
-    if (pickedHandle && "getDirectoryHandle" in pickedHandle) {
-      dirHandle = pickedHandle;
-      storageMode = "fsa-dir";
-    } else if (pickedHandle && "createWritable" in pickedHandle) {
-      fileHandle = pickedHandle;
-      storageMode = "fsa-file";
-    } else if (useResume?.fileHandle && !offer.manifest.isFolder) {
-      fileHandle = useResume.fileHandle;
-      storageMode = "fsa-file";
-    } else if (useResume?.dirHandle && offer.manifest.isFolder) {
-      dirHandle = useResume.dirHandle;
-      storageMode = "fsa-dir";
+    if (offer.offerKind !== "text") {
+      if (pickedHandle && "getDirectoryHandle" in pickedHandle) {
+        dirHandle = pickedHandle;
+        storageMode = "fsa-dir";
+      } else if (pickedHandle && "createWritable" in pickedHandle) {
+        fileHandle = pickedHandle;
+        storageMode = "fsa-file";
+      } else if (useResume?.fileHandle && !offer.manifest.isFolder) {
+        fileHandle = useResume.fileHandle;
+        storageMode = "fsa-file";
+      } else if (useResume?.dirHandle && offer.manifest.isFolder) {
+        dirHandle = useResume.dirHandle;
+        storageMode = "fsa-dir";
+      }
     }
 
     if (fileHandle) {
@@ -356,7 +700,15 @@ export class WebRtcTransferManager {
     if (cur.status !== "transferring") return;
     const next = transitionTransfer({ status: cur.status }, { type: "PAUSE" });
     this.worker?.postMessage({ type: "pause" });
-    this.sendCtrl({ t: "pause" });
+    if (this.broadcastPeers.size > 0) {
+      for (const bp of this.broadcastPeers.values()) {
+        if (bp.ctrlChannel?.readyState === "open") {
+          bp.ctrlChannel.send(JSON.stringify({ t: "pause" }));
+        }
+      }
+    } else {
+      this.sendCtrl({ t: "pause" });
+    }
     transferStore.update((s) => ({ ...s, status: next.status }));
   }
 
@@ -365,14 +717,29 @@ export class WebRtcTransferManager {
     if (cur.status !== "paused") return;
     const next = transitionTransfer({ status: cur.status }, { type: "RESUME" });
     this.worker?.postMessage({ type: "resume" });
-    this.sendCtrl({ t: "resume" });
+    if (this.broadcastPeers.size > 0) {
+      for (const bp of this.broadcastPeers.values()) {
+        if (bp.ctrlChannel?.readyState === "open") {
+          bp.ctrlChannel.send(JSON.stringify({ t: "resume" }));
+        }
+      }
+    } else {
+      this.sendCtrl({ t: "resume" });
+    }
     transferStore.update((s) => ({ ...s, status: next.status }));
   }
 
   cancelActive(): void {
     const cur = transferStore.get();
     if (!isTransferActive(cur.status) && cur.status !== "resumable") return;
-    if (this.activePeer && this.activeTransferId !== null) {
+    if (this.broadcastPeers.size > 0 && this.activeTransferId !== null) {
+      for (const bp of this.broadcastPeers.values()) {
+        this.signal.sendSignal(bp.peer.deviceId, {
+          kind: "transferCancel",
+          transferId: this.activeTransferId,
+        } satisfies PeerSignalPayload);
+      }
+    } else if (this.activePeer && this.activeTransferId !== null) {
       this.signal.sendSignal(this.activePeer.deviceId, {
         kind: "transferCancel",
         transferId: this.activeTransferId,
@@ -445,14 +812,7 @@ export class WebRtcTransferManager {
 
     switch (msg.kind) {
       case "transferOffer": {
-        if (isTransferActive(transferStore.get().status)) {
-          this.signal.sendSignal(fromId, {
-            kind: "transferDecline",
-            transferId: msg.transferId,
-          } satisfies PeerSignalPayload);
-          return;
-        }
-        const knownPeer = findKnownPeer(fromId) ?? {
+        const rawKnown = findKnownPeer(fromId) ?? {
           deviceId: fromId,
           name: "Nearby Device",
           kind: "unknown",
@@ -461,10 +821,52 @@ export class WebRtcTransferManager {
           pubKey: "",
         };
 
+        const trusted = await getTrustedDevice(fromId);
+        if (trusted?.blocked) {
+          this.signal.sendSignal(fromId, {
+            kind: "transferDecline",
+            transferId: msg.transferId,
+          } satisfies PeerSignalPayload);
+          return;
+        }
+        if (!this.offerRateLimiter.allow(fromId)) {
+          this.signal.sendSignal(fromId, {
+            kind: "transferDecline",
+            transferId: msg.transferId,
+          } satisfies PeerSignalPayload);
+          return;
+        }
+
+        const pinStatus = await verifyPinnedPubKey(fromId, rawKnown.pubKey);
+        if (pinStatus === "mismatch") {
+          this.signal.sendSignal(fromId, {
+            kind: "transferDecline",
+            transferId: msg.transferId,
+          } satisfies PeerSignalPayload);
+          transferStore.update((s) => ({
+            ...s,
+            error: `Identity key changed for ${trusted?.nickname ?? rawKnown.name}. Rejected unverified offer.`,
+            keyMismatchWarning: `Identity key mismatch detected for ${trusted?.nickname ?? rawKnown.name}.`,
+          }));
+          return;
+        }
+
+        if (isTransferActive(transferStore.get().status)) {
+          this.signal.sendSignal(fromId, {
+            kind: "transferDecline",
+            transferId: msg.transferId,
+          } satisfies PeerSignalPayload);
+          return;
+        }
+
+        const knownPeer: PeerInfo =
+          trusted?.nickname && !trusted.blocked ? { ...rawKnown, name: trusted.nickname } : rawKnown;
+        const offerKind: "bundle" | "text" = msg.offerKind === "text" ? "text" : "bundle";
+
         // Section 15.2: run storage estimate BEFORE user clicks Accept
         let availableBytes: number | null = null;
         let insufficient = false;
-        if (navigator.storage?.estimate) {
+        if (offerKind !== "text" && navigator.storage?.estimate) {
           try {
             const est = await navigator.storage.estimate();
             if (typeof est.quota === "number" && typeof est.usage === "number") {
@@ -488,17 +890,25 @@ export class WebRtcTransferManager {
           previewNames: [sanitizeFileName(msg.file.name)],
         };
 
-        // Check if IndexedDB already has a matching resumable record!
-        const resumeMatch = summary.fingerprint
-          ? await findResumeRecord(summary.fingerprint)
-          : null;
+        const resumeMatch =
+          offerKind !== "text" && summary.fingerprint
+            ? await findResumeRecord(summary.fingerprint)
+            : null;
+
+        const pairSasWords =
+          trusted?.sasWords && trusted.sasWords.length === 4
+            ? trusted.sasWords
+            : knownPeer.pubKey
+              ? await deriveSasWords(this.identity.pubKey, knownPeer.pubKey)
+              : null;
 
         const offerCtx: IncomingOfferContext = {
           transferId: msg.transferId,
+          offerKind,
           fromPeer: knownPeer,
           file: { ...msg.file, name: sanitizeFileName(msg.file.name) },
           manifest: summary,
-          peerConnections: Math.max(1, Math.min(8, msg.peerConnections)),
+          peerConnections: offerKind === "text" ? 1 : Math.max(1, Math.min(8, msg.peerConnections)),
           chunkBytes: Math.max(16 * 1024, Math.min(MAX_CHUNK_SIZE, msg.chunkBytes)),
           resumeOfTransferId: msg.resumeOfTransferId,
           existingResume: resumeMatch,
@@ -506,13 +916,19 @@ export class WebRtcTransferManager {
         this.pendingOffer = offerCtx;
         this.activePeer = knownPeer;
         this.activeTransferId = msg.transferId;
-        this.activeResumeKey = summary.fingerprint ? buildFingerprintKey(summary.fingerprint) : null;
+        this.activeResumeKey =
+          offerKind !== "text" && summary.fingerprint
+            ? buildFingerprintKey(summary.fingerprint)
+            : null;
+
+        const shouldAutoAccept = Boolean(trusted?.verified && trusted.autoAccept && !insufficient);
 
         transferStore.set({
           ...INITIAL_TRANSFER_VIEW,
           transferId: msg.transferId,
           status: transitionTransfer({ status: "idle" }, { type: "OFFER" }).status,
           direction: "receive",
+          offerKind,
           peer: knownPeer,
           file: offerCtx.file,
           manifest: summary,
@@ -522,13 +938,60 @@ export class WebRtcTransferManager {
           peerConnections: offerCtx.peerConnections,
           storageAvailableBytes: availableBytes,
           storageInsufficient: insufficient,
-          liveAnnouncement: `${knownPeer.name} wants to send ${summary.rootName}`,
+          sasWords: pairSasWords,
+          peerTrusted: Boolean(trusted?.verified),
+          peerAutoAccepted: shouldAutoAccept,
+          liveAnnouncement: shouldAutoAccept
+            ? `Auto-accepting from trusted device ${knownPeer.name}`
+            : `${knownPeer.name} wants to send ${summary.rootName}`,
         });
+
+        if (shouldAutoAccept) {
+          await this.acceptIncoming(null, resumeMatch);
+        }
         break;
       }
 
       case "transferAccept": {
-        if (this.activeTransferId !== msg.transferId || !this.activePeer || !this.pendingBundle || !this.pendingSendPlan) {
+        if (this.activeTransferId !== msg.transferId) return;
+
+        if (this.broadcastPeers.size > 0) {
+          const bp = this.broadcastPeers.get(fromId);
+          if (!bp || bp.dropped) return;
+          const useCount = Math.max(1, Math.min(4, msg.maxPeerConnections ?? bp.count));
+          bp.count = useCount;
+          this.markBroadcastRecipientStatus(fromId, "accepted");
+          if (!this.broadcastProducerStarted && this.pendingBundle && this.pendingSendPlan) {
+            this.broadcastProducerStarted = true;
+            const accepted = transitionTransfer({ status: transferStore.get().status }, { type: "ACCEPT" });
+            transferStore.update((s) => ({
+              ...s,
+              status: accepted.status,
+              liveAnnouncement: `Starting multi-device broadcast…`,
+            }));
+            this.worker?.postMessage({
+              type: "start-broadcast-bundle",
+              transferId: msg.transferId,
+              peerIds: Array.from(this.broadcastPeers.keys()),
+              files: this.pendingBundle.entries.map((e, idx) => ({
+                index: idx,
+                file: e.file,
+                relativePath: e.relativePath,
+                size: e.size,
+                mtimeMs: e.mtimeMs,
+                mime: e.mime,
+              })),
+              manifestEntries: this.pendingSendPlan.manifestEntries,
+              packTotalBytes: this.pendingSendPlan.packTotalBytes,
+              payloadBytes: DEFAULT_CHUNK_SIZE - FRAME_HEADER_LEN,
+              initialCredits: DEFAULT_CREDIT_WINDOW_BLOCKS,
+            });
+          }
+          await this.setupBroadcastPeerSender(bp, msg.transferId);
+          return;
+        }
+
+        if (!this.activePeer || !this.pendingBundle || !this.pendingSendPlan) {
           return;
         }
         const accepted = transitionTransfer({ status: transferStore.get().status }, { type: "ACCEPT" });
@@ -545,6 +1008,19 @@ export class WebRtcTransferManager {
 
       case "transferDecline": {
         if (this.activeTransferId !== msg.transferId) return;
+        if (this.broadcastPeers.size > 0) {
+          const bp = this.broadcastPeers.get(fromId);
+          if (bp) {
+            bp.dropped = true;
+            this.worker?.postMessage({ type: "broadcast-peer-drop", peerId: fromId });
+            this.markBroadcastRecipientStatus(fromId, "declined");
+            if (Array.from(this.broadcastPeers.values()).every((p) => p.dropped)) {
+              this.recordHistory("canceled");
+              this.cleanupSession("canceled", "All recipients declined the broadcast.", true);
+            }
+          }
+          return;
+        }
         this.recordHistory("canceled");
         this.cleanupSession("canceled", "Recipient declined the transfer.", true);
         break;
@@ -552,25 +1028,82 @@ export class WebRtcTransferManager {
 
       case "transferCancel": {
         if (this.activeTransferId !== msg.transferId) return;
+        if (this.broadcastPeers.size > 0 && fromId !== this.identity.deviceId) {
+          const bp = this.broadcastPeers.get(fromId);
+          if (bp) {
+            bp.dropped = true;
+            for (const pc of bp.pcs) pc.close();
+            this.worker?.postMessage({ type: "broadcast-peer-drop", peerId: fromId });
+            this.markBroadcastRecipientStatus(fromId, "failed");
+            if (Array.from(this.broadcastPeers.values()).every((p) => p.dropped || p.finished)) {
+              this.finalizeBroadcastOverallIfReady();
+            }
+          }
+          return;
+        }
         this.worker?.postMessage({ type: "cancel" });
         this.recordHistory("canceled");
         this.cleanupSession("canceled", "Transfer canceled by peer.", true);
         break;
       }
 
+      case "pairRequest": {
+        const peer = findKnownPeer(fromId);
+        const trusted = await getTrustedDevice(fromId);
+        if (!peer || !peer.pubKey || trusted?.blocked || !this.offerRateLimiter.allow(fromId)) {
+          this.signal.sendSignal(fromId, { kind: "pairReject", pairingId: msg.pairingId });
+          return;
+        }
+        const sasDigest = await deriveSasDigestHex(this.identity.pubKey, peer.pubKey);
+        if (sasDigest !== msg.sasDigest) {
+          this.signal.sendSignal(fromId, { kind: "pairReject", pairingId: msg.pairingId });
+          return;
+        }
+        const sasWords = await deriveSasWords(this.identity.pubKey, peer.pubKey);
+        pairingPromptStore.set({
+          pairingId: msg.pairingId,
+          direction: "incoming",
+          peer,
+          initiatorName: msg.initiatorName || peer.name,
+          sasDigest,
+          sasWords,
+          remoteConfirmed: false,
+          localConfirmed: false,
+        });
+        break;
+      }
+
+      case "pairConfirm": {
+        const cur = pairingPromptStore.get();
+        if (!cur || cur.pairingId !== msg.pairingId || cur.peer.deviceId !== fromId) return;
+        if (cur.sasDigest !== msg.sasDigest) return;
+        if (cur.localConfirmed) {
+          pairingPromptStore.set(null);
+        } else {
+          pairingPromptStore.update((p) => (p ? { ...p, remoteConfirmed: true } : null));
+        }
+        break;
+      }
+
+      case "pairReject": {
+        const cur = pairingPromptStore.get();
+        if (cur && cur.pairingId === msg.pairingId && cur.peer.deviceId === fromId) {
+          pairingPromptStore.set(null);
+        }
+        break;
+      }
+
       case "probeOffer": {
-        if (isTransferActive(transferStore.get().status) || this.labProbe) {
+        const trusted = await getTrustedDevice(fromId);
+        if (trusted?.blocked || isTransferActive(transferStore.get().status) || this.labProbe) {
           this.signal.sendSignal(fromId, { kind: "probeDecline", probeId: msg.probeId });
           return;
         }
-        const peer = findKnownPeer(fromId) ?? {
-          deviceId: fromId,
-          name: "Nearby Device",
-          kind: "unknown",
-          browser: "Browser",
-          caps: { web: true },
-          pubKey: "",
-        };
+        const peer = findKnownPeer(fromId);
+        if (!peer || !peer.pubKey) {
+          this.signal.sendSignal(fromId, { kind: "probeDecline", probeId: msg.probeId });
+          return;
+        }
         void this.startReceiverLabProbe(peer, msg.probeId, msg.maxPeerConnections);
         this.signal.sendSignal(fromId, { kind: "probeAccept", probeId: msg.probeId });
         break;
@@ -594,17 +1127,23 @@ export class WebRtcTransferManager {
         if (this.activeTransferId !== msg.transferId && this.labProbe?.probeId !== msg.transferId) return;
         const pc = this.pcs[msg.pcIndex];
         if (!pc) return;
+        const peerObj = findKnownPeer(fromId) ?? this.activePeer ?? undefined;
         const { cleanSdp, sig } = splitSdpSignature(msg.sdp);
-        if (this.activePeer?.pubKey && sig) {
-          const valid = await verifyText(
-            this.activePeer.pubKey,
-            extractSdpFingerprints(cleanSdp),
-            sig,
-          );
-          if (!valid) {
+        const pinState = peerObj ? await verifyPinnedPubKey(peerObj.deviceId, peerObj.pubKey) : "unpaired";
+        const valid =
+          pinState !== "blocked" &&
+          pinState !== "mismatch" &&
+          Boolean(peerObj?.pubKey) &&
+          Boolean(sig) &&
+          (await verifyText(peerObj!.pubKey, extractSdpFingerprints(cleanSdp), sig!));
+        if (!valid) {
+          if (this.labProbe?.probeId === msg.transferId) {
+            this.labProbe.reject(new Error("Signed WebRTC DTLS fingerprint verification failed."));
+            this.cleanupSession("idle", null, true);
+          } else {
             this.failTransfer("Signed WebRTC DTLS fingerprint verification failed.");
-            return;
           }
+          return;
         }
         await pc.setRemoteDescription({ type: "offer", sdp: cleanSdp });
         this.remoteDescSet[msg.pcIndex] = true;
@@ -616,6 +1155,13 @@ export class WebRtcTransferManager {
         this.localSdpSent[msg.pcIndex] = true;
         const answerSdp = pc.localDescription?.sdp ?? answer.sdp;
         if (answerSdp) {
+          if (msg.pcIndex === 0 && this.activeTransferId === msg.transferId) {
+            const dtlsSas = await deriveSasWords(
+              extractSdpFingerprints(answerSdp),
+              extractSdpFingerprints(cleanSdp),
+            );
+            transferStore.update((s) => ({ ...s, sasWords: dtlsSas }));
+          }
           const fpSig = await signText(this.identity, extractSdpFingerprints(answerSdp));
           this.signal.sendSignal(fromId, {
             kind: "rtcAnswer",
@@ -629,31 +1175,75 @@ export class WebRtcTransferManager {
 
       case "rtcAnswer": {
         if (this.activeTransferId !== msg.transferId && this.labProbe?.probeId !== msg.transferId) return;
-        const pc = this.pcs[msg.pcIndex];
+
+        const bp = this.broadcastPeers.get(fromId);
+        const pc = bp ? bp.pcs[msg.pcIndex] : this.pcs[msg.pcIndex];
         if (!pc) return;
+
+        const peerObj = bp?.peer ?? findKnownPeer(fromId) ?? this.activePeer ?? undefined;
         const { cleanSdp, sig } = splitSdpSignature(msg.sdp);
-        if (this.activePeer?.pubKey && sig) {
-          const valid = await verifyText(
-            this.activePeer.pubKey,
-            extractSdpFingerprints(cleanSdp),
-            sig,
-          );
-          if (!valid) {
+        const pinState = peerObj ? await verifyPinnedPubKey(peerObj.deviceId, peerObj.pubKey) : "unpaired";
+        const valid =
+          pinState !== "blocked" &&
+          pinState !== "mismatch" &&
+          Boolean(peerObj?.pubKey) &&
+          Boolean(sig) &&
+          (await verifyText(peerObj!.pubKey, extractSdpFingerprints(cleanSdp), sig!));
+        if (!valid) {
+          if (bp) {
+            bp.dropped = true;
+            this.markBroadcastRecipientStatus(fromId, "failed");
+            this.worker?.postMessage({ type: "broadcast-peer-drop", peerId: fromId });
+          } else if (this.labProbe?.probeId === msg.transferId) {
+            this.labProbe.reject(new Error("Peer DTLS fingerprint signature invalid."));
+            this.cleanupSession("idle", null, true);
+          } else {
             this.failTransfer("Peer DTLS fingerprint signature invalid.");
-            return;
+          }
+          return;
+        }
+
+        if (msg.pcIndex === 0 && !bp && this.activeTransferId === msg.transferId) {
+          const localSdp = pc.localDescription?.sdp ?? "";
+          if (localSdp) {
+            const dtlsSas = await deriveSasWords(
+              extractSdpFingerprints(localSdp),
+              extractSdpFingerprints(cleanSdp),
+            );
+            transferStore.update((s) => ({ ...s, sasWords: dtlsSas }));
           }
         }
+
         await pc.setRemoteDescription({ type: "answer", sdp: cleanSdp });
-        this.remoteDescSet[msg.pcIndex] = true;
-        await this.flushPendingIce(msg.pcIndex);
+        if (bp) {
+          bp.remoteDescSet[msg.pcIndex] = true;
+          const queue = bp.pendingIce[msg.pcIndex] ?? [];
+          bp.pendingIce[msg.pcIndex] = [];
+          for (const c of queue) await pc.addIceCandidate(c);
+        } else {
+          this.remoteDescSet[msg.pcIndex] = true;
+          await this.flushPendingIce(msg.pcIndex);
+        }
         break;
       }
 
       case "rtcIce": {
         if (this.activeTransferId !== msg.transferId && this.labProbe?.probeId !== msg.transferId) return;
-        const pc = this.pcs[msg.pcIndex];
-        if (!pc || !msg.candidate) return;
+        const bp = this.broadcastPeers.get(fromId);
+        if (!msg.candidate) return;
         const cand = msg.candidate as RTCIceCandidateInit;
+        if (bp) {
+          const pc = bp.pcs[msg.pcIndex];
+          if (!pc) return;
+          if (!bp.remoteDescSet[msg.pcIndex]) {
+            (bp.pendingIce[msg.pcIndex] ??= []).push(cand);
+          } else {
+            await pc.addIceCandidate(cand);
+          }
+          return;
+        }
+        const pc = this.pcs[msg.pcIndex];
+        if (!pc) return;
         if (!this.remoteDescSet[msg.pcIndex]) {
           (this.pendingIce[msg.pcIndex] ??= []).push(cand);
         } else {
@@ -676,7 +1266,7 @@ export class WebRtcTransferManager {
 
   private setupReceiverSession(
     offer: IncomingOfferContext,
-    storageMode: "opfs-file" | "opfs-zip64" | "fsa-file" | "fsa-dir",
+    storageMode: "opfs-file" | "opfs-zip64" | "opfs-text" | "fsa-file" | "fsa-dir",
     fileHandle: FileSystemFileHandle | null,
     dirHandle: FileSystemDirectoryHandle | null,
     existingResume: ResumeTransferRecord | null,
@@ -747,7 +1337,7 @@ export class WebRtcTransferManager {
       const skipIndices: number[] = [];
       const existingHashes: Record<number, string> = { ...(existingResume?.verifiedHashes ?? {}) };
       let existingBmB64 = "";
-      if (existingResume && storageMode !== "opfs-zip64" && offer.manifest.totalBlocks > 0) {
+      if (existingResume && storageMode !== "opfs-zip64" && storageMode !== "opfs-text" && offer.manifest.totalBlocks > 0) {
         const bm = BlockBitmap.fromBase64(existingResume.bitmapBase64, offer.manifest.totalBlocks);
         for (let i = 0; i < offer.manifest.totalBlocks; i++) {
           if (bm.has(i)) skipIndices.push(i);
@@ -757,7 +1347,7 @@ export class WebRtcTransferManager {
         existingBmB64 = new BlockBitmap(offer.manifest.totalBlocks).toBase64();
       }
 
-      if (resumeKey && offer.manifest.fingerprint && storageMode !== "opfs-zip64") {
+      if (resumeKey && offer.manifest.fingerprint && storageMode !== "opfs-zip64" && storageMode !== "opfs-text") {
         await saveResumeRecord({
           fingerprintKey: resumeKey,
           fingerprint: offer.manifest.fingerprint,
@@ -880,7 +1470,7 @@ export class WebRtcTransferManager {
         const b64 = String(m.bitmapBase64 ?? "");
         const countDone = Number(m.completedBlocks ?? 0);
         transferStore.update((s) => ({ ...s, verifiedBlocks: countDone }));
-        if (resumeKey && b64) {
+        if (resumeKey && b64 && storageMode !== "opfs-text") {
           this.scheduleBitmapSave(resumeKey, b64, countDone, bIdx, hHex);
         }
       } else if (m.type === "recv-verified-opfs") {
@@ -891,6 +1481,17 @@ export class WebRtcTransferManager {
           Number(m.totalBytes),
           rootHex,
         );
+      } else if (m.type === "recv-verified-text") {
+        const rootHex = String(m.rootHashHex ?? "");
+        const tot = Number(m.totalBytes);
+        const text = String(m.text ?? "");
+        const safeUrl = extractSafeHttpUrl(text);
+        transferStore.update((s) => ({
+          ...s,
+          textPayload: text,
+          textSafeUrl: safeUrl,
+        }));
+        this.finishTransfer(tot, rootHex);
       } else if (m.type === "recv-verified-fsa") {
         const rootHex = String(m.rootHashHex ?? "");
         const tot = Number(m.totalBytes);
@@ -1777,17 +2378,221 @@ export class WebRtcTransferManager {
   private recordHistory(finalStatus: "done" | "failed" | "canceled"): void {
     const cur = transferStore.get();
     if (!cur.file || !cur.direction) return;
+    const isBroadcast = cur.broadcastRecipients.length > 1;
+    const itemKind = isBroadcast
+      ? "broadcast"
+      : cur.offerKind === "text"
+        ? "text"
+        : cur.manifest?.isFolder
+          ? "folder"
+          : "file";
+    const verified = finalStatus === "done" ? cur.verifiedIntegrity : false;
     appendHistory({
       id: `${Date.now()}-${cur.transferId ?? 0}`,
       timestamp: Date.now(),
       direction: cur.direction,
-      peerName: cur.peer?.name ?? "Nearby Device",
+      ...(cur.peer?.deviceId ? { peerDeviceId: cur.peer.deviceId } : {}),
+      peerName: isBroadcast
+        ? `${cur.broadcastRecipients.length} devices`
+        : (cur.peer?.name ?? "Nearby Device"),
+      itemKind,
       fileName: cur.file.name,
+      fileCount: cur.manifest?.entryCount ?? 1,
       fileSize: cur.file.size,
       status: finalStatus,
       avgBytesPerSec: cur.speedBytesPerSec,
-      verifiedIntegrity: finalStatus === "done" ? cur.verifiedIntegrity : false,
+      verifiedIntegrity: verified,
+      checksumStatus: verified ? "verified" : finalStatus === "failed" ? "failed" : "unverified",
     });
+  }
+
+  private markBroadcastRecipientStatus(
+    peerId: string,
+    status: "offered" | "accepted" | "transferring" | "paused" | "verifying" | "done" | "declined" | "failed",
+    verifiedIntegrity = false,
+  ): void {
+    transferStore.update((s) => ({
+      ...s,
+      broadcastRecipients: s.broadcastRecipients.map((r) =>
+        r.peerId === peerId ? { ...r, status, verifiedIntegrity: r.verifiedIntegrity || verifiedIntegrity } : r,
+      ),
+    }));
+  }
+
+  private finalizeBroadcastOverallIfReady(): void {
+    const cur = transferStore.get();
+    if (cur.status === "done") return;
+    const recs = cur.broadcastRecipients;
+    if (recs.length === 0) return;
+    const activeRemaining = recs.some(
+      (r) => r.status !== "done" && r.status !== "declined" && r.status !== "failed",
+    );
+    if (activeRemaining) return;
+
+    const anySucceeded = recs.some((r) => r.status === "done");
+    for (const bp of this.broadcastPeers.values()) {
+      for (const pc of bp.pcs) pc.close();
+    }
+    this.broadcastPeers.clear();
+    this.broadcastHashes = [];
+
+    if (anySucceeded) {
+      this.finishTransfer(cur.totalBytes, cur.rootHashHex ?? "");
+    } else {
+      this.recordHistory("failed");
+      this.cleanupSession("failed", "Broadcast failed for all recipients.", true);
+    }
+  }
+
+  private async maybeStartBroadcastPeerHandshake(bp: BroadcastPeerSession): Promise<void> {
+    if (bp.handshakeStarted || !bp.ctrlOpen || !bp.workerOpen || bp.dropped) return;
+    bp.handshakeStarted = true;
+    const allowStun = settingsStore.get().allowStun;
+    const check = await verifyCandidatePairs(bp.pcs, allowStun);
+    if (!check.ok || !check.badge) {
+      bp.dropped = true;
+      for (const pc of bp.pcs) pc.close();
+      this.worker?.postMessage({ type: "broadcast-peer-drop", peerId: bp.peer.deviceId });
+      this.markBroadcastRecipientStatus(bp.peer.deviceId, "failed");
+      this.finalizeBroadcastOverallIfReady();
+      return;
+    }
+    transferStore.update((s) => ({ ...s, pathBadge: s.pathBadge ?? check.badge }));
+
+    if (!bp.manifestSent && this.pendingBundle && this.pendingSendPlan && this.pendingSummary && this.activeTransferId !== null) {
+      bp.manifestSent = true;
+      const entries = this.pendingSendPlan.manifestEntries;
+      const totalChunks = Math.max(1, Math.ceil(entries.length / MANIFEST_CHUNK_SIZE));
+      for (let ci = 0; ci < totalChunks; ci++) {
+        bp.ctrlChannel?.send(
+          JSON.stringify({
+            t: "manifest",
+            transferId: this.activeTransferId,
+            isFolder: this.pendingBundle.isFolder,
+            rootName: this.pendingBundle.rootName,
+            totalBytes: this.pendingBundle.totalBytes,
+            blockSize: DEFAULT_BLOCK_SIZE,
+            totalBlocks: this.pendingSummary.totalBlocks,
+            entriesChunkIndex: ci,
+            entriesChunkTotal: totalChunks,
+            entries: entries.slice(ci * MANIFEST_CHUNK_SIZE, (ci + 1) * MANIFEST_CHUNK_SIZE),
+            ...(ci === 0 ? { packTotalBytes: this.pendingSendPlan.packTotalBytes } : {}),
+          }),
+        );
+      }
+    }
+
+    for (let idx = 0; idx < this.broadcastHashes.length; idx++) {
+      const hex = this.broadcastHashes[idx];
+      if (hex && !bp.sentBlockHashes.has(idx)) {
+        bp.sentBlockHashes.add(idx);
+        bp.ctrlChannel?.send(JSON.stringify({ t: "blockHash", blockIndex: idx, hashHex: hex }));
+      }
+    }
+  }
+
+  private async setupBroadcastPeerSender(bp: BroadcastPeerSession, transferId: number): Promise<void> {
+    const allowStun = settingsStore.get().allowStun;
+    const rtcCfg: RTCConfiguration = allowStun
+      ? { iceServers: [{ urls: "stun:stun.l.google.com:19302" }], iceCandidatePoolSize: 0 }
+      : { iceServers: [], iceCandidatePoolSize: 0 };
+
+    const dataChannels: RTCDataChannel[] = [];
+    for (let p = 0; p < bp.count; p++) {
+      const pc = new RTCPeerConnection(rtcCfg);
+      bp.pcs.push(pc);
+      pc.onicecandidate = (ev) => {
+        if (!ev.candidate || !bp.localSdpSent[p]) return;
+        this.signal.sendSignal(bp.peer.deviceId, {
+          kind: "rtcIce",
+          transferId,
+          pcIndex: p,
+          candidate: ev.candidate.toJSON() as Record<string, unknown>,
+        } satisfies PeerSignalPayload);
+      };
+
+      if (p === 0) {
+        const ctrl = pc.createDataChannel("ctrl", { ordered: true });
+        bp.ctrlChannel = ctrl;
+        ctrl.onopen = () => {
+          bp.ctrlOpen = true;
+          void this.maybeStartBroadcastPeerHandshake(bp);
+        };
+        ctrl.onmessage = (ctrlEv) => {
+          const parsed = parseCtrlMessage(String(ctrlEv.data));
+          if (!parsed || bp.dropped) return;
+          if (parsed.t === "recv-ready") {
+            if (!bp.recvReady) {
+              bp.recvReady = true;
+              const limits = bp.pcs
+                .map((c) => c.sctp?.maxMessageSize)
+                .filter((n): n is number => typeof n === "number" && n > 0);
+              const maxMsg = limits.length > 0 ? Math.min(...limits) : MAX_CHUNK_SIZE;
+              const cap = maxMsg < 64 * 1024 ? 16 * 1024 : Math.min(maxMsg, MAX_CHUNK_SIZE);
+              const pBytes = Math.max(4096, Math.min(DEFAULT_CHUNK_SIZE, cap) - FRAME_HEADER_LEN);
+              this.worker?.postMessage({
+                type: "broadcast-peer-ready",
+                peerId: bp.peer.deviceId,
+                payloadBytes: pBytes,
+              });
+            }
+          } else if (parsed.t === "credit") {
+            this.worker?.postMessage({
+              type: "broadcast-credit-grant",
+              peerId: bp.peer.deviceId,
+              grant: parsed.grant,
+            });
+          } else if (parsed.t === "recv-ack") {
+            bp.finished = true;
+            this.markBroadcastRecipientStatus(bp.peer.deviceId, "done", true);
+            transferStore.update((s) => ({
+              ...s,
+              rootHashHex: parsed.rootHashHex || s.rootHashHex,
+              broadcastRecipients: s.broadcastRecipients.map((r) =>
+                r.peerId === bp.peer.deviceId
+                  ? { ...r, status: "done", bytesTransferred: s.totalBytes, verifiedIntegrity: true }
+                  : r,
+              ),
+            }));
+            this.finalizeBroadcastOverallIfReady();
+          } else if (parsed.t === "error") {
+            bp.dropped = true;
+            this.worker?.postMessage({ type: "broadcast-peer-drop", peerId: bp.peer.deviceId });
+            this.markBroadcastRecipientStatus(bp.peer.deviceId, "failed");
+            this.finalizeBroadcastOverallIfReady();
+          }
+        };
+      }
+      dataChannels.push(pc.createDataChannel(`data-${p}`, { ordered: false }));
+    }
+
+    this.worker?.postMessage(
+      {
+        type: "attach-broadcast-peer-channels",
+        peerId: bp.peer.deviceId,
+        channels: dataChannels,
+      },
+      dataChannels as unknown as Transferable[],
+    );
+
+    await Promise.all(
+      bp.pcs.map(async (pc, p) => {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await gatherHostIce(pc, 120);
+        bp.localSdpSent[p] = true;
+        const offerSdp = pc.localDescription?.sdp ?? offer.sdp;
+        if (offerSdp) {
+          const fpSig = await signText(this.identity, extractSdpFingerprints(offerSdp));
+          this.signal.sendSignal(bp.peer.deviceId, {
+            kind: "rtcOffer",
+            transferId,
+            pcIndex: p,
+            sdp: `${offerSdp}a=x-se-sig:${fpSig}\r\n`,
+          } satisfies PeerSignalPayload);
+        }
+      }),
+    );
   }
 
   private cleanupSession(
@@ -1808,6 +2613,12 @@ export class WebRtcTransferManager {
     }
     this.fsaWritable = null;
     this.dirWriter = null;
+    for (const bp of this.broadcastPeers.values()) {
+      for (const pc of bp.pcs) pc.close();
+    }
+    this.broadcastPeers.clear();
+    this.broadcastProducerStarted = false;
+    this.broadcastHashes = [];
     for (const pc of this.pcs) pc.close();
     this.pcs = [];
     this.remoteDescSet = [];

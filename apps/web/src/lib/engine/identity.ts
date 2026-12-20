@@ -130,12 +130,15 @@ export async function verifyText(
   text: string,
   sigB64: string,
 ): Promise<boolean> {
-  if (!pubKeyJson) return true;
+  if (!pubKeyJson || !sigB64 || !text) return false;
   try {
     const parsed = JSON.parse(pubKeyJson) as {
       alg: "Ed25519" | "ECDSA";
       jwk: JsonWebKey;
     };
+    if (!parsed || !parsed.jwk || (parsed.alg !== "Ed25519" && parsed.alg !== "ECDSA")) {
+      return false;
+    }
     const importAlg =
       parsed.alg === "Ed25519"
         ? { name: "Ed25519" }
@@ -151,6 +154,30 @@ export async function verifyText(
   } catch {
     return false;
   }
+}
+
+export async function generateEphemeralIdentity(
+  forceEcdsaFallback = false,
+): Promise<DeviceIdentity> {
+  const deviceId = randomDeviceId();
+  let pair: { alg: "Ed25519" | "ECDSA"; publicKey: CryptoKey; privateKey: CryptoKey };
+  if (forceEcdsaFallback) {
+    const kp = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["sign", "verify"],
+    );
+    pair = { alg: "ECDSA", publicKey: kp.publicKey, privateKey: kp.privateKey };
+  } else {
+    pair = await generateSigningPair();
+  }
+  const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  return {
+    deviceId,
+    pubKey: JSON.stringify({ alg: pair.alg, jwk }),
+    alg: pair.alg,
+    privateKey: pair.privateKey,
+  };
 }
 
 export function extractSdpFingerprints(sdp: string): string {
