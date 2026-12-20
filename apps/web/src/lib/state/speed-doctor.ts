@@ -69,7 +69,7 @@ export function diagnoseSpeed(input: SpeedDoctorInput): SpeedDoctorDiagnosis | n
       code: "isolation",
       title: "Local peer connection blocked",
       message:
-        "Your network may be isolating devices (guest network or AP/client isolation) or blocking local discovery. Move both devices to the main Wi-Fi, or turn off isolation in your router.",
+        "Your network may be isolating devices (guest network or AP/client isolation) or blocking local discovery. Move both devices to the main Wi-Fi, or turn off isolation in your router. On a phone hotspot or Windows PC, set the Wi-Fi profile to Private, try Allow STUN in Settings, or use USB tethering.",
       metrics,
     };
   }

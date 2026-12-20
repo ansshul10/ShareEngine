@@ -18,6 +18,7 @@ import {
   MAX_CHUNK_SIZE,
 } from "./frame.js";
 import { LazyBlake3Pool } from "./hash-pool.js";
+import { classifyCandidatePairs, type SelectedCandidatePairInfo } from "./ice-policy.js";
 import { extractSdpFingerprints, signText, verifyText, type DeviceIdentity } from "./identity.js";
 import { buildSendPlan, readPackSlice, type SendPlan } from "./pack.js";
 import {
@@ -66,7 +67,8 @@ import { isTransferActive, transitionTransfer } from "$lib/state/transfer-machin
 
 export { sanitizeFileName };
 
-const CONNECT_TIMEOUT_MS = 3000;
+const CONNECT_TIMEOUT_MS = 6500;
+const DEFAULT_ICE_GATHER_MS = 450;
 const PROBE_THRESHOLD_BYTES = 4 * 1024 * 1024;
 const PROBE_STEP_DURATION_MS = 250;
 const MANIFEST_CHUNK_SIZE = 64;
@@ -1151,9 +1153,9 @@ export class WebRtcTransferManager {
 
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
-        await gatherHostIce(pc, 120);
-        this.localSdpSent[msg.pcIndex] = true;
+        await gatherHostIce(pc);
         const answerSdp = pc.localDescription?.sdp ?? answer.sdp;
+        this.localSdpSent[msg.pcIndex] = true;
         if (answerSdp) {
           if (msg.pcIndex === 0 && this.activeTransferId === msg.transferId) {
             const dtlsSas = await deriveSasWords(
@@ -1873,9 +1875,9 @@ export class WebRtcTransferManager {
       this.pcs.map(async (pc, p) => {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
-        await gatherHostIce(pc, 120);
-        this.localSdpSent[p] = true;
+        await gatherHostIce(pc);
         const offerSdp = pc.localDescription?.sdp ?? offer.sdp;
+        this.localSdpSent[p] = true;
         if (offerSdp) {
           const fpSig = await signText(this.identity, extractSdpFingerprints(offerSdp));
           this.signal.sendSignal(peer.deviceId, {
@@ -2078,9 +2080,9 @@ export class WebRtcTransferManager {
         this.pcs.map(async (pc, p) => {
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
-          await gatherHostIce(pc, 120);
-          this.localSdpSent[p] = true;
+          await gatherHostIce(pc);
           const offerSdp = pc.localDescription?.sdp ?? offer.sdp;
+          this.localSdpSent[p] = true;
           if (offerSdp) {
             const fpSig = await signText(this.identity, extractSdpFingerprints(offerSdp));
             this.signal.sendSignal(lab.peer.deviceId, {
@@ -2579,9 +2581,9 @@ export class WebRtcTransferManager {
       bp.pcs.map(async (pc, p) => {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
-        await gatherHostIce(pc, 120);
-        bp.localSdpSent[p] = true;
+        await gatherHostIce(pc);
         const offerSdp = pc.localDescription?.sdp ?? offer.sdp;
+        bp.localSdpSent[p] = true;
         if (offerSdp) {
           const fpSig = await signText(this.identity, extractSdpFingerprints(offerSdp));
           this.signal.sendSignal(bp.peer.deviceId, {
@@ -2737,18 +2739,14 @@ async function verifyCandidatePairs(
   badge: "Verified on your network" | "Router NAT path" | null;
 }> {
   const deadline = performance.now() + 2500;
-  let lastHadCandidate = false;
+  let lastHadPair = false;
   while (performance.now() <= deadline) {
-    let sawNone = false;
-    let allHost = true;
-    let anySrflx = false;
-    let anyPrflx = false;
-    let anyRelay = false;
+    const selectedInfos: SelectedCandidatePairInfo[] = [];
 
     for (const pc of pcs) {
       const stats = await pc.getStats();
       let selectedPairId: string | undefined;
-      const candidates = new Map<string, { candidateType?: string }>();
+      const candidates = new Map<string, { candidateType?: string; ip?: string; address?: string }>();
       const pairs: Array<{
         id: string;
         state?: string;
@@ -2762,7 +2760,12 @@ async function verifyCandidatePairs(
           const t = rep as unknown as { selectedCandidatePairId?: string };
           if (t.selectedCandidatePairId) selectedPairId = t.selectedCandidatePairId;
         } else if (rep.type === "local-candidate" || rep.type === "remote-candidate") {
-          const c = rep as unknown as { id: string; candidateType?: string };
+          const c = rep as unknown as {
+            id: string;
+            candidateType?: string;
+            ip?: string;
+            address?: string;
+          };
           candidates.set(c.id, c);
         } else if (rep.type === "candidate-pair") {
           pairs.push(
@@ -2783,30 +2786,31 @@ async function verifyCandidatePairs(
         pairs.find((p) => p.state === "succeeded");
 
       if (!pair || !pair.localCandidateId || !pair.remoteCandidateId) {
-        sawNone = true;
-        allHost = false;
+        selectedInfos.push({});
         continue;
       }
 
-      const lType = candidates.get(pair.localCandidateId)?.candidateType ?? "unknown";
-      const rType = candidates.get(pair.remoteCandidateId)?.candidateType ?? "unknown";
-      if (lType === "relay" || rType === "relay") anyRelay = true;
-      if (lType === "srflx" || rType === "srflx") anySrflx = true;
-      if (lType === "prflx" || rType === "prflx") anyPrflx = true;
-      if (lType !== "host" || rType !== "host") allHost = false;
+      const lc = candidates.get(pair.localCandidateId);
+      const rc = candidates.get(pair.remoteCandidateId);
+      selectedInfos.push({
+        localType: lc?.candidateType ?? "unknown",
+        remoteType: rc?.candidateType ?? "unknown",
+        localIp: lc?.ip ?? lc?.address,
+        remoteIp: rc?.ip ?? rc?.address,
+      });
     }
 
-    if (anyRelay) return { ok: false, reason: "non-host", badge: null };
-    if (anySrflx && !allowStun) return { ok: false, reason: "non-host", badge: null };
-    if (allHost) return { ok: true, badge: "Verified on your network" };
-    if (!sawNone && !anyPrflx) {
-      if (allowStun && anySrflx) return { ok: true, badge: "Router NAT path" };
+    lastHadPair = selectedInfos.some((p) => Boolean(p.localType && p.remoteType));
+    const verdict = classifyCandidatePairs(selectedInfos, allowStun);
+    if (verdict.ok) {
+      return { ok: true, badge: verdict.badge };
+    }
+    if (verdict.reason === "non-host") {
       return { ok: false, reason: "non-host", badge: null };
     }
-    lastHadCandidate = !sawNone;
     await new Promise((r) => setTimeout(r, 25));
   }
-  return { ok: false, reason: lastHadCandidate ? "non-host" : "timeout", badge: null };
+  return { ok: false, reason: lastHadPair ? "non-host" : "timeout", badge: null };
 }
 
 function splitSdpSignature(rawSdp: string): { cleanSdp: string; sig: string | null } {
@@ -2827,7 +2831,10 @@ function findKnownPeer(deviceId: string): PeerInfo | undefined {
   return peersStore.get().find((p) => p.deviceId === deviceId);
 }
 
-async function gatherHostIce(pc: RTCPeerConnection, timeoutMs = 120): Promise<void> {
+async function gatherHostIce(
+  pc: RTCPeerConnection,
+  timeoutMs = DEFAULT_ICE_GATHER_MS,
+): Promise<void> {
   if (pc.iceGatheringState === "complete") return;
   await new Promise<void>((resolve) => {
     let settled = false;
