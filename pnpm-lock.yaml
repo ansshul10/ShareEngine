@@ -45,6 +45,15 @@ importers:
         specifier: ^8.18.1
         version: 8.23.4
 
+  apps/extension:
+    devDependencies:
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+      vite:
+        specifier: ^6.2.0
+        version: 6.4.6(@types/node@22.20.8)
+
   apps/web:
     dependencies:
       '@bokuweb/zstd-wasm':

@@ -1,5 +1,6 @@
 packages:
   - "apps/web"
+  - "apps/extension"
   - "bench/webrtc-lab"
   - "bench/disk-lab/web"
 

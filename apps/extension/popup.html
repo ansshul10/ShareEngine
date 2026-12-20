@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ShareEngine — Send to LAN</title>
+    <link rel="stylesheet" href="./src/popup.css" />
+  </head>
+  <body>
+    <main class="ext-shell">
+      <header class="ext-header">
+        <div class="ext-brand">
+          <svg width="26" height="26" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="18" fill="#F86939" />
+            <path
+              d="M36 13 L18 30.5 H35 Z"
+              fill="#F5F4EB"
+              stroke="#F5F4EB"
+              stroke-width="2"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M28 51 L46 33.5 H29 Z"
+              fill="#F5F4EB"
+              stroke="#F5F4EB"
+              stroke-width="2"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <div>
+            <strong class="ext-title">ShareEngine</strong>
+            <span class="ext-sub">LAN Bridge · MV3</span>
+          </div>
+        </div>
+        <button id="theme-btn" type="button" class="ext-pill-btn ext-pill-muted" aria-label="Toggle theme">
+          Light
+        </button>
+      </header>
+
+      <section class="ext-card" aria-label="Quick Beam">
+        <div class="ext-row-between">
+          <span class="ext-kicker">Quick Beam</span>
+          <button id="beam-page-btn" type="button" class="ext-pill-btn ext-pill-muted">
+            Current Tab
+          </button>
+        </div>
+        <textarea
+          id="snippet-input"
+          class="ext-textarea"
+          rows="3"
+          placeholder="Paste text, link, or click Current Tab…"
+        ></textarea>
+        <div class="ext-actions">
+          <button id="paste-btn" type="button" class="ext-pill-btn ext-pill-muted">
+            Paste Clipboard
+          </button>
+          <button id="open-tab-btn" type="button" class="ext-pill-btn ext-pill-accent">
+            Send in Web Tab
+          </button>
+        </div>
+      </section>
+
+      <section class="ext-card" aria-label="Local Turbo & Nearby Devices">
+        <div class="ext-row-between">
+          <div>
+            <span class="ext-kicker">Turbo Helper (127.0.0.1)</span>
+            <p id="turbo-status" class="ext-status-text">Checking loopback…</p>
+          </div>
+          <button id="connect-turbo-btn" type="button" class="ext-pill-btn ext-pill-muted">
+            Connect
+          </button>
+        </div>
+        <div id="device-list" class="ext-device-list" aria-live="polite"></div>
+      </section>
+
+      <section class="ext-card" aria-label="Web App Origin">
+        <label class="ext-kicker" for="origin-input">ShareEngine Origin</label>
+        <div class="ext-origin-row">
+          <input
+            id="origin-input"
+            type="url"
+            class="ext-input"
+            placeholder="https://shareengine.pages.dev"
+          />
+          <button id="save-origin-btn" type="button" class="ext-pill-btn ext-pill-muted">
+            Save
+          </button>
+        </div>
+      </section>
+
+      <p id="feedback" class="ext-feedback" role="status" aria-live="polite"></p>
+    </main>
+
+    <script type="module" src="./src/popup.ts"></script>
+  </body>
+</html>
+

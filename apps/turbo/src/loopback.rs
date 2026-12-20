@@ -117,6 +117,24 @@ pub fn build_allowed_origins(extra: &[String]) -> HashSet<String> {
     set
 }
 
+/// Validates browser extension origins (`chrome-extension://<32-char>` / `moz-extension://<uuid>`)
+/// so local unpacked or store extensions can request explicit tray consent cleanly without opening `*`.
+#[must_use]
+pub fn is_valid_extension_origin(origin: &str) -> bool {
+    if let Some(id) = origin.strip_prefix("chrome-extension://") {
+        return id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() && b <= b'p' || b.is_ascii_digit());
+    }
+    if let Some(uuid) = origin.strip_prefix("moz-extension://") {
+        return uuid.len() >= 16
+            && uuid.len() <= 64
+            && uuid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    }
+    false
+}
+
 /// Validates that `Host` is strictly `127.0.0.1` or `localhost` (with optional `:port`).
 #[must_use]
 pub fn is_valid_loopback_host(raw_host: &str) -> bool {
@@ -193,6 +211,7 @@ async fn security_middleware(
 
     if let Some(ref origin) = origin_header
         && !state.allowed_origins.contains(origin)
+        && !is_valid_extension_origin(origin)
     {
         return with_corp(
             (StatusCode::FORBIDDEN, "Origin not in ShareEngine allowlist").into_response(),
@@ -303,7 +322,7 @@ async fn handle_session(
     Json(body): Json<TurboSessionRequest>,
 ) -> Response {
     let req_origin = body.origin.trim().trim_end_matches('/').to_string();
-    if !state.allowed_origins.contains(&req_origin) {
+    if !state.allowed_origins.contains(&req_origin) && !is_valid_extension_origin(&req_origin) {
         return (StatusCode::FORBIDDEN, "Origin disallowed").into_response();
     }
     if let Some(hdr_origin) = headers

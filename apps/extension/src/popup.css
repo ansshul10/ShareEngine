@@ -1,0 +1,231 @@
+:root,
+:root[data-theme="dark"] {
+  --bg: #111111;
+  --surface: #171717;
+  --surface-2: #1f1f1f;
+  --ink: #f5f4eb;
+  --ink-2: #b9b8ae;
+  --accent: #f86939;
+  --on-accent: #111111;
+  --hairline: rgba(245, 244, 235, 0.12);
+  --shadow-soft: 4px 4px 12px rgba(0, 0, 0, 0.55), -3px -3px 10px rgba(255, 255, 255, 0.035);
+  --shadow-in: inset 2px 2px 6px rgba(0, 0, 0, 0.65), inset -2px -2px 5px rgba(255, 255, 255, 0.04);
+}
+
+:root[data-theme="light"] {
+  --bg: #f5f4eb;
+  --surface: #f9f8f1;
+  --surface-2: #ecebe1;
+  --ink: #111111;
+  --ink-2: #4f4e48;
+  --accent: #f86939;
+  --on-accent: #111111;
+  --hairline: rgba(17, 17, 17, 0.12);
+  --shadow-soft: 4px 4px 12px rgba(139, 134, 110, 0.22), -3px -3px 10px rgba(255, 255, 255, 0.85);
+  --shadow-in: inset 2px 2px 5px rgba(139, 134, 110, 0.26), inset -2px -2px 5px rgba(255, 255, 255, 0.85);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 348px;
+  min-height: 410px;
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.ext-shell {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ext-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ext-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ext-title {
+  display: block;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.ext-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.ext-card {
+  background-color: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 22px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@supports (corner-shape: squircle) {
+  .ext-card,
+  .ext-device-btn,
+  .ext-textarea,
+  .ext-input {
+    corner-shape: squircle;
+  }
+}
+
+.ext-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ext-kicker {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-2);
+}
+
+.ext-status-text {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.ext-textarea,
+.ext-input {
+  width: 100%;
+  background-color: var(--surface-2);
+  color: var(--ink);
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  padding: 9px 12px;
+  font: inherit;
+  box-shadow: var(--shadow-in);
+  resize: vertical;
+}
+
+.ext-origin-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ext-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.ext-pill-btn {
+  border-radius: 9999px;
+  border: 1px solid var(--hairline);
+  padding: 8px 14px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 120ms ease, filter 120ms ease;
+}
+
+.ext-pill-btn:active {
+  transform: scale(0.97);
+}
+
+.ext-pill-btn:focus-visible,
+.ext-device-btn:focus-visible,
+.ext-textarea:focus-visible,
+.ext-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--ink);
+}
+
+.ext-pill-muted {
+  background-color: var(--surface-2);
+  color: var(--ink);
+  box-shadow: var(--shadow-soft);
+}
+
+.ext-pill-accent {
+  background-color: var(--accent);
+  color: var(--on-accent);
+  border-color: rgba(17, 17, 17, 0.16);
+  box-shadow: var(--shadow-soft);
+}
+
+.ext-pill-accent:hover {
+  filter: brightness(1.06);
+}
+
+.ext-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ext-device-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background-color: var(--surface-2);
+  color: var(--ink);
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  padding: 9px 12px;
+  font: inherit;
+  cursor: pointer;
+  box-shadow: var(--shadow-soft);
+}
+
+.ext-device-btn:hover {
+  border-color: rgba(248, 105, 57, 0.5);
+}
+
+.ext-device-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  background-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.ext-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.ext-feedback {
+  margin: 0;
+  min-height: 16px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+

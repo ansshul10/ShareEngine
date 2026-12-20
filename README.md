@@ -19,8 +19,9 @@ shareengine/
     se-wasm/               # Pure-Rust BLAKE3 wasm32-unknown-unknown kernel (no C glue)
   apps/
     signal/                # Rust axum/tokio WebSocket signaling server + tools/loadtest
-    turbo/                 # Rust Turbo agent (Multi-TCP+TLS/QUIC, mDNS, tray + loopback API, packaging/)
+    turbo/                 # Rust Turbo agent (Multi-TCP+TLS/QUIC, mDNS, tray + loopback API, LAN HTTP/HTTPS)
     web/                   # Svelte 5 + Vite + TS PWA (strict Desktop/Mobile split, /lab, /how-it-works, SW)
+    extension/             # Manifest V3 browser extension (dist/chrome + dist/firefox)
   fuzz/                    # libFuzzer targets + adversarial seed corpus (cargo +nightly fuzz)
   bench/
     webrtc-lab/            # Browser WebRTC DataChannel matrix lab (loopback + LAN HTTPS)
@@ -84,6 +85,20 @@ WebRTC host candidate discovery and File System Access / OPFS APIs require a **S
    SE_DEV_TLS_CERT=cert.pem SE_DEV_TLS_KEY=key.pem pnpm --filter @shareengine/web dev -- --host 0.0.0.0
    ```
 4. Open `https://<YOUR_LAN_IP>:5173` on both devices on the same Wi-Fi network.
+
+---
+
+## Browser Extension (`apps/extension` — Chrome, Edge & Firefox)
+
+Build both Manifest V3 bundles (`dist/chrome` and `dist/firefox`) using only minimal permissions (`activeTab`, `contextMenus`, `storage` — zero broad host permissions):
+
+```bash
+pnpm --filter @shareengine/extension build
+```
+
+- **Chrome / Microsoft Edge:** Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select `apps/extension/dist/chrome`.
+- **Firefox:** Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…**, and select `apps/extension/dist/firefox/manifest.json`.
+- **Usage:** Right-click selected text, links, images, or pages (`Send to ShareEngine`) or click the toolbar icon to beam via the open ShareEngine tab (`#se-ext=` fragment, `focus-existing`) or directly through the local Turbo agent (`127.0.0.1:47821–47830` with tray approval).
 
 ---
 

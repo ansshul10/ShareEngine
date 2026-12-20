@@ -102,8 +102,55 @@ async function consumeSharedTargetDraft(): Promise<void> {
   });
 }
 
+function sanitizeExtText(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length && out.length < 65536; i++) {
+    const c = raw.charCodeAt(i);
+    if ((c <= 0x1f && c !== 0x09 && c !== 0x0a && c !== 0x0d) || c === 0x7f) continue;
+    out += raw[i];
+  }
+  return out.trim();
+}
+
+function consumeExtensionFragmentDraft(): void {
+  if (typeof window === "undefined") return;
+  const hash = window.location.hash || "";
+  if (!hash.startsWith("#se-ext=")) return;
+  try {
+    const b64url = hash.slice("#se-ext=".length);
+    const b64 = b64url.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (b64url.length % 4)) % 4);
+    const json = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+    const parsed = JSON.parse(json) as { text?: string; url?: string };
+    let safeUrl: string | undefined;
+    if (typeof parsed.url === "string") {
+      try {
+        const u = new URL(parsed.url);
+        if (u.protocol === "http:" || u.protocol === "https:") {
+          safeUrl = u.toString();
+        }
+      } catch {
+        // ignore invalid url
+      }
+    }
+    const safeText = typeof parsed.text === "string" ? sanitizeExtText(parsed.text) : undefined;
+    if (safeUrl || safeText) {
+      sharedDraftFilesStore.set({
+        files: [],
+        ...(safeText ? { text: safeText } : {}),
+        ...(safeUrl ? { url: safeUrl } : {}),
+      });
+    }
+  } catch {
+    // ignore malformed fragment
+  } finally {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
+}
+
 export function initPwa(): void {
   void consumeSharedTargetDraft();
+  consumeExtensionFragmentDraft();
+  window.addEventListener("hashchange", consumeExtensionFragmentDraft);
 
   window.addEventListener("beforeinstallprompt", (ev) => {
     ev.preventDefault();
@@ -117,9 +164,10 @@ export function initPwa(): void {
 
   if (!("serviceWorker" in navigator)) return;
 
+  const hadController = Boolean(navigator.serviceWorker.controller);
   let refreshing = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (refreshing) return;
+    if (!hadController || refreshing) return;
     refreshing = true;
     window.location.reload();
   });

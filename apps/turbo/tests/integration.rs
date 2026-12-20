@@ -100,6 +100,27 @@ async fn loopback_enforces_host_origin_corp_bearer_and_sse() {
     assert!(lower_pre.contains(&format!("access-control-allow-origin: {allowed}")));
     assert!(lower_pre.contains("access-control-allow-private-network: true"));
 
+    // 3b) Browser extension origins: syntactically valid extension ID passes CORS preflight
+    //     while malformed IDs stay 403 and headless POST /v1/session stays 403 unless consented.
+    let valid_ext = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+    let ext_preflight = raw_http_request(
+        addr,
+        &format!(
+            "OPTIONS /v1/hello HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {valid_ext}\r\nAccess-Control-Request-Method: GET\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(ext_preflight.starts_with("HTTP/1.1 204"), "{ext_preflight}");
+
+    let bad_ext = raw_http_request(
+        addr,
+        &format!(
+            "OPTIONS /v1/hello HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: chrome-extension://shortbad\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(bad_ext.starts_with("HTTP/1.1 403"), "{bad_ext}");
+
     // 4) Unauthenticated GET /v1/hello hides downloadDir; protected /v1/devices returns 401
     let hello_raw = raw_http_request(
         addr,

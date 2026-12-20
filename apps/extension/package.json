@@ -1,0 +1,16 @@
+{
+  "name": "@shareengine/extension",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build.mjs",
+    "build:chrome": "vite build --mode chrome && node scripts/finalize-manifest.mjs chrome",
+    "build:firefox": "vite build --mode firefox && node scripts/finalize-manifest.mjs firefox"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
