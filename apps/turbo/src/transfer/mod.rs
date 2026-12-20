@@ -1239,8 +1239,16 @@ impl TransferCoordinator {
 
                     let completed_buf = {
                         let mut guard = slot.lock().await;
-                        guard.buf[local_off..local_off + raw_slice.len()]
-                            .copy_from_slice(raw_slice);
+                        let Some(end_off) = local_off.checked_add(raw_slice.len()) else {
+                            anyhow::bail!("chunk offset overflow in block {b_idx}");
+                        };
+                        if end_off > desc.byte_len || end_off > guard.buf.len() {
+                            anyhow::bail!(
+                                "chunk range {local_off}..{end_off} exceeds block {b_idx} size {}",
+                                desc.byte_len
+                            );
+                        }
+                        guard.buf[local_off..end_off].copy_from_slice(raw_slice);
                         guard.received += raw_slice.len();
                         if guard.received >= desc.byte_len {
                             Some(std::mem::take(&mut guard.buf))
@@ -1704,6 +1712,22 @@ impl<R: AsyncRead + Unpin> CancelSafeCtrlReader<R> {
         self.payload_pos = 0;
         Ok(parsed)
     }
+}
+
+/// Validates and decodes one length-prefixed Turbo control frame (used by runtime & fuzz targets).
+pub fn parse_length_prefixed_control_frame(raw: &[u8]) -> Result<()> {
+    if raw.len() < 4 {
+        anyhow::bail!("control frame shorter than 4-byte length prefix");
+    }
+    let len = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    if len == 0 || len > MAX_CTRL_FRAME_BYTES {
+        anyhow::bail!("control frame {len} out of bounds (1..={MAX_CTRL_FRAME_BYTES})");
+    }
+    let body = raw
+        .get(4..4 + len)
+        .ok_or_else(|| anyhow!("control frame body truncated"))?;
+    let _: ControlWireMsg = serde_json::from_slice(body)?;
+    Ok(())
 }
 
 async fn read_ctrl_msg<R: AsyncRead + Unpin>(reader: &mut R) -> Result<ControlWireMsg> {

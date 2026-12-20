@@ -1,0 +1,37 @@
+[package]
+name = "shareengine-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1.0"
+se-core = { path = "../crates/se-core" }
+se-proto = { path = "../crates/se-proto" }
+turbo = { path = "../apps/turbo" }
+
+[[bin]]
+name = "fuzz_frame_header"
+path = "fuzz_targets/fuzz_frame_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_signal_proto"
+path = "fuzz_targets/fuzz_signal_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sanitize_and_pack"
+path = "fuzz_targets/fuzz_sanitize_and_pack.rs"
+test = false
+doc = false
+bench = false
+

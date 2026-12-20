@@ -1,10 +1,12 @@
 [workspace]
 resolver = "2"
+exclude = ["fuzz"]
 members = [
     "crates/se-core",
     "crates/se-proto",
     "crates/se-wasm",
     "apps/signal",
+    "apps/signal/tools/loadtest",
     "apps/turbo",
     "bench/quic-lab",
     "bench/disk-lab/native",

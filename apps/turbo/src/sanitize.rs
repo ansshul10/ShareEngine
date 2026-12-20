@@ -88,6 +88,22 @@ pub fn sanitize_file_name(raw: &str) -> String {
         .unwrap_or_else(|| "received-file".to_string())
 }
 
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    let mut end = s.len().min(max_bytes);
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn truncate_utf8_suffix(s: &str, max_bytes: usize) -> &str {
+    let mut start = s.len().saturating_sub(max_bytes);
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    &s[start..]
+}
+
 /// Sanitises an untrusted relative bundle/folder path into a safe destination under `root`.
 #[must_use]
 pub fn sanitize_relative_path(raw: &str, fallback_name: &str) -> String {
@@ -102,9 +118,9 @@ pub fn sanitize_relative_path(raw: &str, fallback_name: &str) -> String {
         joined
     } else {
         let fb = sanitize_file_name(fallback_name);
-        let suffix_len = fb.len().min(23);
-        let prefix = &joined[..joined.len().min(1000)];
-        format!("{prefix}_{}", &fb[fb.len() - suffix_len..])
+        let prefix = truncate_utf8_prefix(&joined, 1000);
+        let suffix = truncate_utf8_suffix(&fb, 23);
+        format!("{prefix}_{suffix}")
     }
 }
 
@@ -135,5 +151,15 @@ mod tests {
         );
         assert_eq!(sanitize_file_name("../../evil/.."), "received-file");
         assert_eq!(sanitize_relative_path("/etc/\x07passwd", "x"), "etc/passwd");
+    }
+
+    #[test]
+    fn handles_long_multibyte_utf8_paths_without_panicking() {
+        let long_seg = "🚀".repeat(49); // 196 bytes each
+        let deep = vec![long_seg; 7].join("/");
+        let fallback = "é".repeat(30); // 60 bytes multi-byte UTF-8
+        let safe = sanitize_relative_path(&deep, &fallback);
+        assert!(!safe.is_empty());
+        assert!(safe.len() <= 1024);
     }
 }
