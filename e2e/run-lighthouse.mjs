@@ -10,8 +10,8 @@ const rootDir = path.resolve(__dirname, "..");
 const webDir = path.join(rootDir, "apps/web");
 const reportOut = path.join(rootDir, "e2e/lighthouse-summary.json");
 
-const SIGNAL_PORT = 8787;
-const WEB_PORT = 4176;
+const SIGNAL_PORT = 8799;
+const WEB_PORT = 4179;
 
 async function waitForHttp(url, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
@@ -60,6 +60,13 @@ async function runAudit(url, port, formFactor) {
     lcpMs: Math.round(audits["largest-contentful-paint"]?.numericValue ?? 0),
     cls: audits["cumulative-layout-shift"]?.numericValue ?? 0,
   };
+  if (scores.bestPractices < 98) {
+    const failingBp = (categories["best-practices"]?.auditRefs ?? [])
+      .map((ref) => audits[ref.id])
+      .filter((a) => a && a.score !== null && a.score < 1)
+      .map((a) => ({ id: a.id, title: a.title, items: a.details?.items?.slice(0, 5) ?? [] }));
+    console.error(`Best Practices failures (${formFactor}):`, JSON.stringify(failingBp, null, 2));
+  }
 
   // Verify zero third-party network requests
   const networkItems = audits["network-requests"]?.details?.items ?? [];
@@ -108,7 +115,7 @@ async function main() {
     { cwd: webDir, stdio: "ignore" },
   );
 
-  const debugPort = 9229;
+  const debugPort = 9231;
   const chrome = await chromium.launch({
     channel: "chrome",
     headless: true,
@@ -121,7 +128,7 @@ async function main() {
       waitForHttp(`http://127.0.0.1:${WEB_PORT}/`, 30000),
     ]);
 
-    const url = `http://127.0.0.1:${WEB_PORT}/`;
+    const url = `http://127.0.0.1:${WEB_PORT}/?signal=ws://127.0.0.1:${SIGNAL_PORT}/ws`;
     const mobile = await runAudit(url, debugPort, "mobile");
     const desktop = await runAudit(url, debugPort, "desktop");
     const summary = { mobile, desktop };

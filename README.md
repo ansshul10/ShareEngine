@@ -2,7 +2,7 @@
 
 **LAN-only file, folder, text, and link transfer — built to saturate your local network.**
 
-> **Phase 1 Status:** Core Web-mode MVP (`apps/web`), Rust signaling server (`apps/signal`), shared wire protocol (`crates/se-proto`), and Cloudflare/Oracle deployment configs (`infra/`). All speed claims and defaults are backed by Phase 0 loopback measurements in [bench/results/REPORT.md](bench/results/REPORT.md); LAN hardware tests are ready via `pnpm bench:lan` (`pending-lan-run`).
+> **Phase 2 Status:** Engine Depth + PWA + Speed Lab complete (`apps/web`, `apps/signal`, `crates/se-core`, `crates/se-proto`, `crates/se-wasm`, `infra/`). Includes `4 MiB` `BLAKE3` WASM block integrity, receiver credit flow control (`16`-block window), folder & `8 MiB` small-file packing with synchronous `showDirectoryPicker` / store-only `ZIP64` OPFS fallback, adaptive `zstd` WASM compression, IndexedDB bitmap resume, `N ∈ {1,2,4,8}` Speed Probe + Link Efficiency % + `/lab` JSON export, full Speed Doctor rules, and PWA manifest/Service Worker (`share_target` & offline shell). All speed claims and defaults are backed by Phase 0 loopback measurements in [bench/results/REPORT.md](bench/results/REPORT.md); LAN hardware tests remain `pending-lan-run` via `pnpm bench:lan`.
 
 ---
 
@@ -15,16 +15,17 @@ shareengine/
   crates/
     se-core/               # Binary framing header, block size constants, BLAKE3 helpers
     se-proto/              # Wire protocol types (serde + ts-rs -> apps/web/src/lib/proto)
+    se-wasm/               # Pure-Rust BLAKE3 wasm32-unknown-unknown kernel (no C glue)
   apps/
     signal/                # Rust axum/tokio WebSocket signaling server (HMAC rooms)
-    web/                   # Svelte 5 + Vite + TS web app (strict Desktop/Mobile split)
+    web/                   # Svelte 5 + Vite + TS PWA (strict Desktop/Mobile split, /lab, SW)
   bench/
     webrtc-lab/            # Browser WebRTC DataChannel matrix lab (loopback + LAN HTTPS)
     quic-lab/              # Rust QUIC (quinn) vs Multi-TCP+TLS (rustls) benchmark
     disk-lab/              # Native Rust + Browser OPFS/FSA disk & hashing benchmarks
     scripts/               # Single-command LAN coordinator & SVG/REPORT.md generator
     results/               # Saved CSV/JSON benchmark outputs, charts/, and REPORT.md
-  e2e/                     # Playwright E2E tests (1 GB transfer, decline, cancel, theme screenshots)
+  e2e/                     # Playwright E2E tests (phase1 + phase2: 1 GB BLAKE3, resume, folder, 5k files, /lab)
   infra/
     cloudflare/            # Cloudflare Pages _headers, _redirects, wrangler.toml
     oracle/                # Oracle Cloud VM setup.sh, systemd unit, Caddyfile, CF firewall refresh, deploy.sh

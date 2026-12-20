@@ -95,3 +95,36 @@ Every non-trivial technical choice made where the specification leaves options o
 - **Context:** Section 11.1 targets `LCP < 1.0 s` alongside `Perf >= 95`, `A11y >= 98`, `BP >= 98`, `SEO >= 95`, `CLS < 0.02`, strict CSP `style-src 'self'` (Section 11.3, forbidding unhashed inline `<style>`), and self-hosted `Inter` + `Bebas Neue` `.woff2` fonts (Section 10.4). Empirical measurement under Lighthouse `lighthouse:default` simulated Slow 4G (`150 ms` RTT, `1.6 Mbps`, `4x CPU`) established that even with zero JavaScript (`<script>` removed), static HTML + external `style-src 'self'` CSS + self-hosted `.woff2` hits a `1362–1514 ms` LCP floor (`~459 ms` synthetic TTFB + CSS RTT + font RTT), whereas Desktop (`desktopConfig`) measures `< 500 ms`.
 - **Decision:** Keep strict `style-src 'self'` and self-hosted `Inter` + `Bebas Neue` intact rather than adding inline `<style>`/CSS hashes or dropping brand typography; enforce `Perf >= 95`, `A11y >= 98`, `BP >= 98`, `SEO >= 95`, `CLS < 0.02`, and zero third-party requests across both Mobile and Desktop, enforce `LCP < 1000 ms` on Desktop, and report the measured simulated Mobile Slow-4G LCP transparently until/unless SSR/early-hints CSS tuning is evaluated in a later phase.
 - **Consequence:** Security headers and typography match Sections 10.4 and 11.3 verbatim while Lighthouse CI reports `Perf >= 99` (`CLS < 0.002`) on Mobile and `Perf = 100` (`LCP < 500 ms`, `CLS = 0`) on Desktop, with the Mobile simulated Slow-4G `LCP` (`~1.5–1.9 s`) documented as a known physical floor under current CSP constraints.
+
+---
+
+## ADR-0010: Pure-Rust `crates/se-wasm` BLAKE3 Kernel + `SharedArrayBuffer` Worker Pool
+- **Date:** 2026-12-20
+- **Context:** Section 6.4/6.5 specifies per-block `BLAKE3` (`4 MiB` blocks) off the main thread, using `crossOriginIsolated` + `SharedArrayBuffer` with a single-thread/single-worker fallback, compiled without violating strict CSP (`script-src 'self' 'wasm-unsafe-eval'`). On Windows development environments, LLVM/Clang/`emcc` toolchains required by `wasm-bindgen`/C-based WASM builds may not be installed, whereas Rust's `wasm32-unknown-unknown` target is available out of the box.
+- **Options:**
+  1. Require C/clang toolchains or `wasm-bindgen-cli` to compile a JS-glued `blake3` package.
+  2. Author a self-contained pure-Rust `wasm32-unknown-unknown` crate (`crates/se-wasm`) exposing minimal C-ABI functions (`se_alloc`, `se_dealloc`, `se_blake3_hash`) loaded directly via native `WebAssembly.instantiateStreaming` inside `LazyBlake3Pool`.
+- **Decision:** Option 2 — `crates/se-wasm` builds via `cargo build --release --target wasm32-unknown-unknown` (`24.51 KB`) into `apps/web/src/lib/wasm/se_wasm.wasm`, dynamically loaded by `LazyBlake3Pool` (`shared-sab-pool` when `crossOriginIsolated`, `single-worker` fallback otherwise).
+- **Consequence:** Zero C toolchain dependency on Windows, zero runtime JS glue overhead, lazy-loaded strictly off initial paint, and verified identical digests against `blake3` in `cargo test` and `vitest`.
+
+---
+
+## ADR-0011: Staged `@bokuweb/zstd-wasm` Asset & Client Signaling Rate Pacing
+- **Date:** 2026-12-20
+- **Context:** Section 6.8 requires lazy-loaded zstd level-1 sampling (`256 KiB`, `ratio < 0.80`, CPU throughput > link speed, auto-disabled above `~600 MB/s`). Meanwhile, `@bokuweb/zstd-wasm` restricts its `package.json` `"exports"` subpath map to `"."`, rejecting `?url` worker asset imports from nested paths, and scaling PeerConnections up to `N = 8` for multi-connection probing exceeds `apps/signal`'s `20 msg/s` per-socket burst if candidates are trickled separately alongside 8 SDP offers.
+- **Options:**
+  1. Vendor a custom C/Emscripten zstd build and relax signaling server limits.
+  2. Copy `@bokuweb/zstd-wasm/dist/web/zstd.wasm` into `apps/web/src/lib/wasm/zstd.wasm` during `build-wasm.mjs` for CSP-safe Worker loading, gather host ICE candidates up to `120 ms` directly into each SDP offer/answer (`gatherHostIce`), and keep a client-side `16` burst / `18/s` token bucket in `SignalingClient`.
+- **Decision:** Option 2 — preserve strict server abuse limits (`20 msg/s`) while consolidating ICE candidates into the SDP exchange and loading staged `zstd.wasm` lazily inside `io-worker.ts`.
+- **Consequence:** Multi-PeerConnection (`N = 8`) transfers and `/lab` probes negotiate in `~200–350 ms` without overflowing server rate limits, and `zstd.wasm` stays excluded from first-load JS bundles.
+
+---
+
+## ADR-0012: Virtual `8 MiB` Small-File Packs + Streaming Store-Only ZIP64 Fallback
+- **Date:** 2026-12-20
+- **Context:** Sections 6.7 and 6.10 require transferring folders with `50,000` small files and multi-GB datasets without exhausting browser RAM. Files `< 1 MiB` pack into virtual `8 MiB` `SEPK` streams on the fly (`pack.ts`), while browsers lacking `showDirectoryPicker()` (or automated contexts) must fall back to streaming a store-only ZIP64 file written into OPFS (`zip64.ts`).
+- **Options:**
+  1. Pack small files into an in-memory JS `Blob`/`ArrayBuffer` before transfer and zip in RAM on receive.
+  2. Build lazy slice descriptors (`VirtualPack`, `readPackSlice`) + chunked `64`-entry control manifests (`PackUnpackStream`), verified block-by-block with `BLAKE3` (`4 MiB`), streamed sequentially via `Zip64Writer` onto an OPFS `FileSystemSyncAccessHandle`.
+- **Decision:** Option 2 — zero-buffer streaming packing and ZIP64 archive emission backed by OPFS random-access positional writes.
+- **Consequence:** Memory remains bounded to the `16`-block (`64 MiB`) receiver credit window even across `5,000+` file packs and `1 GB+` transfers, with instant fallback to `showDirectoryPicker()` hierarchical writes where supported.
