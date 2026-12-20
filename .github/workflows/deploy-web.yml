@@ -14,7 +14,7 @@ on:
 jobs:
   deploy-pages:
     name: Build & deploy apps/web
-    if: ${{ vars.SHAREENGINE_DOMAIN != '' }}
+    if: ${{ vars.SHAREENGINE_DOMAIN != '' || vars.SHAREENGINE_SIGNAL_URL != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -35,14 +35,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build production web client
         env:
-          VITE_SIGNAL_URL: wss://signal.${{ vars.SHAREENGINE_DOMAIN }}/ws
+          SHAREENGINE_DOMAIN: ${{ vars.SHAREENGINE_DOMAIN }}
+          VITE_SIGNAL_URL: ${{ vars.SHAREENGINE_SIGNAL_URL || (vars.SHAREENGINE_DOMAIN != '' && format('wss://signal.{0}/ws', vars.SHAREENGINE_DOMAIN)) || 'wss://shareengine.duckdns.org/ws' }}
         run: |
           pnpm --filter @shareengine/web build
           pnpm --filter @shareengine/web check:budgets
-      - name: Render domain CSP headers & redirects
-        run: |
-          sed "s/{{DOMAIN}}/${{ vars.SHAREENGINE_DOMAIN }}/g" infra/cloudflare/_headers > apps/web/dist/_headers
-          cp infra/cloudflare/_redirects apps/web/dist/_redirects
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:

@@ -18,6 +18,9 @@ export function resolveSignalUrl(): string {
   if (host === "127.0.0.1" || host === "localhost" || /^\d+\.\d+\.\d+\.\d+$/.test(host)) {
     return `${proto}//${host}:8787/ws`;
   }
+  if (host === "shareengine.pages.dev" || host.endsWith(".pages.dev")) {
+    return "wss://shareengine.duckdns.org/ws";
+  }
   return `wss://signal.${host}/ws`;
 }
 
