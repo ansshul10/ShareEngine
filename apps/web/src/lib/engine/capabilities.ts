@@ -27,6 +27,8 @@ export function detectCapabilityMatrix(): CapabilityRow[] {
   const hasCryptoEd25519 =
     typeof crypto !== "undefined" && typeof crypto.subtle !== "undefined";
   const hasServiceWorker = "serviceWorker" in nav;
+  const isMobileUa =
+    typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 
   return [
     {
@@ -100,6 +102,15 @@ export function detectCapabilityMatrix(): CapabilityRow[] {
       chromeEdge: "Android + Desktop",
       firefox: "Standard PWA",
       safariIos: "Home Screen PWA",
+    },
+    {
+      id: "turbo-agent",
+      label: "Turbo desktop helper (127.0.0.1 loopback)",
+      detected: !isMobileUa,
+      detectedText: isMobileUa ? "Desktop only" : "Ready via explicit connect",
+      chromeEdge: "Yes (Local Network Access prompt)",
+      firefox: "Supported",
+      safariIos: "Not supported",
     },
   ];
 }

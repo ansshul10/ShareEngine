@@ -9,14 +9,18 @@
     type CollectedBundle,
   } from "$lib/engine/file-collector.js";
   import { formatBytes } from "$lib/state/format.js";
-  import type { PeerInfo } from "$lib/proto/index.js";
+  import type { PeerInfo, TurboPickMode } from "$lib/proto/index.js";
+  import { INITIAL_TURBO_VIEW, type TurboViewState } from "$lib/state/stores.js";
 
   interface Props {
     peers: PeerInfo[];
     initialBundle?: CollectedBundle | null;
     initialText?: string | null;
+    turbo?: TurboViewState;
     onSendFiles: (targets: PeerInfo[], bundle: CollectedBundle) => void;
     onSendText: (peer: PeerInfo, text: string) => void;
+    onSendTurboNative?: ((peer: PeerInfo, mode: TurboPickMode, paths?: string[]) => Promise<void>) | undefined;
+    onIngestTurboFiles?: ((peer: PeerInfo, files: File[]) => Promise<void>) | undefined;
     onClose: () => void;
   }
 
@@ -24,12 +28,30 @@
     peers,
     initialBundle = null,
     initialText = null,
+    turbo = INITIAL_TURBO_VIEW,
     onSendFiles,
     onSendText,
+    onSendTurboNative,
+    onIngestTurboFiles,
     onClose,
   }: Props = $props();
 
   const isBroadcast = $derived(peers.length > 1);
+  const targetSupportsTurbo = $derived(
+    !isBroadcast &&
+      turbo.status === "connected" &&
+      Boolean(
+        peers[0]?.caps.turbo ||
+          turbo.peers.some((tp) => tp.deviceId === peers[0]?.deviceId),
+      ),
+  );
+  let transportChoice = $state<"turbo" | "web">("web");
+  let transportChosenByUser = $state(false);
+  $effect.pre(() => {
+    if (!transportChosenByUser) {
+      transportChoice = targetSupportsTurbo ? "turbo" : "web";
+    }
+  });
   let mode = $state<"files" | "text">("files");
   let pickedBundle = $state<CollectedBundle | null>(null);
   let textDraft = $state("");
@@ -121,13 +143,33 @@
         <p style="margin:4px 0 0;font-size:14px;color:var(--ink-2);">
           {isBroadcast
             ? peers.map((p) => p.name).join(", ")
-            : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E encrypted`}
+            : transportChoice === "turbo" && targetSupportsTurbo
+              ? `${peers[0]?.browser ?? "Desktop"} · Native Turbo (mTLS / QUIC)`
+              : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E encrypted`}
         </p>
       </div>
       <NeumorphicButton variant="icon" ariaLabel="Close send dialog" onclick={onClose}>
         ✕
       </NeumorphicButton>
     </div>
+
+    {#if targetSupportsTurbo && mode === "files"}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+        <span style="font-size:14px;font-weight:500;">Transfer Engine</span>
+        <SegmentedToggle
+          value={transportChoice}
+          ariaLabel="Transfer mode selection"
+          options={[
+            { value: "turbo", label: "Turbo Native" },
+            { value: "web", label: "WebRTC" },
+          ]}
+          onchange={(v) => {
+            transportChosenByUser = true;
+            transportChoice = v as "turbo" | "web";
+          }}
+        />
+      </div>
+    {/if}
 
     {#if !isBroadcast}
       <div>
@@ -187,6 +229,38 @@
               Choose folder
             </NeumorphicButton>
           </div>
+        {:else if transportChoice === "turbo" && targetSupportsTurbo && peers[0]}
+          <span style="font-size:16px;font-weight:500;">Pick with native Turbo (zero browser copy) or drop a file</span>
+          <span style="font-size:14px;color:var(--ink-2);">
+            Turbo reads straight from disk over Multi-TCP+TLS / QUIC with parallel BLAKE3 verification.
+          </span>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+            <NeumorphicButton
+              variant="secondary"
+              testId="turbo-native-files-btn"
+              onclick={() => {
+                const targetPeer = peers[0]!;
+                onClose();
+                void onSendTurboNative?.(targetPeer, "files");
+              }}
+            >
+              Pick files via Turbo…
+            </NeumorphicButton>
+            <NeumorphicButton
+              variant="secondary"
+              testId="turbo-native-folder-btn"
+              onclick={() => {
+                const targetPeer = peers[0]!;
+                onClose();
+                void onSendTurboNative?.(targetPeer, "folder");
+              }}
+            >
+              Pick folder via Turbo…
+            </NeumorphicButton>
+            <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
+              Drop / Stage from browser
+            </NeumorphicButton>
+          </div>
         {:else}
           <span style="font-size:16px;font-weight:500;">Drop files or a folder here, or pick from disk</span>
           <span style="font-size:14px;color:var(--ink-2);">Speed is measured live once accepted.</span>
@@ -232,11 +306,18 @@
           if (mode === "text" && peers[0] && textDraft.trim()) {
             onSendText(peers[0], textDraft);
           } else if (activeBundle) {
-            onSendFiles(peers, activeBundle);
+            if (transportChoice === "turbo" && targetSupportsTurbo && peers[0] && onIngestTurboFiles) {
+              const targetPeer = peers[0];
+              const files = activeBundle.entries.map((e) => e.file);
+              onClose();
+              void onIngestTurboFiles(targetPeer, files);
+            } else {
+              onSendFiles(peers, activeBundle);
+            }
           }
         }}
       >
-        Send
+        {transportChoice === "turbo" && targetSupportsTurbo && mode === "files" ? "Send via Turbo" : "Send"}
       </NeumorphicButton>
     </div>
   </div>

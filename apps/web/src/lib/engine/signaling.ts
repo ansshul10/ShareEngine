@@ -1,4 +1,4 @@
-import type { ClientMessage, PeerInfo, ServerMessage } from "$lib/proto/index.js";
+import type { ClientMessage, PeerInfo, ServerMessage, TurboCaps } from "$lib/proto/index.js";
 import { PROTOCOL_VERSION } from "./frame.js";
 import { detectBrowserName, detectDeviceKind, type DeviceIdentity } from "./identity.js";
 import { peersStore, settingsStore, signalStateStore } from "$lib/state/stores.js";
@@ -34,6 +34,7 @@ export class SignalingClient {
   private backoffMs = 1000;
   private closed = false;
   private pendingJoinCode: string | null = null;
+  private turboCaps: TurboCaps | null = null;
 
   constructor(identity: DeviceIdentity) {
     this.identity = identity;
@@ -60,7 +61,7 @@ export class SignalingClient {
         name: settings.deviceName,
         kind: detectDeviceKind(),
         browser: detectBrowserName(),
-        caps: { web: true },
+        caps: this.turboCaps ? { web: true, turbo: this.turboCaps } : { web: true },
         pubKey: this.identity.pubKey,
       });
 
@@ -202,6 +203,11 @@ export class SignalingClient {
     }
   }
 
+  setTurboCaps(caps: TurboCaps | null): void {
+    this.turboCaps = caps;
+    this.resendHello();
+  }
+
   resendHello(): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       const settings = settingsStore.get();
@@ -212,7 +218,7 @@ export class SignalingClient {
         name: settings.deviceName,
         kind: detectDeviceKind(),
         browser: detectBrowserName(),
-        caps: { web: true },
+        caps: this.turboCaps ? { web: true, turbo: this.turboCaps } : { web: true },
         pubKey: this.identity.pubKey,
       });
     }

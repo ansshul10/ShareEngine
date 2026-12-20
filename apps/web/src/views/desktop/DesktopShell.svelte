@@ -3,20 +3,23 @@
   import LogoSvg from "../../components/shared/LogoSvg.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import DesktopHome from "./DesktopHome.svelte";
+  import { attachFocusTrap } from "$lib/a11y/focus-trap.js";
   import type { CollectedBundle } from "$lib/engine/file-collector.js";
   import type { ProbeStepMeasurement } from "$lib/engine/probe.js";
   import type { PwaState } from "$lib/engine/pwa.js";
   import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
   import type { ParsedRoute } from "$lib/router.js";
-  import type { PeerInfo } from "$lib/proto/index.js";
-  import type {
-    ActiveTransferView,
-    HistoryEntry,
-    PendingPairingPrompt,
-    SettingsState,
-    SignalConnectionState,
-    ThemeChoice,
+  import type { PeerInfo, TurboPickMode, TurboSettingsPatch } from "$lib/proto/index.js";
+  import {
+    INITIAL_TURBO_VIEW,
+    type ActiveTransferView,
+    type HistoryEntry,
+    type PendingPairingPrompt,
+    type SettingsState,
+    type SignalConnectionState,
+    type ThemeChoice,
+    type TurboViewState,
   } from "$lib/state/stores.js";
 
   interface Props {
@@ -32,6 +35,7 @@
     settings: SettingsState;
     theme: ThemeChoice;
     pwaState: PwaState;
+    turbo?: TurboViewState;
     onNavigate: (path: string) => void;
     onCycleTheme: () => void;
     onChangeTheme: (choice: ThemeChoice) => void;
@@ -67,6 +71,12 @@
     onApplySwUpdate: () => void;
     onInstallPwa: () => void;
     onDismissPwaInstall: () => void;
+    onConnectTurbo?: (explicitPorts?: number[]) => Promise<void>;
+    onDisconnectTurbo?: () => Promise<void>;
+    onSendTurboNative?: (peer: PeerInfo, mode: TurboPickMode, paths?: string[]) => Promise<void>;
+    onIngestTurboFiles?: (peer: PeerInfo, files: File[]) => Promise<void>;
+    onOpenTurboFolder?: () => Promise<void>;
+    onUpdateTurboSettings?: (patch: TurboSettingsPatch) => Promise<void>;
   }
 
   const {
@@ -82,6 +92,7 @@
     settings,
     theme,
     pwaState,
+    turbo = INITIAL_TURBO_VIEW,
     onNavigate,
     onCycleTheme,
     onChangeTheme,
@@ -113,11 +124,18 @@
     onApplySwUpdate,
     onInstallPwa,
     onDismissPwaInstall,
+    onConnectTurbo,
+    onDisconnectTurbo,
+    onSendTurboNative,
+    onIngestTurboFiles,
+    onOpenTurboFolder,
+    onUpdateTurboSettings,
   }: Props = $props();
 
   let modalPeers = $state<PeerInfo[] | null>(null);
   let modalInitialBundle = $state<CollectedBundle | null>(null);
   let modalInitialText = $state<string | null>(null);
+  let showTurboModal = $state(false);
 
   const showTransferPanel = $derived(
     transfer.status !== "idle" && !(transfer.direction === "receive" && transfer.status === "offered"),
@@ -213,6 +231,15 @@
       </nav>
 
       <div class="dt-nav-right">
+        <button
+          type="button"
+          class="se-badge"
+          style="cursor:pointer;min-height:44px;padding:6px 14px;"
+          data-testid="nav-turbo-btn"
+          onclick={() => (showTurboModal = true)}
+        >
+          {turbo.status === "connected" ? "Turbo · Connected" : "Connect Turbo"}
+        </button>
         <span class="se-badge" role="status">
           {signalState.connected
             ? `On your network · ${peers.length} ${peers.length === 1 ? "device" : "devices"}`
@@ -241,6 +268,7 @@
           onCancel={onCancelTransfer}
           onReset={onResetTransfer}
           onMarkVerified={onMarkTransferPeerVerified}
+          {onOpenTurboFolder}
         />
       {/await}
     {/if}
@@ -253,6 +281,7 @@
         {transfer}
         {resumable}
         {sharedDraft}
+        {turbo}
         unit={settings.unit}
         onSelectPeer={(peer) => void openModalWithSharedDraft([peer])}
         onSelectBroadcastPeers={(targets) => void openModalWithSharedDraft(targets)}
@@ -283,6 +312,7 @@
           {history}
           {settings}
           {theme}
+          {turbo}
           {onNavigate}
           onSelectPeer={(peer) => {
             modalPeers = [peer];
@@ -300,6 +330,9 @@
           {onChangeTheme}
           {onUpdateSettings}
           {onClearHistory}
+          {onConnectTurbo}
+          {onDisconnectTurbo}
+          {onUpdateTurboSettings}
         />
       {/await}
     {/if}
@@ -352,6 +385,9 @@
       peers={modalPeers}
       initialBundle={modalInitialBundle}
       initialText={modalInitialText}
+      {turbo}
+      {onSendTurboNative}
+      {onIngestTurboFiles}
       onSendFiles={(targets, bundle) => {
         modalPeers = null;
         modalInitialBundle = null;
@@ -395,6 +431,71 @@
       onReject={onRejectPairing}
     />
   {/await}
+{/if}
+
+{#if showTurboModal}
+  <div class="dt-backdrop" role="presentation">
+    <div
+      class="dt-modal modal-card"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="turbo-connect-title"
+      {@attach attachFocusTrap({ onEscape: () => (showTurboModal = false) })}
+    >
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+        <h2 id="turbo-connect-title" style="margin:0;font-size:24px;font-weight:500;">
+          Connect to Turbo app on this computer
+        </h2>
+        <NeumorphicButton variant="icon" ariaLabel="Close Turbo dialog" onclick={() => (showTurboModal = false)}>
+          ✕
+        </NeumorphicButton>
+      </div>
+      <p style="margin:0;color:var(--ink-2);font-size:15px;">
+        ShareEngine needs to talk to the native Turbo helper app running on <code>127.0.0.1</code> to unlock Multi-TCP+TLS / QUIC speeds beyond browser limits. No background loopback requests run until you click Connect.
+      </p>
+      {#if turbo.status === "connected"}
+        <div
+          style="padding:16px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);font-size:14px;"
+          data-testid="turbo-connected-box"
+        >
+          <strong>Connected</strong> · <code>127.0.0.1:{turbo.port}</code> ({turbo.eventChannel?.toUpperCase() ?? "WS"}) · Transport: <code>{turbo.transport === "quic" ? "QUIC" : "Multi-TCP+TLS"}</code>
+        </div>
+      {:else if turbo.error}
+        <div
+          style="padding:16px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);font-size:14px;"
+          data-testid="turbo-error-box"
+        >
+          <strong>{turbo.status === "denied" ? "Local Network Access blocked" : "Turbo helper unreachable"}</strong>
+          <p style="margin:6px 0 0;color:var(--ink-2);">{turbo.error}</p>
+          <p style="margin:6px 0 0;color:var(--ink-3);font-size:13px;">
+            If blocked in Chrome, click the tune/lock icon in the address bar → Site Settings → Local network access → Allow, then retry.
+          </p>
+        </div>
+      {/if}
+      <div class="dt-actions-row">
+        {#if turbo.status === "connected"}
+          <NeumorphicButton variant="secondary" onclick={() => void onDisconnectTurbo?.()}>
+            Disconnect
+          </NeumorphicButton>
+          <NeumorphicButton variant="primary" onclick={() => (showTurboModal = false)}>
+            Done
+          </NeumorphicButton>
+        {:else}
+          <NeumorphicButton variant="secondary" onclick={() => (showTurboModal = false)}>
+            Cancel
+          </NeumorphicButton>
+          <NeumorphicButton
+            variant="primary"
+            disabled={turbo.status === "connecting"}
+            testId="turbo-connect-confirm-btn"
+            onclick={() => void onConnectTurbo?.()}
+          >
+            {turbo.status === "connecting" ? "Connecting…" : turbo.status === "denied" || turbo.status === "unavailable" ? "Retry Connect" : "Connect to Turbo"}
+          </NeumorphicButton>
+        {/if}
+      </div>
+    </div>
+  </div>
 {/if}
 
 {#if pwaState.updateAvailable}

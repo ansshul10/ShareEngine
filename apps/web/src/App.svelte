@@ -7,7 +7,7 @@
   import type { PwaState } from "$lib/engine/pwa.js";
   import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
-  import type { PeerInfo } from "$lib/proto/index.js";
+  import type { PeerInfo, TurboPickMode, TurboSettingsPatch } from "$lib/proto/index.js";
   import {
     applyTheme,
     clearHistory,
@@ -22,10 +22,12 @@
     themeStore,
     transferStore,
     trustedDevicesStore,
+    turboStore,
     updateSettings,
     type PendingPairingPrompt,
     type SettingsState,
     type ThemeChoice,
+    type TurboViewState,
   } from "$lib/state/stores.js";
 
   interface ShellProps {
@@ -41,6 +43,7 @@
     settings: SettingsState;
     theme: ThemeChoice;
     pwaState: PwaState;
+    turbo?: TurboViewState;
     onNavigate: (path: string) => void;
     onCycleTheme: () => void;
     onChangeTheme: (choice: ThemeChoice) => void;
@@ -76,6 +79,12 @@
     onApplySwUpdate: () => void;
     onInstallPwa: () => void;
     onDismissPwaInstall: () => void;
+    onConnectTurbo?: (explicitPorts?: number[]) => Promise<void>;
+    onDisconnectTurbo?: () => Promise<void>;
+    onSendTurboNative?: (peer: PeerInfo, mode: TurboPickMode, paths?: string[]) => Promise<void>;
+    onIngestTurboFiles?: (peer: PeerInfo, files: File[]) => Promise<void>;
+    onOpenTurboFolder?: () => Promise<void>;
+    onUpdateTurboSettings?: (patch: TurboSettingsPatch) => Promise<void>;
   }
 
   const { initialShell = null }: { initialShell?: Component<ShellProps> | null } = $props();
@@ -96,6 +105,7 @@
   let sharedDraft = $state(sharedDraftFilesStore.get());
   let settings = $state(settingsStore.get());
   let theme = $state(themeStore.get());
+  let turbo = $state(turboStore.get());
   let pwaState = $state<PwaState>({ updateAvailable: false, canPromptInstall: false });
 
   let session: AppSession | null = null;
@@ -139,6 +149,7 @@
       sharedDraftFilesStore.subscribe((v) => (sharedDraft = v)),
       settingsStore.subscribe((v) => (settings = v)),
       themeStore.subscribe((v) => (theme = v)),
+      turboStore.subscribe((v) => (turbo = v)),
     ];
 
     void refreshHistoryStore();
@@ -197,6 +208,7 @@
     {settings}
     {theme}
     {pwaState}
+    {turbo}
     onNavigate={(p) => router?.navigate(p)}
     onCycleTheme={cycleTheme}
     onChangeTheme={(c) => applyTheme(c)}
@@ -219,12 +231,31 @@
       void ensureSession().then((s) => s.sendBroadcastBundle(targets, bundle));
     }}
     onAcceptTransfer={(pickerPromise) => {
+      if (transfer.mode === "turbo" && transfer.transferId !== null) {
+        const tid = transfer.transferId;
+        void ensureSession().then((s) => s.respondTurboOffer(tid, true));
+        return;
+      }
       void session?.acceptTransfer(pickerPromise);
     }}
-    onDeclineTransfer={() => session?.declineTransfer()}
+    onDeclineTransfer={() => {
+      if (transfer.mode === "turbo" && transfer.transferId !== null) {
+        const tid = transfer.transferId;
+        void ensureSession().then((s) => s.respondTurboOffer(tid, false));
+        return;
+      }
+      session?.declineTransfer();
+    }}
     onPauseTransfer={() => session?.pauseTransfer()}
     onResumeTransfer={() => session?.resumeTransfer()}
-    onCancelTransfer={() => session?.cancelTransfer()}
+    onCancelTransfer={() => {
+      if (transfer.mode === "turbo" && transfer.transferId !== null) {
+        const tid = transfer.transferId;
+        void ensureSession().then((s) => s.cancelTurboTransfer(tid));
+        return;
+      }
+      session?.cancelTransfer();
+    }}
     onResetTransfer={() => session?.resetTransfer()}
     onPrepareResume={async (record) => {
       const s = await ensureSession();
@@ -273,5 +304,29 @@
     onApplySwUpdate={() => pwaModule?.applyServiceWorkerUpdate()}
     onInstallPwa={() => void pwaModule?.triggerPwaInstall()}
     onDismissPwaInstall={() => pwaModule?.dismissPwaInstall()}
+    onConnectTurbo={async (explicitPorts) => {
+      const s = await ensureSession();
+      await s.connectTurbo(explicitPorts);
+    }}
+    onDisconnectTurbo={async () => {
+      const s = await ensureSession();
+      await s.disconnectTurbo();
+    }}
+    onSendTurboNative={async (peer, mode, paths) => {
+      const s = await ensureSession();
+      await s.sendTurboNative(peer, mode, paths);
+    }}
+    onIngestTurboFiles={async (peer, files) => {
+      const s = await ensureSession();
+      await s.ingestTurboFiles(peer, files);
+    }}
+    onOpenTurboFolder={async () => {
+      const s = await ensureSession();
+      await s.openTurboFolder(transfer.transferId ?? undefined, transfer.turboSavePath ?? undefined);
+    }}
+    onUpdateTurboSettings={async (patch) => {
+      const s = await ensureSession();
+      await s.updateTurboSettings(patch);
+    }}
   />
 {/if}

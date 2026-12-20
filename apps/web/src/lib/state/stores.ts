@@ -1,4 +1,4 @@
-import type { PeerInfo, TransferFileMeta, TransferManifestSummary } from "$lib/proto/index.js";
+import type { PeerInfo, TransferFileMeta, TransferManifestSummary, TurboPeerInfo } from "$lib/proto/index.js";
 import type { CompressionSetting } from "$lib/engine/compression.js";
 import {
   appendHistoryToIdb,
@@ -213,9 +213,57 @@ export interface BroadcastRecipientView {
   verifiedIntegrity: boolean;
 }
 
+export interface TurboIncomingOfferView {
+  transferId: number;
+  senderDeviceId: string;
+  senderName: string;
+  rootName: string;
+  entryCount: number;
+  totalBytes: number;
+  sasWords: string[];
+  verified: boolean;
+  autoAccepted: boolean;
+}
+
+export interface TurboViewState {
+  status: "disconnected" | "connecting" | "connected" | "denied" | "unavailable";
+  port: number | null;
+  deviceId: string | null;
+  deviceName: string | null;
+  certFp: string | null;
+  transport: "tcpTls" | "quic" | null;
+  startAtLogin: boolean;
+  downloadDir: string;
+  peers: TurboPeerInfo[];
+  eventChannel: "ws" | "sse" | null;
+  error: string | null;
+  incomingOffer: TurboIncomingOfferView | null;
+}
+
+export const INITIAL_TURBO_VIEW: TurboViewState = {
+  status: "disconnected",
+  port: null,
+  deviceId: null,
+  deviceName: null,
+  certFp: null,
+  transport: null,
+  startAtLogin: false,
+  downloadDir: "",
+  peers: [],
+  eventChannel: null,
+  error: null,
+  incomingOffer: null,
+};
+
+export const turboStore = createStore<TurboViewState>(INITIAL_TURBO_VIEW);
+
 export interface ActiveTransferView {
   transferId: number | null;
   status: TransferStatus;
+  mode: "web" | "turbo";
+  turboTransport: "tcpTls" | "quic" | null;
+  turboStreams: number;
+  turboSavePath: string | null;
   direction: "send" | "receive" | null;
   offerKind: "bundle" | "text";
   peer: PeerInfo | null;
@@ -256,6 +304,10 @@ export interface ActiveTransferView {
 export const INITIAL_TRANSFER_VIEW: ActiveTransferView = {
   transferId: null,
   status: "idle",
+  mode: "web",
+  turboTransport: null,
+  turboStreams: 4,
+  turboSavePath: null,
   direction: null,
   offerKind: "bundle",
   peer: null,

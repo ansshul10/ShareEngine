@@ -16,6 +16,10 @@
   const { transfer, onAccept, onDecline }: Props = $props();
 
   function handleAcceptClick(): void {
+    if (transfer.mode === "turbo") {
+      onAccept(null);
+      return;
+    }
     // Section 15.2: invoke showDirectoryPicker / showSaveFilePicker synchronously before any await
     const win = window as PickerWindow;
     let pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null = null;
@@ -46,7 +50,11 @@
         Incoming {transfer.offerKind === "text" ? "text snippet" : transfer.manifest?.isFolder ? "folder" : "file"} from {transfer.peer?.name ?? "Nearby Device"}
       </h2>
       <div class="dt-badges" style="margin-top:8px;">
-        <Badge>Web</Badge>
+        {#if transfer.mode === "turbo"}
+          <Badge accent>Mode: Turbo</Badge>
+        {:else}
+          <Badge>Web</Badge>
+        {/if}
         {#if transfer.peerTrusted}
           <Badge accent>Trusted</Badge>
         {:else}

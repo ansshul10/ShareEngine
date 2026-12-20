@@ -12,6 +12,7 @@ describe("detectCapabilityMatrix", () => {
     expect(ids).toContain("device-crypto");
     expect(ids).toContain("clipboard");
     expect(ids).toContain("pwa-share");
+    expect(ids).toContain("turbo-agent");
   });
 });
 

@@ -11,8 +11,15 @@
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
   import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import type { RouteName } from "$lib/router.js";
-  import type { PeerInfo } from "$lib/proto/index.js";
-  import type { HistoryEntry, SettingsState, SignalConnectionState, ThemeChoice } from "$lib/state/stores.js";
+  import type { PeerInfo, TurboSettingsPatch, TurboTransportKind } from "$lib/proto/index.js";
+  import {
+    INITIAL_TURBO_VIEW,
+    type HistoryEntry,
+    type SettingsState,
+    type SignalConnectionState,
+    type ThemeChoice,
+    type TurboViewState,
+  } from "$lib/state/stores.js";
 
   interface Props {
     route: RouteName;
@@ -22,6 +29,7 @@
     history: HistoryEntry[];
     settings: SettingsState;
     theme: ThemeChoice;
+    turbo?: TurboViewState;
     onNavigate: (path: string) => void;
     onSelectPeer: (peer: PeerInfo) => void;
     onInitiatePairing: (peer: PeerInfo) => Promise<void>;
@@ -34,6 +42,9 @@
     onChangeTheme: (choice: ThemeChoice) => void;
     onUpdateSettings: (patch: Partial<SettingsState>) => void;
     onClearHistory: () => void;
+    onConnectTurbo?: ((explicitPorts?: number[]) => Promise<void>) | undefined;
+    onDisconnectTurbo?: (() => Promise<void>) | undefined;
+    onUpdateTurboSettings?: ((patch: TurboSettingsPatch) => Promise<void>) | undefined;
   }
 
   const {
@@ -44,6 +55,7 @@
     history,
     settings,
     theme,
+    turbo = INITIAL_TURBO_VIEW,
     onNavigate,
     onSelectPeer,
     onInitiatePairing,
@@ -56,6 +68,9 @@
     onChangeTheme,
     onUpdateSettings,
     onClearHistory,
+    onConnectTurbo,
+    onDisconnectTurbo,
+    onUpdateTurboSettings,
   }: Props = $props();
 
   let draftName = $derived(settings.deviceName);
@@ -412,6 +427,70 @@
           onchange={(next) => onUpdateSettings({ allowStun: next })}
         />
       </div>
+    </div>
+
+    <div class="dt-accordion-row" id="turbo-settings">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;">
+        <div>
+          <div style="font-weight:500;">Turbo Desktop Helper App (127.0.0.1)</div>
+          <p style="margin:4px 0 0;font-size:14px;color:var(--ink-2);max-width:58ch;">
+            ShareEngine needs permission to talk to the Turbo app on this computer (<code>127.0.0.1</code>). No background loopback probe runs until you click Connect.
+          </p>
+          {#if turbo.status === "connected"}
+            <p class="tabular" style="margin:8px 0 0;font-size:13px;" data-testid="settings-turbo-status">
+              Connected on <code>127.0.0.1:{turbo.port}</code> ({turbo.eventChannel?.toUpperCase() ?? "WS"}) · Saved folder: <code>{turbo.downloadDir || "Downloads/ShareEngine"}</code>
+            </p>
+          {:else if turbo.error}
+            <p style="margin:8px 0 0;font-size:13px;color:var(--ink);font-weight:500;">
+              {turbo.error}
+            </p>
+          {/if}
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          {#if turbo.status === "connected"}
+            <NeumorphicButton variant="secondary" onclick={() => void onDisconnectTurbo?.()}>
+              Disconnect
+            </NeumorphicButton>
+            <NeumorphicButton
+              variant="secondary"
+              onclick={() => void onUpdateTurboSettings?.({ pickDownloadDir: true })}
+            >
+              Change folder…
+            </NeumorphicButton>
+          {:else}
+            <NeumorphicButton
+              variant="secondary"
+              disabled={turbo.status === "connecting"}
+              testId="settings-connect-turbo"
+              onclick={() => void onConnectTurbo?.()}
+            >
+              {turbo.status === "connecting" ? "Connecting…" : "Connect Turbo"}
+            </NeumorphicButton>
+          {/if}
+        </div>
+      </div>
+
+      {#if turbo.status === "connected"}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid var(--hairline);">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <span style="font-size:14px;font-weight:500;">Start Turbo at login</span>
+            <ToggleSwitch
+              checked={turbo.startAtLogin}
+              label="Start Turbo at login"
+              onchange={(next) => void onUpdateTurboSettings?.({ startAtLogin: next })}
+            />
+          </div>
+          <SegmentedToggle
+            value={turbo.transport ?? "tcpTls"}
+            ariaLabel="Turbo transport preference"
+            options={[
+              { value: "tcpTls", label: "Multi-TCP+TLS" },
+              { value: "quic", label: "QUIC fallback" },
+            ]}
+            onchange={(v) => void onUpdateTurboSettings?.({ transport: v as TurboTransportKind })}
+          />
+        </div>
+      {/if}
     </div>
 
     <div class="dt-accordion-row">

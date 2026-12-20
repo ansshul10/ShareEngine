@@ -6,6 +6,7 @@
     disabled?: boolean;
     type?: "button" | "submit";
     ariaLabel?: string;
+    testId?: string;
     onclick?: (ev: MouseEvent) => void;
     children: Snippet;
   }
@@ -15,6 +16,7 @@
     disabled = false,
     type = "button",
     ariaLabel,
+    testId,
     onclick,
     children,
   }: Props = $props();
@@ -29,6 +31,7 @@
       : "se-btn se-btn-secondary"}
   {disabled}
   aria-label={ariaLabel}
+  data-testid={testId}
   {onclick}
 >
   {@render children()}

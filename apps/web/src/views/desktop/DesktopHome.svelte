@@ -9,7 +9,12 @@
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
   import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
-  import type { ActiveTransferView, SignalConnectionState } from "$lib/state/stores.js";
+  import {
+    INITIAL_TURBO_VIEW,
+    type ActiveTransferView,
+    type SignalConnectionState,
+    type TurboViewState,
+  } from "$lib/state/stores.js";
 
   interface Props {
     peers: PeerInfo[];
@@ -18,6 +23,7 @@
     transfer: ActiveTransferView;
     resumable: ResumeTransferRecord[];
     sharedDraft: { files: File[]; text?: string; url?: string } | null;
+    turbo?: TurboViewState;
     unit: SpeedUnit;
     onSelectPeer: (peer: PeerInfo) => void;
     onSelectBroadcastPeers: (peers: PeerInfo[]) => void;
@@ -36,6 +42,7 @@
     transfer,
     resumable,
     sharedDraft,
+    turbo = INITIAL_TURBO_VIEW,
     unit,
     onSelectPeer,
     onSelectBroadcastPeers,
@@ -57,16 +64,48 @@
 
   const visiblePeers = $derived.by(() => {
     const map = new Map(trustedDevices.map((d) => [d.deviceId, d]));
-    return peers
+    const webPeers = peers
       .filter((p) => !map.get(p.deviceId)?.blocked)
       .map((p) => {
         const rec = map.get(p.deviceId);
+        const mdnsMatch = turbo.peers.find(
+          (tp) =>
+            tp.deviceId === p.deviceId ||
+            (p.caps.turbo?.certFp && tp.certFp.toLowerCase() === p.caps.turbo.certFp.toLowerCase()),
+        );
+        const mergedPeer: PeerInfo =
+          !p.caps.turbo && mdnsMatch
+            ? { ...p, caps: { ...p.caps, turbo: { port: mdnsMatch.port, certFp: mdnsMatch.certFp } } }
+            : p;
         return {
-          peer: rec?.nickname ? { ...p, name: rec.nickname } : p,
-          verified: Boolean(rec?.verified),
-          autoAccept: Boolean(rec?.autoAccept),
+          peer: rec?.nickname ? { ...mergedPeer, name: rec.nickname } : mergedPeer,
+          verified: Boolean(rec?.verified || mdnsMatch?.verified),
+          autoAccept: Boolean(rec?.autoAccept || mdnsMatch?.autoAccept),
         };
       });
+
+    const knownFps = new Set(
+      webPeers.map((w) => w.peer.caps.turbo?.certFp?.toLowerCase()).filter(Boolean),
+    );
+    const knownIds = new Set(webPeers.map((w) => w.peer.deviceId));
+    for (const tp of turbo.peers) {
+      if (tp.blocked || knownIds.has(tp.deviceId) || knownFps.has(tp.certFp.toLowerCase())) {
+        continue;
+      }
+      webPeers.push({
+        peer: {
+          deviceId: tp.deviceId,
+          name: tp.name,
+          kind: tp.kind,
+          browser: "Turbo Helper",
+          caps: { web: false, turbo: { port: tp.port, certFp: tp.certFp } },
+          pubKey: "",
+        },
+        verified: tp.verified,
+        autoAccept: tp.autoAccept,
+      });
+    }
+    return webPeers;
   });
 
   function toggleSelected(peerId: string): void {
@@ -213,7 +252,9 @@
               : "Drop files/folder or click to send"}
           </p>
           <div class="dt-badges">
-            <Badge>Web</Badge>
+            {#if item.peer.caps.web}
+              <Badge>Web</Badge>
+            {/if}
             {#if item.verified}
               <Badge accent>Trusted</Badge>
             {:else}
@@ -223,7 +264,7 @@
               <Badge>Auto-accept</Badge>
             {/if}
             {#if item.peer.caps.turbo}
-              <Badge accent>Turbo</Badge>
+              <Badge accent={turbo.status === "connected"}>Turbo</Badge>
             {/if}
           </div>
         </button>

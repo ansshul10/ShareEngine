@@ -1,4 +1,4 @@
-import type { PeerInfo } from "$lib/proto/index.js";
+import type { PeerInfo, TurboPickMode, TurboSettingsPatch } from "$lib/proto/index.js";
 import type { CollectedBundle } from "./file-collector.js";
 import { getOrCreateIdentity, type DeviceIdentity } from "./identity.js";
 import type { ProbeStepMeasurement } from "./probe.js";
@@ -41,6 +41,14 @@ export interface AppSession {
   createRoomCode: () => void;
   joinRoomCode: (code: string) => void;
   refreshDeviceName: () => void;
+  connectTurbo: (explicitPorts?: number[]) => Promise<void>;
+  disconnectTurbo: () => Promise<void>;
+  sendTurboNative: (peer: PeerInfo, mode: TurboPickMode, paths?: string[]) => Promise<void>;
+  ingestTurboFiles: (peer: PeerInfo, files: File[]) => Promise<void>;
+  respondTurboOffer: (transferId: number, accept: boolean) => Promise<void>;
+  cancelTurboTransfer: (transferId: number) => Promise<void>;
+  openTurboFolder: (transferId?: number, path?: string) => Promise<string>;
+  updateTurboSettings: (patch: TurboSettingsPatch) => Promise<void>;
 }
 
 export function getAppSession(): Promise<AppSession> {
@@ -83,6 +91,39 @@ export function getAppSession(): Promise<AppSession> {
       createRoomCode: () => signal.requestRoomCode(),
       joinRoomCode: (code) => signal.joinRoomCode(code),
       refreshDeviceName: () => signal.resendHello(),
+      connectTurbo: async (explicitPorts) => {
+        const mod = await import("./turbo-bridge.js");
+        mod.bindTurboSignaling(signal);
+        await mod.connectTurbo(explicitPorts);
+      },
+      disconnectTurbo: async () => {
+        const mod = await import("./turbo-bridge.js");
+        mod.disconnectTurbo();
+      },
+      sendTurboNative: async (peer, mode, paths) => {
+        const mod = await import("./turbo-bridge.js");
+        await mod.sendNativeViaTurbo(peer, mode, paths);
+      },
+      ingestTurboFiles: async (peer, files) => {
+        const mod = await import("./turbo-bridge.js");
+        await mod.ingestFilesViaTurbo(peer, files);
+      },
+      respondTurboOffer: async (transferId, accept) => {
+        const mod = await import("./turbo-bridge.js");
+        await mod.respondIncomingViaTurbo(transferId, accept);
+      },
+      cancelTurboTransfer: async (transferId) => {
+        const mod = await import("./turbo-bridge.js");
+        await mod.cancelActiveViaTurbo(transferId);
+      },
+      openTurboFolder: async (transferId, path) => {
+        const mod = await import("./turbo-bridge.js");
+        return await mod.openFolderViaTurbo(transferId, path);
+      },
+      updateTurboSettings: async (patch) => {
+        const mod = await import("./turbo-bridge.js");
+        await mod.updateSettingsViaTurbo(patch);
+      },
     };
   })();
   return bootPromise;

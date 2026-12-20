@@ -17,6 +17,7 @@
     onCancel: () => void;
     onReset: () => void;
     onMarkVerified: () => Promise<void>;
+    onOpenTurboFolder?: (() => Promise<void>) | undefined;
   }
 
   const {
@@ -28,6 +29,7 @@
     onCancel,
     onReset,
     onMarkVerified,
+    onOpenTurboFolder,
   }: Props = $props();
   let doctorOpen = $state(false);
   let copied = $state(false);
@@ -76,7 +78,13 @@
         {/if}
       </h2>
       <div class="dt-badges" style="margin-top:8px;">
-        <Badge>Web · {transfer.peerConnections} {transfer.peerConnections === 1 ? "connection" : "connections"}</Badge>
+        {#if transfer.mode === "turbo"}
+          <Badge accent>
+            Mode: Turbo · {transfer.turboTransport === "quic" ? "QUIC" : "Multi-TCP+TLS"} ({transfer.turboStreams} streams)
+          </Badge>
+        {:else}
+          <Badge>Web · {transfer.peerConnections} {transfer.peerConnections === 1 ? "connection" : "connections"}</Badge>
+        {/if}
         {#if transfer.peerTrusted}
           <Badge accent>Trusted</Badge>
         {:else}
@@ -216,14 +224,19 @@
 
   <div class="dt-actions-row">
     <div style="display:flex;gap:12px;flex-wrap:wrap;">
-      {#if transfer.status === "transferring"}
+      {#if transfer.status === "transferring" && transfer.mode !== "turbo"}
         <NeumorphicButton variant="secondary" onclick={onPause}>Pause</NeumorphicButton>
-      {:else if transfer.status === "paused"}
+      {:else if transfer.status === "paused" && transfer.mode !== "turbo"}
         <NeumorphicButton variant="primary" onclick={onResume}>Resume</NeumorphicButton>
       {/if}
       {#if isActive || transfer.status === "resumable"}
         <NeumorphicButton variant="secondary" onclick={onCancel}>Cancel</NeumorphicButton>
       {:else}
+        {#if transfer.mode === "turbo" && transfer.direction === "receive" && transfer.status === "done" && onOpenTurboFolder}
+          <NeumorphicButton variant="secondary" onclick={() => void onOpenTurboFolder()}>
+            Open folder
+          </NeumorphicButton>
+        {/if}
         {#if transfer.downloadUrl && transfer.downloadName}
           <a class="se-btn se-btn-secondary" href={transfer.downloadUrl} download={transfer.downloadName}>
             Save file
