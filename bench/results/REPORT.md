@@ -1,6 +1,6 @@
-# ShareEngine Phase 0 Benchmark Report
+# ShareEngine Benchmark Report (Phases 0–5)
 
-Generated: 2026-12-20T06:25:19.964Z
+Generated: 2026-12-20T10:49:11.061Z
 
 ## 1. Test Environment
 
@@ -18,6 +18,7 @@ Generated: 2026-12-20T06:25:19.964Z
 | Web mode LAN | ≥ 90% of browser-to-browser link ceiling | `pending-lan-run` | `pending-lan-run` |
 | Turbo mode loopback | ≥ 1,500 MB/s (1.5 GB/s) | PASS (6700.9 MB/s = 6.70 GB/s raw; 3057.2 MB/s hashed) | [quic-loopback.json](quic-loopback.json) |
 | Turbo mode Gigabit Ethernet / Wi-Fi | ≥ 112 MB/s GbE / ≥ 90% `iperf3` | `pending-lan-run` | `pending-lan-run` |
+| Signaling server concurrency (Section 5) | ≥ 5,000 concurrent sockets | PASS (5000 concurrent sockets, p50=19.1 ms) | [signal-loadtest.json](signal-loadtest.json) |
 
 ## 3. Lab 1 — WebRTC DataChannel Matrix (`webrtc-lab`)
 
@@ -135,14 +136,23 @@ Generated: 2026-12-20T06:25:19.964Z
 - **Turbo Default Transport (Windows baseline, pending LAN Wi-Fi/Ethernet verification):** **Multi-stream TCP+TLS (`tokio-rustls`) with QUIC runtime fallback** (QUIC best raw: **274.4 MB/s**, Multi-TCP+TLS best raw: **6700.9 MB/s**; final per-OS Wi-Fi vs Ethernet default confirmed via `pnpm bench:lan`).
 - **Block & Resume Unit:** **4 MiB** aligned block assembly + `BLAKE3(block)` verification (confirmed faster and lower flush penalty than 16–256 KiB positional writes in `disk-lab`).
 
----
-
 ## 7. Phase 4 Turbo Agent Loopback Verification (`shareengine-turbo bench-loopback`)
 
-Measured on **Windows 10.0.26300 x86_64** using the built `apps/turbo` Multi-TCP+TLS (`tokio-rustls`) pipeline (`1024 MiB`, `8` streams, saved in [turbo-loopback.json](turbo-loopback.json)):
+Measured on **windows x86_64** using `tcpTls` (`8` streams, `1024 MiB` framed stream, raw file [turbo-loopback.json](turbo-loopback.json)):
 
 | Pipeline Stage | Target | Measured Throughput | Elapsed | Verified |
 |---|---|---|---|---|
-| `apps/turbo` Multi-TCP+TLS framed stream (`1024 MiB`, `8` streams) | ≥ 1,500 MB/s (1.5 GB/s) | **3575.9 MB/s** (`3.58 GB/s`) | `286.4 ms` | PASS |
-| Full disk-to-disk `apps/turbo` agent (`512 MiB`, read + parallel `rayon` `BLAKE3` + preallocated write + `sync_all`) | Software not the bottleneck | **513.9 MB/s** | `996.4 ms` | `verifiedIntegrity: true` |
+| `apps/turbo` Multi-TCP+TLS framed stream | ≥ 1,500 MB/s (1.5 GB/s) | **3575.9 MB/s** (`3.58 GB/s`) | `286.4 ms` | PASS |
+| Full disk-to-disk `apps/turbo` agent (`rayon` BLAKE3 + preallocated writes + `sync_all`) | Software not the bottleneck | **513.9 MB/s** | `996.4 ms` | `verifiedIntegrity: true` |
+
+## 8. Phase 5 Signaling Scalability Load Test (`apps/signal/tools/loadtest`)
+
+Measured on **windows x86_64** in `in-process` mode (raw file [signal-loadtest.json](signal-loadtest.json)):
+
+| Metric | Measured Value |
+|---|---|
+| Connected / Peak Active WebSockets | **5000** / **5000** (`failedConnections: 0`) |
+| Connect Latency (p50 / p95 / p99 / max) | **19.1 ms** / 523.1 ms / 527.1 ms / 532.0 ms |
+| Server Relayed Signals / Client Received | **10,000** / 37,541 (`rateLimitedMessages: 0`) |
+| Aggregate Setup Rate / Message Rate | 377.6 conn/s / 3486.0 msg/s |
 

@@ -40,6 +40,7 @@ Individual labs can also be run directly:
 ```bash
 cargo run --release -p quic-lab -- loopback
 cargo run --release -p turbo -- bench-loopback --bytes-mib 1024 --streams 8 --out bench/results/turbo-loopback.json
+cargo run --release -p signal-loadtest -- --connections 5000 --batch-size 200 --room-size 10 --signals-per-conn 2 --hold-ms 1500 --out bench/results/signal-loadtest.json
 cargo run --release -p disk-lab
 pnpm --filter @shareengine/webrtc-lab bench:loopback
 pnpm --filter @shareengine/disk-lab-web bench:loopback

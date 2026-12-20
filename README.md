@@ -2,7 +2,7 @@
 
 **LAN-only file, folder, text, and link transfer — built to saturate your local network.**
 
-> **Phase 4 Status:** Turbo Mode complete (`apps/turbo`, `apps/web`, `apps/signal`, `crates/se-core`, `crates/se-proto`, `crates/se-wasm`, `infra/`). Adds the cross-platform Rust Turbo agent (`shareengine-turbo`: system tray + `--headless`, Multi-TCP+TLS default + QUIC fallback, `4 MiB` aligned disk pipeline + `rayon` BLAKE3 + adaptive `zstd` + kill/restart resume, mDNS `_shareengine._tcp` discovery, mutual TLS 1.3 cert pinning + 4-word SAS, and hardened `127.0.0.1:47821–47830` loopback HTTP/WS/SSE API with unsigned Windows/macOS/Linux installers & Linux `sysctl` tuning script) plus Desktop-only lazy-loaded Web UI LNA consent integration (`targetAddressSpace: 'loopback'`). All speed claims come strictly from saved benchmark outputs in [bench/results/](bench/results/) (`turbo-loopback.json` + Phase 0 baselines in [bench/results/REPORT.md](bench/results/REPORT.md)); two-device LAN runs remain `pending-lan-run` via `pnpm bench:lan`.
+> **Phase 5 Status (Launch Ready):** Security hardening, fuzzing, load verification, CI/CD, and documentation complete (`docs/THREAT_MODEL.md`, `docs/DEPLOY.md`, `docs/THIRD_PARTY.md`, `fuzz/`, `apps/signal/tools/loadtest`, `.github/workflows/`, `infra/ci/`). Every UI/documentation figure comes directly from verified benchmark outputs in [bench/results/](bench/results/) (`REPORT.md`, `turbo-loopback.json`, `signal-loadtest.json`); two-device LAN runs remain `pending-lan-run` via `pnpm bench:lan`.
 
 ---
 
@@ -11,25 +11,28 @@
 ```text
 shareengine/
   AGENTS.md                # Non-negotiables, product definition, speed targets
-  docs/                    # SPEC.md, DECISIONS.md, BENCHMARKS.md
+  docs/                    # SPEC.md, DECISIONS.md, THREAT_MODEL.md, DEPLOY.md, BENCHMARKS.md, THIRD_PARTY.md
+  .github/workflows/       # CI, Cloudflare Pages deploy, and tagged cross-OS Turbo release signing
   crates/
     se-core/               # Binary framing header, block size constants, BLAKE3 helpers
     se-proto/              # Wire protocol types (serde + ts-rs -> apps/web/src/lib/proto)
     se-wasm/               # Pure-Rust BLAKE3 wasm32-unknown-unknown kernel (no C glue)
   apps/
-    signal/                # Rust axum/tokio WebSocket signaling server (HMAC rooms)
+    signal/                # Rust axum/tokio WebSocket signaling server + tools/loadtest
     turbo/                 # Rust Turbo agent (Multi-TCP+TLS/QUIC, mDNS, tray + loopback API, packaging/)
-    web/                   # Svelte 5 + Vite + TS PWA (strict Desktop/Mobile split, /lab, SW, Desktop Turbo bridge)
+    web/                   # Svelte 5 + Vite + TS PWA (strict Desktop/Mobile split, /lab, /how-it-works, SW)
+  fuzz/                    # libFuzzer targets + adversarial seed corpus (cargo +nightly fuzz)
   bench/
     webrtc-lab/            # Browser WebRTC DataChannel matrix lab (loopback + LAN HTTPS)
     quic-lab/              # Rust QUIC (quinn) vs Multi-TCP+TLS (rustls) benchmark
     disk-lab/              # Native Rust + Browser OPFS/FSA disk & hashing benchmarks
     scripts/               # Single-command LAN coordinator & SVG/REPORT.md generator
-    results/               # Saved CSV/JSON benchmark outputs, charts/, REPORT.md, and turbo-loopback.json
-  e2e/                     # Playwright E2E tests (phase1–phase4: 1 GB Web & Turbo BLAKE3, resume, folder, 5k files, SAS/LNA)
+    results/               # Saved CSV/JSON benchmark outputs, charts/, REPORT.md, turbo-loopback.json, signal-loadtest.json
+  e2e/                     # Playwright E2E tests (phase1–phase5 + Lighthouse CI)
   infra/
     cloudflare/            # Cloudflare Pages _headers, _redirects, wrangler.toml
     oracle/                # Oracle Cloud VM setup.sh, systemd unit, Caddyfile, CF firewall refresh, deploy.sh
+    ci/                    # Release checksum + Ed25519 manifest signer (sign-update-manifest.mjs)
 ```
 
 ---
@@ -98,6 +101,9 @@ pnpm test:lighthouse
 
 ---
 
-## Evidence & Findings
+## Security, Deployment & Evidence
 
-See [bench/results/REPORT.md](bench/results/REPORT.md) for all measured Phase 0 loopback numbers and the evidence behind our Phase 1 defaults (`N = 2`, `64 KiB` chunking, `1 MiB / 4 MiB` watermarks, `4 MiB` aligned disk writes).
+- **Security Threat Model & Fuzzing:** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
+- **Production Deployment Runbook (Cloudflare + Oracle VM):** [docs/DEPLOY.md](docs/DEPLOY.md)
+- **Third-Party Licenses & Audit Status:** [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md)
+- **Measured Benchmarks & Method:** [bench/results/REPORT.md](bench/results/REPORT.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md)

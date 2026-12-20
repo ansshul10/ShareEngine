@@ -31,6 +31,8 @@ function main() {
   const diskNative = readJsonIfExists("disk-native.json");
   const diskBrowser = readJsonIfExists("disk-browser.json");
   const diskFsa = readJsonIfExists("disk-browser-fsa-vs-opfs.json");
+  const turboLoop = readJsonIfExists("turbo-loopback.json");
+  const signalLoad = readJsonIfExists("signal-loadtest.json");
 
   const wSummary = summarizeWebRtc(webrtcLoop);
   const wLanSummary = summarizeWebRtc(webrtcLan);
@@ -142,7 +144,7 @@ function main() {
     : "not-run";
 
   const lines = [];
-  lines.push("# ShareEngine Phase 0 Benchmark Report");
+  lines.push("# ShareEngine Benchmark Report (Phases 0–5)");
   lines.push("");
   lines.push(`Generated: ${nowIso}`);
   lines.push("");
@@ -168,6 +170,11 @@ function main() {
   lines.push(
     `| Turbo mode Gigabit Ethernet / Wi-Fi | ≥ 112 MB/s GbE / ≥ 90% \`iperf3\` | ${qLanSummary ? `${qLanSummary.overallPeak.goodput_mb_per_s.toFixed(1)} MB/s` : "`pending-lan-run`"} | ${qLanSummary ? "[quic-lan.json](quic-lan.json)" : "`pending-lan-run`"} |`,
   );
+  if (signalLoad) {
+    lines.push(
+      `| Signaling server concurrency (Section 5) | ≥ 5,000 concurrent sockets | ${signalLoad.connectedSockets >= 5000 && signalLoad.failedConnections === 0 ? `PASS (${signalLoad.connectedSockets} concurrent sockets, p50=${signalLoad.connectLatencyMs.p50.toFixed(1)} ms)` : `MEASURED (${signalLoad.connectedSockets}/${signalLoad.targetConnections})`} | [signal-loadtest.json](signal-loadtest.json) |`,
+    );
+  }
   lines.push("");
 
   lines.push("## 3. Lab 1 — WebRTC DataChannel Matrix (`webrtc-lab`)");
@@ -294,11 +301,45 @@ function main() {
     const tcpBestMb = qSummary.bestTcpRaw?.goodput_mb_per_s ?? 0;
     const defaultTransport = quicBestMb >= tcpBestMb * 0.9 ? "QUIC (`quinn` with BBR/CUBIC)" : "Multi-stream TCP+TLS (`tokio-rustls`) with QUIC runtime fallback";
     lines.push(`- **Turbo Default Transport (Windows baseline, pending LAN Wi-Fi/Ethernet verification):** **${defaultTransport}** (QUIC best raw: **${quicBestMb.toFixed(1)} MB/s**, Multi-TCP+TLS best raw: **${tcpBestMb.toFixed(1)} MB/s**; final per-OS Wi-Fi vs Ethernet default confirmed via \`pnpm bench:lan\`).`);
-    lines.push("- **Block & Resume Unit:** **4 MiB** aligned block assembly + `BLAKE3(block)` verification (confirmed faster and lower flush penalty than 16–256 KiB positional writes in `disk-lab`).");
+  lines.push("- **Block & Resume Unit:** **4 MiB** aligned block assembly + `BLAKE3(block)` verification (confirmed faster and lower flush penalty than 16–256 KiB positional writes in `disk-lab`).");
   } else {
     lines.push("Run `pnpm bench:loopback` to populate evidence-backed defaults.");
   }
   lines.push("");
+
+  if (turboLoop) {
+    lines.push("## 7. Phase 4 Turbo Agent Loopback Verification (`shareengine-turbo bench-loopback`)");
+    lines.push("");
+    lines.push(
+      `Measured on **${turboLoop.os} ${turboLoop.arch}** using \`${turboLoop.transport}\` (\`${turboLoop.streams}\` streams, \`${turboLoop.bytesMib} MiB\` framed stream, raw file [turbo-loopback.json](turbo-loopback.json)):`,
+    );
+    lines.push("");
+    lines.push("| Pipeline Stage | Target | Measured Throughput | Elapsed | Verified |");
+    lines.push("|---|---|---|---|---|");
+    lines.push(
+      `| \`apps/turbo\` Multi-TCP+TLS framed stream | ≥ 1,500 MB/s (1.5 GB/s) | **${turboLoop.throughputMbPerS.toFixed(1)} MB/s** (\`${(turboLoop.throughputMbPerS / 1000).toFixed(2)} GB/s\`) | \`${turboLoop.elapsedMs.toFixed(1)} ms\` | ${turboLoop.throughputMbPerS >= 1500 ? "PASS" : "CHECK"} |`,
+    );
+    lines.push(
+      `| Full disk-to-disk \`apps/turbo\` agent (\`rayon\` BLAKE3 + preallocated writes + \`sync_all\`) | Software not the bottleneck | **${turboLoop.diskBackedMbPerS.toFixed(1)} MB/s** | \`${turboLoop.diskBackedElapsedMs.toFixed(1)} ms\` | \`verifiedIntegrity: ${String(turboLoop.verifiedIntegrity)}\` |`,
+    );
+    lines.push("");
+  }
+
+  if (signalLoad) {
+    lines.push("## 8. Phase 5 Signaling Scalability Load Test (`apps/signal/tools/loadtest`)");
+    lines.push("");
+    lines.push(
+      `Measured on **${signalLoad.os} ${signalLoad.arch}** in \`${signalLoad.mode}\` mode (raw file [signal-loadtest.json](signal-loadtest.json)):`,
+    );
+    lines.push("");
+    lines.push("| Metric | Measured Value |");
+    lines.push("|---|---|");
+    lines.push(`| Connected / Peak Active WebSockets | **${signalLoad.connectedSockets}** / **${signalLoad.peakActiveConnections}** (\`failedConnections: ${signalLoad.failedConnections}\`) |`);
+    lines.push(`| Connect Latency (p50 / p95 / p99 / max) | **${signalLoad.connectLatencyMs.p50.toFixed(1)} ms** / ${signalLoad.connectLatencyMs.p95.toFixed(1)} ms / ${signalLoad.connectLatencyMs.p99.toFixed(1)} ms / ${signalLoad.connectLatencyMs.max.toFixed(1)} ms |`);
+    lines.push(`| Server Relayed Signals / Client Received | **${signalLoad.serverRelayedMessages.toLocaleString()}** / ${signalLoad.clientMessagesReceived.toLocaleString()} (\`rateLimitedMessages: ${signalLoad.rateLimitedMessages}\`) |`);
+    lines.push(`| Aggregate Setup Rate / Message Rate | ${signalLoad.connectionsPerSec.toFixed(1)} conn/s / ${signalLoad.messagesPerSec.toFixed(1)} msg/s |`);
+    lines.push("");
+  }
 
   fs.writeFileSync(path.join(resultsDir, "REPORT.md"), `${lines.join("\n")}\n`, "utf8");
   console.log(`Generated ${path.join(resultsDir, "REPORT.md")}`);
