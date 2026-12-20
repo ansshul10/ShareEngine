@@ -8,6 +8,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
+use turbo::lan_server::{LanListenerMode, LanServerConfig};
 use turbo::transfer::run_loopback_benchmark;
 use turbo::{AgentConfig, RunningTurboAgent};
 
@@ -75,6 +76,26 @@ struct Cli {
     #[arg(long)]
     auto_approve_origin: Vec<String>,
 
+    /// Enable opt-in One-Sided Turbo HTTP LAN server (local dev/testing fallback without TLS cert).
+    #[arg(long)]
+    lan_http: bool,
+
+    /// Explicit port for the opt-in One-Sided Turbo LAN listener (defaults to 47901..=47910).
+    #[arg(long)]
+    lan_port: Option<u16>,
+
+    /// Explicit LAN hostname/IP advertised by One-Sided Turbo (e.g. 192-168-1-42.lan.domain or 127.0.0.1).
+    #[arg(long)]
+    lan_host: Option<String>,
+
+    /// Path to PEM certificate for One-Sided Turbo LAN HTTPS (`mkcert` or ACME DNS-01 leaf cert).
+    #[arg(long)]
+    lan_cert: Option<PathBuf>,
+
+    /// Path to PEM private key for One-Sided Turbo LAN HTTPS.
+    #[arg(long)]
+    lan_key: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -111,6 +132,31 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    let lan_cert = cli
+        .lan_cert
+        .or_else(|| std::env::var_os("SE_TURBO_LAN_CERT").map(PathBuf::from));
+    let lan_key = cli
+        .lan_key
+        .or_else(|| std::env::var_os("SE_TURBO_LAN_KEY").map(PathBuf::from));
+    let lan_host = cli
+        .lan_host
+        .or_else(|| std::env::var("SE_TURBO_LAN_HOST").ok());
+    let lan_port = cli.lan_port.or_else(|| {
+        std::env::var("SE_TURBO_LAN_PORT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+    });
+    let lan_http_env = std::env::var("SE_TURBO_LAN_HTTP")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let lan_mode = match (lan_cert, lan_key) {
+        (Some(cert_path), Some(key_path)) => LanListenerMode::Tls {
+            cert_path,
+            key_path,
+        },
+        _ if cli.lan_http || lan_http_env => LanListenerMode::LocalHttp,
+        _ => LanListenerMode::Disabled,
+    };
+
     let mut cfg = AgentConfig {
         data_dir: cli
             .data_dir
@@ -126,6 +172,12 @@ async fn main() -> Result<()> {
         auto_accept_transfers: cli.auto_accept,
         extra_allowed_origins: cli.allow_origin,
         auto_approve_origins: cli.auto_approve_origin,
+        lan: LanServerConfig {
+            mode: lan_mode,
+            bind_ip: Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            port: lan_port,
+            public_host: lan_host,
+        },
     };
     if cfg.extra_allowed_origins.is_empty() && !cfg.auto_approve_origins.is_empty() {
         cfg.extra_allowed_origins = cfg.auto_approve_origins.clone();
@@ -154,6 +206,7 @@ async fn main() -> Result<()> {
             "certFp": agent.cert.cert_fp,
             "loopbackPort": agent.loopback_addr.port(),
             "transportPort": agent.tcp_addr.port(),
+            "lanHttps": agent.lan_server.caps(),
         })
     );
 

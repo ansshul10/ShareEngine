@@ -3,6 +3,7 @@
 pub mod autostart;
 pub mod cert;
 pub mod discovery;
+pub mod lan_server;
 pub mod loopback;
 pub mod sanitize;
 pub mod sas;
@@ -13,6 +14,7 @@ pub mod tray;
 
 use crate::cert::{TurboIdentityCert, load_or_create_cert};
 use crate::discovery::DiscoveryManager;
+use crate::lan_server::{LanServerConfig, LanServerManager};
 use crate::loopback::{
     LoopbackState, bind_loopback_listener, build_allowed_origins, build_loopback_router,
 };
@@ -46,6 +48,7 @@ pub struct AgentConfig {
     pub auto_accept_transfers: bool,
     pub extra_allowed_origins: Vec<String>,
     pub auto_approve_origins: Vec<String>,
+    pub lan: LanServerConfig,
 }
 
 impl Default for AgentConfig {
@@ -63,6 +66,7 @@ impl Default for AgentConfig {
             auto_accept_transfers: false,
             extra_allowed_origins: Vec::new(),
             auto_approve_origins: Vec::new(),
+            lan: LanServerConfig::default(),
         }
     }
 }
@@ -77,6 +81,7 @@ pub struct RunningTurboAgent {
     pub state_store: Arc<StateStore>,
     pub discovery: Arc<DiscoveryManager>,
     pub transfer: Arc<TransferCoordinator>,
+    pub lan_server: Arc<LanServerManager>,
     pub events_tx: broadcast::Sender<TurboEvent>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     server_task: tokio::task::JoinHandle<()>,
@@ -141,6 +146,15 @@ impl RunningTurboAgent {
         let listener_tasks = transfer.spawn_listeners();
 
         let allowed_origins = build_allowed_origins(&cfg.extra_allowed_origins);
+        let lan_server = LanServerManager::start(
+            cfg.lan,
+            allowed_origins.clone(),
+            Arc::clone(&state_store),
+            events_tx.clone(),
+            transfer.completed_paths_handle(),
+        )
+        .await?;
+
         let auto_approve_origins: HashSet<String> = cfg
             .auto_approve_origins
             .into_iter()
@@ -154,6 +168,7 @@ impl RunningTurboAgent {
             state_store: Arc::clone(&state_store),
             discovery: Arc::clone(&discovery),
             transfer: Arc::clone(&transfer),
+            lan_server: Arc::clone(&lan_server),
             events_tx: events_tx.clone(),
             allowed_origins,
             auto_approve_origins,
@@ -183,6 +198,7 @@ impl RunningTurboAgent {
             state_store,
             discovery,
             transfer,
+            lan_server,
             events_tx,
             shutdown_tx: Some(shutdown_tx),
             server_task,
@@ -195,6 +211,7 @@ impl RunningTurboAgent {
     }
 
     pub async fn shutdown(mut self) {
+        self.lan_server.shutdown();
         self.discovery.shutdown();
         for h in self.listener_tasks.drain(..) {
             h.abort();

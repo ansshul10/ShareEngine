@@ -1,6 +1,6 @@
 # ShareEngine Benchmark Report (Phases 0–5)
 
-Generated: 2026-12-20T10:49:11.061Z
+Generated: 2026-12-20T20:10:43.233Z
 
 ## 1. Test Environment
 
@@ -155,4 +155,14 @@ Measured on **windows x86_64** in `in-process` mode (raw file [signal-loadtest.j
 | Connect Latency (p50 / p95 / p99 / max) | **19.1 ms** / 523.1 ms / 527.1 ms / 532.0 ms |
 | Server Relayed Signals / Client Received | **10,000** / 37,541 (`rateLimitedMessages: 0`) |
 | Aggregate Setup Rate / Message Rate | 377.6 conn/s / 3486.0 msg/s |
+
+## 9. Phase 6A One-Sided Turbo vs WebRTC Loopback (`bench-one-sided-turbo`)
+
+Measured on **win32 x64** in Chromium (`256 MiB`, `4` parallel streams, 4 MiB aligned blocks, raw file [one-sided-turbo.json](one-sided-turbo.json)):
+
+| Mode & Direction | Measured Throughput | Elapsed / Notes |
+|---|---|---|
+| WebRTC DataChannel Loopback (Peak N=2) | **32.0 MB/s** | Sustained 5s: 27.0 MB/s |
+| One-Sided Turbo Upload (Browser → Desktop `apps/turbo` disk) | **33.9 MB/s** | `7929.1 ms` |
+| One-Sided Turbo Download (Desktop `apps/turbo` → Browser) | **371.9 MB/s** | `721.7 ms` (**11.63×** WebRTC loopback peak) |
 

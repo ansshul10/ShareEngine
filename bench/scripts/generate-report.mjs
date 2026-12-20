@@ -33,6 +33,7 @@ function main() {
   const diskFsa = readJsonIfExists("disk-browser-fsa-vs-opfs.json");
   const turboLoop = readJsonIfExists("turbo-loopback.json");
   const signalLoad = readJsonIfExists("signal-loadtest.json");
+  const oneSidedBench = readJsonIfExists("one-sided-turbo.json");
 
   const wSummary = summarizeWebRtc(webrtcLoop);
   const wLanSummary = summarizeWebRtc(webrtcLan);
@@ -338,6 +339,29 @@ function main() {
     lines.push(`| Connect Latency (p50 / p95 / p99 / max) | **${signalLoad.connectLatencyMs.p50.toFixed(1)} ms** / ${signalLoad.connectLatencyMs.p95.toFixed(1)} ms / ${signalLoad.connectLatencyMs.p99.toFixed(1)} ms / ${signalLoad.connectLatencyMs.max.toFixed(1)} ms |`);
     lines.push(`| Server Relayed Signals / Client Received | **${signalLoad.serverRelayedMessages.toLocaleString()}** / ${signalLoad.clientMessagesReceived.toLocaleString()} (\`rateLimitedMessages: ${signalLoad.rateLimitedMessages}\`) |`);
     lines.push(`| Aggregate Setup Rate / Message Rate | ${signalLoad.connectionsPerSec.toFixed(1)} conn/s / ${signalLoad.messagesPerSec.toFixed(1)} msg/s |`);
+    lines.push("");
+  }
+
+  if (oneSidedBench) {
+    lines.push("## 9. Phase 6A One-Sided Turbo vs WebRTC Loopback (`bench-one-sided-turbo`)");
+    lines.push("");
+    lines.push(
+      `Measured on **${oneSidedBench.os} ${oneSidedBench.arch}** in Chromium (\`${oneSidedBench.payloadMib} MiB\`, \`${oneSidedBench.streams}\` parallel streams, 4 MiB aligned blocks, raw file [one-sided-turbo.json](one-sided-turbo.json)):`,
+    );
+    lines.push("");
+    lines.push("| Mode & Direction | Measured Throughput | Elapsed / Notes |");
+    lines.push("|---|---|---|");
+    if (oneSidedBench.webrtcLoopbackPeakMbPerS !== null) {
+      lines.push(
+        `| WebRTC DataChannel Loopback (Peak N=2) | **${oneSidedBench.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s** | Sustained 5s: ${oneSidedBench.webrtcLoopbackSustainedMbPerS?.toFixed(1) ?? "n/a"} MB/s |`,
+      );
+    }
+    lines.push(
+      `| One-Sided Turbo Upload (Browser → Desktop \`apps/turbo\` disk) | **${oneSidedBench.browserUploadMbPerS.toFixed(1)} MB/s** | \`${oneSidedBench.browserUploadElapsedMs.toFixed(1)} ms\` |`,
+    );
+    lines.push(
+      `| One-Sided Turbo Download (Desktop \`apps/turbo\` → Browser) | **${oneSidedBench.browserDownloadMbPerS.toFixed(1)} MB/s** | \`${oneSidedBench.browserDownloadElapsedMs.toFixed(1)} ms\`${oneSidedBench.speedupVsWebRtcPeak ? ` (**${oneSidedBench.speedupVsWebRtcPeak.toFixed(2)}×** WebRTC loopback peak)` : ""} |`,
+    );
     lines.push("");
   }
 

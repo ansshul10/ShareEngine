@@ -52,9 +52,13 @@ shareengine/
    pnpm --filter @shareengine/web dev
    ```
 4. Open `http://localhost:5173` in two browser tabs or two browser contexts.
-5. *(Optional — Desktop Turbo mode)* Start the native Turbo agent (`apps/turbo`) and click **Connect Turbo** inside the Desktop UI (never auto-probed on initial page load):
+5. *(Optional — Desktop Turbo mode & One-Sided Turbo)* Start the native Turbo agent (`apps/turbo`) and click **Connect Turbo** inside the Desktop UI (never auto-probed on initial page load):
    ```bash
    cargo run -p turbo -- --port 47821
+   # Opt-in One-Sided Turbo (allows Mobile/Desktop browsers with no app to transfer at parallel TCP speed):
+   cargo run -p turbo -- --port 47821 --lan-http
+   # With trusted mkcert / LAN HTTPS TLS cert (required when web origin is HTTPS):
+   cargo run -p turbo -- --port 47821 --lan-cert cert.pem --lan-key key.pem --lan-host 192-168-1-42.lan.<DOMAIN>
    # Loopback speed gate benchmark:
    cargo run --release -p turbo -- bench-loopback --bytes-mib 1024 --streams 8 --out bench/results/turbo-loopback.json
    ```

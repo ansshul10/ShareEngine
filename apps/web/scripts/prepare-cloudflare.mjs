@@ -31,7 +31,10 @@ function resolveSignalCspOrigin() {
 if (fs.existsSync(distDir)) {
   const headersTpl = fs.readFileSync(path.join(cfDir, "_headers"), "utf8");
   const signalOrigin = resolveSignalCspOrigin();
-  const renderedHeaders = headersTpl.replaceAll("wss://signal.{{DOMAIN}}", signalOrigin);
+  const domain = (process.env.SHAREENGINE_DOMAIN || "").trim();
+  const renderedHeaders = headersTpl
+    .replaceAll("wss://signal.{{DOMAIN}}", signalOrigin)
+    .replaceAll("https://*.lan.{{DOMAIN}}:* ", domain ? `https://*.lan.${domain}:* ` : "");
   fs.writeFileSync(path.join(distDir, "_headers"), renderedHeaders, "utf8");
   fs.copyFileSync(path.join(cfDir, "_redirects"), path.join(distDir, "_redirects"));
   console.log(`Prepared Cloudflare dist/_headers (signal CSP: ${signalOrigin}) and dist/_redirects`);

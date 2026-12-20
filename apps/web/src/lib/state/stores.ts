@@ -1,4 +1,10 @@
-import type { PeerInfo, TransferFileMeta, TransferManifestSummary, TurboPeerInfo } from "$lib/proto/index.js";
+import type {
+  PeerInfo,
+  TransferFileMeta,
+  TransferManifestSummary,
+  TurboLanCaps,
+  TurboPeerInfo,
+} from "$lib/proto/index.js";
 import type { CompressionSetting } from "$lib/engine/compression.js";
 import {
   appendHistoryToIdb,
@@ -234,6 +240,7 @@ export interface TurboViewState {
   transport: "tcpTls" | "quic" | null;
   startAtLogin: boolean;
   downloadDir: string;
+  lanHttps: TurboLanCaps | null;
   peers: TurboPeerInfo[];
   eventChannel: "ws" | "sse" | null;
   error: string | null;
@@ -249,6 +256,7 @@ export const INITIAL_TURBO_VIEW: TurboViewState = {
   transport: null,
   startAtLogin: false,
   downloadDir: "",
+  lanHttps: null,
   peers: [],
   eventChannel: null,
   error: null,
@@ -260,7 +268,8 @@ export const turboStore = createStore<TurboViewState>(INITIAL_TURBO_VIEW);
 export interface ActiveTransferView {
   transferId: number | null;
   status: TransferStatus;
-  mode: "web" | "turbo";
+  mode: "web" | "turbo" | "one-sided-turbo";
+  usesLocalTurboDisk: boolean;
   turboTransport: "tcpTls" | "quic" | null;
   turboStreams: number;
   turboSavePath: string | null;
@@ -307,6 +316,7 @@ export const INITIAL_TRANSFER_VIEW: ActiveTransferView = {
   transferId: null,
   status: "idle",
   mode: "web",
+  usesLocalTurboDisk: false,
   turboTransport: null,
   turboStreams: 4,
   turboSavePath: null,

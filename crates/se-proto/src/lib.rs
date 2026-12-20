@@ -18,6 +18,16 @@ pub enum DeviceKind {
     Unknown,
 }
 
+/// Optional LAN HTTP/HTTPS endpoint advertised by a Turbo-connected Desktop peer
+/// so browsers on the same LAN can transfer directly without WebRTC SCTP caps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboLanCaps {
+    pub base_url: String,
+    pub tls_trusted: bool,
+}
+
 /// Optional native Turbo helper capabilities advertised by a device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +35,10 @@ pub enum DeviceKind {
 pub struct TurboCaps {
     pub port: u16,
     pub cert_fp: String,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lan_https: Option<TurboLanCaps>,
 }
 
 /// Transport capabilities advertised by a peer.
@@ -156,6 +170,43 @@ pub struct TransferManifestSummary {
     pub fingerprint: Option<TransferFingerprint>,
 }
 
+/// Direction of a One-Sided Turbo LAN HTTP/HTTPS transfer session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub enum OneSidedDirection {
+    Send,
+    Receive,
+}
+
+/// Single file entry registered for a One-Sided Turbo LAN session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct LanSessionFileEntry {
+    pub file_index: u32,
+    pub relative_path: String,
+    #[ts(type = "number")]
+    pub size: u64,
+}
+
+/// Signed capability payload exchanged after consent for One-Sided Turbo transfers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct OneSidedCapabilityWire {
+    pub transfer_id: u32,
+    pub base_url: String,
+    pub token: String,
+    #[ts(type = "number")]
+    pub expires_at: u64,
+    pub sig: String,
+    #[serde(default)]
+    pub files: Vec<LanSessionFileEntry>,
+    #[serde(default)]
+    pub have_blocks: Vec<u32>,
+}
+
 /// Kind of payload offered over peer signaling (`bundle` = files/folders, `text` = E2E text/URL).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -196,6 +247,18 @@ pub enum PeerSignalPayload {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         allow_stun: Option<bool>,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        prefer_one_sided: Option<bool>,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        lan_files: Option<Vec<LanSessionFileEntry>>,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        one_sided: Option<Box<OneSidedCapabilityWire>>,
     },
     #[serde(rename_all = "camelCase")]
     TransferAccept {
@@ -204,7 +267,13 @@ pub enum PeerSignalPayload {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         max_peer_connections: Option<u8>,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        one_sided: Option<Box<OneSidedCapabilityWire>>,
     },
+    #[serde(rename_all = "camelCase")]
+    OneSidedFallback { transfer_id: u32 },
     #[serde(rename_all = "camelCase")]
     TransferDecline { transfer_id: u32 },
     #[serde(rename_all = "camelCase")]
@@ -305,6 +374,81 @@ pub struct TurboHelloResponse {
     pub authorized: bool,
     pub start_at_login: bool,
     pub download_dir: String,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lan_https: Option<TurboLanCaps>,
+}
+
+/// Loopback `POST /v1/lan/sessions` request from Desktop web UI to local `apps/turbo`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboLanSessionRequest {
+    pub direction: OneSidedDirection,
+    pub peer_device_id: String,
+    pub peer_name: String,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transfer_id: Option<u32>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root_name: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub is_folder: Option<bool>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[ts(type = "number")]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub block_size: Option<u32>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub total_blocks: Option<u32>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fingerprint_key: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pick_mode: Option<TurboPickMode>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub paths: Option<Vec<String>>,
+    #[serde(default)]
+    pub files: Vec<LanSessionFileEntry>,
+}
+
+/// Loopback `POST /v1/lan/sessions` response returning ephemeral LAN capability + manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboLanSessionResponse {
+    pub transfer_id: u32,
+    pub direction: OneSidedDirection,
+    pub base_url: String,
+    pub token: String,
+    #[ts(type = "number")]
+    pub expires_at: u64,
+    pub root_name: String,
+    pub is_folder: bool,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    pub block_size: u32,
+    pub total_blocks: u32,
+    pub canceled_picker: bool,
+    pub files: Vec<LanSessionFileEntry>,
+    pub have_blocks: Vec<u32>,
 }
 
 /// Loopback `POST /v1/session` consent request payload.
@@ -531,6 +675,40 @@ pub enum TurboEvent {
     },
     #[serde(rename_all = "camelCase")]
     TransferFailed { transfer_id: u32, message: String },
+    #[serde(rename_all = "camelCase")]
+    LanTransferProgress {
+        transfer_id: u32,
+        direction: String,
+        root_name: String,
+        #[ts(type = "number")]
+        bytes_transferred: u64,
+        #[ts(type = "number")]
+        total_bytes: u64,
+        speed_bytes_per_sec: f64,
+        verified_blocks: u32,
+        total_blocks: u32,
+        verified_integrity: bool,
+        streams: u16,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        save_path: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    LanTransferCompleted {
+        transfer_id: u32,
+        direction: String,
+        root_name: String,
+        #[ts(type = "number")]
+        total_bytes: u64,
+        avg_bytes_per_sec: f64,
+        verified_integrity: bool,
+        root_hash_hex: String,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        save_path: Option<String>,
+    },
 }
 
 #[cfg(test)]
@@ -590,6 +768,9 @@ mod tests {
             manifest: None,
             resume_of_transfer_id: None,
             allow_stun: Some(true),
+            prefer_one_sided: None,
+            lan_files: None,
+            one_sided: None,
         };
         let encoded = serde_json::to_value(&offer).expect("serialize text offer");
         assert_eq!(encoded["kind"], "transferOffer");
@@ -641,9 +822,26 @@ mod tests {
     }
 
     #[test]
+    fn one_sided_turbo_dtos_roundtrip() {
+        let caps = TurboCaps {
+            port: 54000,
+            cert_fp: "abc".into(),
+            lan_https: Some(TurboLanCaps {
+                base_url: "https://192-168-1-42.lan.shareengine.test:47901".into(),
+                tls_trusted: true,
+            }),
+        };
+        let v = serde_json::to_value(&caps).expect("serialize TurboCaps");
+        assert_eq!(v["lanHttps"]["tlsTrusted"], true);
+        let decoded: TurboCaps = serde_json::from_value(v).expect("deserialize TurboCaps");
+        assert_eq!(decoded, caps);
+    }
+
+    #[test]
     fn export_typescript_bindings() {
         // ts-rs runs export_all! during test via export attributes; also write an index barrel.
         DeviceKind::export_all().expect("export DeviceKind");
+        TurboLanCaps::export_all().expect("export TurboLanCaps");
         TurboCaps::export_all().expect("export TurboCaps");
         DeviceCaps::export_all().expect("export DeviceCaps");
         PeerInfo::export_all().expect("export PeerInfo");
@@ -652,12 +850,17 @@ mod tests {
         TransferFileMeta::export_all().expect("export TransferFileMeta");
         TransferFingerprint::export_all().expect("export TransferFingerprint");
         TransferManifestSummary::export_all().expect("export TransferManifestSummary");
+        OneSidedDirection::export_all().expect("export OneSidedDirection");
+        LanSessionFileEntry::export_all().expect("export LanSessionFileEntry");
+        OneSidedCapabilityWire::export_all().expect("export OneSidedCapabilityWire");
         TransferOfferKind::export_all().expect("export TransferOfferKind");
         PeerSignalPayload::export_all().expect("export PeerSignalPayload");
         TurboTransportKind::export_all().expect("export TurboTransportKind");
         TurboPickMode::export_all().expect("export TurboPickMode");
         TurboPeerSource::export_all().expect("export TurboPeerSource");
         TurboHelloResponse::export_all().expect("export TurboHelloResponse");
+        TurboLanSessionRequest::export_all().expect("export TurboLanSessionRequest");
+        TurboLanSessionResponse::export_all().expect("export TurboLanSessionResponse");
         TurboSessionRequest::export_all().expect("export TurboSessionRequest");
         TurboSessionResponse::export_all().expect("export TurboSessionResponse");
         TurboPeerInfo::export_all().expect("export TurboPeerInfo");

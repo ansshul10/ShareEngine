@@ -1,4 +1,6 @@
 import type {
+  LanSessionFileEntry,
+  OneSidedCapabilityWire,
   PeerInfo,
   PeerSignalPayload,
   TransferFileMeta,
@@ -20,6 +22,11 @@ import {
 import { LazyBlake3Pool } from "./hash-pool.js";
 import { classifyCandidatePairs, type SelectedCandidatePairInfo } from "./ice-policy.js";
 import { extractSdpFingerprints, signText, verifyText, type DeviceIdentity } from "./identity.js";
+import {
+  buildOneSidedCapSignMessage,
+  buildUploadLanFiles,
+  isLanEndpointCompatible,
+} from "./one-sided-utils.js";
 import { buildSendPlan, readPackSlice, type SendPlan } from "./pack.js";
 import {
   PROBE_STEPS,
@@ -62,6 +69,7 @@ import {
   settingsStore,
   transferStore,
   trustedDevicesStore,
+  turboStore,
   updateSettings,
 } from "$lib/state/stores.js";
 import { isTransferActive, transitionTransfer } from "$lib/state/transfer-machine.js";
@@ -89,6 +97,9 @@ interface IncomingOfferContext {
   chunkBytes: number;
   resumeOfTransferId?: number | undefined;
   existingResume: ResumeTransferRecord | null;
+  preferOneSided?: boolean;
+  lanFiles?: LanSessionFileEntry[];
+  oneSidedCapability?: OneSidedCapabilityWire;
 }
 
 interface BroadcastPeerSession {
@@ -158,6 +169,14 @@ export class WebRtcTransferManager {
   private broadcastPeers = new Map<string, BroadcastPeerSession>();
   private broadcastProducerStarted = false;
   private broadcastHashes: string[] = [];
+  private oneSidedAbort: AbortController | null = null;
+  private oneSidedSessionMode:
+    | "none"
+    | "browser-upload"
+    | "browser-download"
+    | "desktop-receive"
+    | "desktop-serve" = "none";
+  private pendingIncomingOfferForFallback: IncomingOfferContext | null = null;
   private lastOfferAttempt:
     | {
         kind: "single";
@@ -563,12 +582,19 @@ export class WebRtcTransferManager {
             : (bundle.entries[0]?.mime || "application/octet-stream"),
     };
 
+    const preferOneSided =
+      offerKind !== "text" &&
+      Boolean(displayPeer.caps.turbo?.lanHttps) &&
+      isLanEndpointCompatible(displayPeer.caps.turbo!.lanHttps!.baseUrl);
+    const lanFiles = preferOneSided ? buildUploadLanFiles(bundle.entries) : undefined;
+
     this.pendingBundle = bundle;
     this.pendingSendPlan = plan;
     this.pendingSummary = summary;
     this.activePeer = displayPeer;
     this.activeTransferId = transferId;
     this.activeResumeKey = buildFingerprintKey(fingerprint);
+    this.oneSidedSessionMode = "none";
     this.lastOfferAttempt = {
       kind: "single",
       peer: displayPeer,
@@ -587,6 +613,7 @@ export class WebRtcTransferManager {
       ...INITIAL_TRANSFER_VIEW,
       transferId,
       status: transitionTransfer({ status: "idle" }, { type: "OFFER" }).status,
+      mode: preferOneSided ? "one-sided-turbo" : "web",
       direction: "send",
       offerKind,
       peer: displayPeer,
@@ -594,7 +621,7 @@ export class WebRtcTransferManager {
       manifest: summary,
       totalBytes: bundle.totalBytes,
       totalBlocks,
-      peerConnections: useProbeCount,
+      peerConnections: preferOneSided ? 4 : useProbeCount,
       peerTrusted: Boolean(trusted?.verified),
       textPayload,
       textSafeUrl,
@@ -611,6 +638,97 @@ export class WebRtcTransferManager {
       manifest: summary,
       ...(resumeRecord ? { resumeOfTransferId: resumeRecord.transferId } : {}),
       allowStun: settingsStore.get().allowStun,
+      ...(preferOneSided && lanFiles ? { preferOneSided: true, lanFiles } : {}),
+    } satisfies PeerSignalPayload);
+  }
+
+  /**
+   * Provisions a One-Sided Turbo serve session in the local desktop Turbo helper and sends
+   * a signed capability offer to any browser peer on the same LAN.
+   */
+  async sendOneSidedTurboNative(
+    peer: PeerInfo,
+    pickMode: "files" | "folder" | "paths",
+    explicitPaths?: string[],
+  ): Promise<void> {
+    if (isTransferActive(transferStore.get().status)) {
+      throw new Error("A transfer is already active.");
+    }
+    const localTurbo = turboStore.get();
+    if (localTurbo.status !== "connected" || !localTurbo.lanHttps) {
+      throw new Error(
+        "Connect ShareEngine Turbo with LAN HTTP/HTTPS enabled to serve native files to browsers.",
+      );
+    }
+
+    const trusted = await getTrustedDevice(peer.deviceId);
+    const displayPeer: PeerInfo =
+      trusted?.nickname && !trusted.blocked ? { ...peer, name: trusted.nickname } : peer;
+
+    const bridge = await import("./turbo-bridge.js");
+    const res = await bridge.provisionOneSidedSendCapability(
+      this.identity,
+      displayPeer,
+      pickMode,
+      explicitPaths,
+    );
+    if (res.canceledPicker) return;
+
+    const previewNames = res.capability.files.slice(0, 5).map((f) => f.relativePath);
+    const summary: TransferManifestSummary = {
+      isFolder: res.isFolder,
+      rootName: res.rootName,
+      entryCount: res.capability.files.length,
+      totalBytes: res.totalBytes,
+      blockSize: res.blockSize || DEFAULT_BLOCK_SIZE,
+      totalBlocks: res.totalBlocks,
+      packCount: 0,
+      smallFileCount: 0,
+      previewNames,
+    };
+    const fileMeta: TransferFileMeta = {
+      name: res.rootName,
+      size: res.totalBytes,
+      mime: res.isFolder ? "application/x-directory" : "application/octet-stream",
+    };
+
+    this.pendingBundle = null;
+    this.pendingSendPlan = null;
+    this.pendingSummary = summary;
+    this.activePeer = displayPeer;
+    this.activeTransferId = res.capability.transferId;
+    this.activeResumeKey = null;
+    this.oneSidedSessionMode = "desktop-serve";
+
+    transferStore.set({
+      ...INITIAL_TRANSFER_VIEW,
+      transferId: res.capability.transferId,
+      status: transitionTransfer({ status: "idle" }, { type: "OFFER" }).status,
+      mode: "one-sided-turbo",
+      direction: "send",
+      offerKind: "bundle",
+      peer: displayPeer,
+      file: fileMeta,
+      manifest: summary,
+      totalBytes: res.totalBytes,
+      totalBlocks: res.totalBlocks,
+      peerConnections: 4,
+      peerTrusted: Boolean(trusted?.verified),
+      liveAnnouncement: `Waiting for ${displayPeer.name} to accept ${res.rootName}`,
+    });
+
+    this.signal.sendSignal(displayPeer.deviceId, {
+      kind: "transferOffer",
+      transferId: res.capability.transferId,
+      file: fileMeta,
+      peerConnections: 4,
+      chunkBytes: res.blockSize || DEFAULT_BLOCK_SIZE,
+      offerKind: "bundle",
+      manifest: summary,
+      allowStun: settingsStore.get().allowStun,
+      preferOneSided: true,
+      lanFiles: res.capability.files,
+      oneSided: res.capability,
     } satisfies PeerSignalPayload);
   }
 
@@ -639,6 +757,82 @@ export class WebRtcTransferManager {
     }
 
     const useResume = offer.offerKind === "text" ? null : (existingResume ?? offer.existingResume);
+
+    if (offer.oneSidedCapability && offer.offerKind !== "text") {
+      const cap = offer.oneSidedCapability;
+      const isDirHandle = Boolean(pickedHandle && "getDirectoryHandle" in pickedHandle);
+      const isFileHandle = Boolean(pickedHandle && "createWritable" in pickedHandle);
+      const cur = transferStore.get();
+      const nextStatus =
+        cur.status === "resumable"
+          ? transitionTransfer({ status: "resumable" }, { type: "ACCEPT" }).status
+          : transitionTransfer({ status: cur.status }, { type: "ACCEPT" }).status;
+
+      this.oneSidedSessionMode = "browser-download";
+      transferStore.update((s) => ({
+        ...s,
+        status: nextStatus,
+        mode: "one-sided-turbo",
+        savedViaFsa: !offer.manifest.isFolder && isFileHandle,
+        savedViaDirectory: offer.manifest.isFolder && isDirHandle,
+        liveAnnouncement: `Downloading ${offer.manifest.rootName} via One-Sided Turbo…`,
+      }));
+      this.signal.sendSignal(offer.fromPeer.deviceId, {
+        kind: "transferAccept",
+        transferId: offer.transferId,
+      } satisfies PeerSignalPayload);
+      void this.startOneSidedDownload(offer, cap, pickedHandle);
+      return;
+    }
+
+    if (offer.preferOneSided && offer.lanFiles && offer.lanFiles.length > 0 && offer.offerKind !== "text") {
+      try {
+        const bridge = await import("./turbo-bridge.js");
+        const fpKey = offer.manifest.fingerprint
+          ? buildFingerprintKey(offer.manifest.fingerprint)
+          : undefined;
+        const cap = await bridge.provisionOneSidedReceiveCapability(this.identity, {
+          transferId: offer.transferId,
+          peerDeviceId: offer.fromPeer.deviceId,
+          peerName: offer.fromPeer.name,
+          rootName: offer.manifest.rootName,
+          isFolder: offer.manifest.isFolder,
+          totalBytes: offer.manifest.totalBytes,
+          blockSize: offer.manifest.blockSize || DEFAULT_BLOCK_SIZE,
+          totalBlocks: offer.manifest.totalBlocks,
+          ...(fpKey ? { fingerprintKey: fpKey } : {}),
+          files: offer.lanFiles,
+        });
+        this.oneSidedSessionMode = "desktop-receive";
+        this.pendingIncomingOfferForFallback = offer;
+        const curSt = transferStore.get().status;
+        const runningStatus =
+          curSt === "transferring"
+            ? "transferring"
+            : curSt === "accepted"
+              ? transitionTransfer({ status: "accepted" }, { type: "START" }).status
+              : transitionTransfer(
+                  { status: transitionTransfer({ status: curSt }, { type: "ACCEPT" }).status },
+                  { type: "START" },
+                ).status;
+        transferStore.update((s) => ({
+          ...s,
+          status: runningStatus,
+          mode: "one-sided-turbo",
+          liveAnnouncement: `Receiving ${offer.manifest.rootName} via One-Sided Turbo…`,
+        }));
+        this.signal.sendSignal(offer.fromPeer.deviceId, {
+          kind: "transferAccept",
+          transferId: offer.transferId,
+          oneSided: cap,
+        } satisfies PeerSignalPayload);
+        return;
+      } catch {
+        this.oneSidedSessionMode = "none";
+        this.pendingIncomingOfferForFallback = null;
+      }
+    }
+
     let fileHandle: FileSystemFileHandle | null = null;
     let dirHandle: FileSystemDirectoryHandle | null = null;
     let storageMode: "opfs-file" | "opfs-zip64" | "opfs-text" | "fsa-file" | "fsa-dir" =
@@ -734,7 +928,7 @@ export class WebRtcTransferManager {
 
   pauseActive(): void {
     const cur = transferStore.get();
-    if (cur.status !== "transferring") return;
+    if (cur.status !== "transferring" || cur.mode !== "web") return;
     const next = transitionTransfer({ status: cur.status }, { type: "PAUSE" });
     this.worker?.postMessage({ type: "pause" });
     if (this.broadcastPeers.size > 0) {
@@ -751,7 +945,7 @@ export class WebRtcTransferManager {
 
   resumeActive(): void {
     const cur = transferStore.get();
-    if (cur.status !== "paused") return;
+    if (cur.status !== "paused" || cur.mode !== "web") return;
     const next = transitionTransfer({ status: cur.status }, { type: "RESUME" });
     this.worker?.postMessage({ type: "resume" });
     if (this.broadcastPeers.size > 0) {
@@ -782,6 +976,17 @@ export class WebRtcTransferManager {
         transferId: this.activeTransferId,
       } satisfies PeerSignalPayload);
     }
+    const activeTid = this.activeTransferId;
+    if (
+      (this.oneSidedSessionMode === "desktop-receive" ||
+        this.oneSidedSessionMode === "desktop-serve") &&
+      activeTid !== null
+    ) {
+      void import("./turbo-bridge.js")
+        .then((m) => m.cancelActiveViaTurbo(activeTid, false))
+        .catch(() => {});
+    }
+    this.oneSidedAbort?.abort();
     this.worker?.postMessage({ type: "cancel" });
     if (this.activeResumeKey) {
       void deleteResumeRecord(this.activeResumeKey).then(() => this.refreshResumableList());
@@ -923,10 +1128,45 @@ export class WebRtcTransferManager {
           trusted?.nickname && !trusted.blocked ? { ...rawKnown, name: trusted.nickname } : rawKnown;
         const offerKind: "bundle" | "text" = msg.offerKind === "text" ? "text" : "bundle";
 
-        // Section 15.2: run storage estimate BEFORE user clicks Accept
+        let verifiedOneSidedCap: OneSidedCapabilityWire | undefined;
+        if (msg.oneSided) {
+          const sigOk =
+            Boolean(rawKnown.pubKey) &&
+            Boolean(msg.oneSided.sig) &&
+            msg.oneSided.transferId === msg.transferId &&
+            (await verifyText(
+              rawKnown.pubKey,
+              buildOneSidedCapSignMessage(msg.oneSided),
+              msg.oneSided.sig,
+            ));
+          if (!sigOk) {
+            this.signal.sendSignal(fromId, {
+              kind: "transferDecline",
+              transferId: msg.transferId,
+            } satisfies PeerSignalPayload);
+            return;
+          }
+          if (isLanEndpointCompatible(msg.oneSided.baseUrl)) {
+            verifiedOneSidedCap = msg.oneSided;
+          }
+        }
+
+        const localTurbo = turboStore.get();
+        const canTurboLanReceive = Boolean(
+          !verifiedOneSidedCap &&
+            offerKind !== "text" &&
+            msg.preferOneSided &&
+            msg.lanFiles &&
+            msg.lanFiles.length > 0 &&
+            localTurbo.status === "connected" &&
+            localTurbo.lanHttps &&
+            isLanEndpointCompatible(localTurbo.lanHttps.baseUrl),
+        );
+
+        // Section 15.2: run storage estimate BEFORE user clicks Accept (skip when Desktop Turbo writes directly to OS disk)
         let availableBytes: number | null = null;
         let insufficient = false;
-        if (offerKind !== "text" && navigator.storage?.estimate) {
+        if (offerKind !== "text" && !canTurboLanReceive && navigator.storage?.estimate) {
           try {
             const est = await navigator.storage.estimate();
             if (typeof est.quota === "number" && typeof est.usage === "number") {
@@ -951,7 +1191,7 @@ export class WebRtcTransferManager {
         };
 
         const resumeMatch =
-          offerKind !== "text" && summary.fingerprint
+          offerKind !== "text" && !canTurboLanReceive && summary.fingerprint
             ? await findResumeRecord(summary.fingerprint)
             : null;
 
@@ -962,6 +1202,7 @@ export class WebRtcTransferManager {
               ? await deriveSasWords(this.identity.pubKey, knownPeer.pubKey)
               : null;
 
+        const useOneSidedOffer = Boolean(verifiedOneSidedCap) || canTurboLanReceive;
         const offerCtx: IncomingOfferContext = {
           transferId: msg.transferId,
           offerKind,
@@ -972,6 +1213,9 @@ export class WebRtcTransferManager {
           chunkBytes: Math.max(16 * 1024, Math.min(MAX_CHUNK_SIZE, msg.chunkBytes)),
           resumeOfTransferId: msg.resumeOfTransferId,
           existingResume: resumeMatch,
+          preferOneSided: useOneSidedOffer,
+          ...(msg.lanFiles ? { lanFiles: msg.lanFiles } : {}),
+          ...(verifiedOneSidedCap ? { oneSidedCapability: verifiedOneSidedCap } : {}),
         };
         this.pendingOffer = offerCtx;
         this.activePeer = knownPeer;
@@ -987,6 +1231,8 @@ export class WebRtcTransferManager {
           ...INITIAL_TRANSFER_VIEW,
           transferId: msg.transferId,
           status: transitionTransfer({ status: "idle" }, { type: "OFFER" }).status,
+          mode: useOneSidedOffer ? "one-sided-turbo" : "web",
+          usesLocalTurboDisk: canTurboLanReceive,
           direction: "receive",
           offerKind,
           peer: knownPeer,
@@ -995,7 +1241,7 @@ export class WebRtcTransferManager {
           totalBytes: summary.totalBytes,
           totalBlocks: summary.totalBlocks,
           verifiedBlocks: resumeMatch?.completedBlocks ?? 0,
-          peerConnections: offerCtx.peerConnections,
+          peerConnections: useOneSidedOffer ? 4 : offerCtx.peerConnections,
           storageAvailableBytes: availableBytes,
           storageInsufficient: insufficient,
           sasWords: pairSasWords,
@@ -1052,18 +1298,115 @@ export class WebRtcTransferManager {
           return;
         }
 
+        if (this.oneSidedSessionMode === "desktop-serve") {
+          const cur = transferStore.get();
+          if (cur.status === "offered" || cur.status === "accepted") {
+            const accepted = transitionTransfer({ status: cur.status }, { type: "ACCEPT" });
+            const running = transitionTransfer({ status: accepted.status }, { type: "START" });
+            transferStore.update((s) => ({
+              ...s,
+              status: running.status,
+              mode: "one-sided-turbo",
+              liveAnnouncement: `${this.activePeer?.name ?? "Peer"} accepted. Serving files via One-Sided Turbo…`,
+            }));
+          }
+          return;
+        }
+
         if (!this.activePeer || !this.pendingBundle || !this.pendingSendPlan) {
           return;
         }
-        const accepted = transitionTransfer({ status: transferStore.get().status }, { type: "ACCEPT" });
         const useCount = Math.max(1, Math.min(8, msg.maxPeerConnections ?? transferStore.get().peerConnections));
+        if (msg.oneSided) {
+          const cap = msg.oneSided;
+          const sigOk =
+            Boolean(this.activePeer.pubKey) &&
+            Boolean(cap.sig) &&
+            cap.transferId === msg.transferId &&
+            (await verifyText(
+              this.activePeer.pubKey,
+              buildOneSidedCapSignMessage(cap),
+              cap.sig,
+            ));
+          if (!sigOk) {
+            this.recordHistory("failed");
+            this.cleanupSession("failed", "Signed One-Sided Turbo capability verification failed.", true);
+            return;
+          }
+          if (!isLanEndpointCompatible(cap.baseUrl)) {
+            this.signal.sendSignal(this.activePeer.deviceId, {
+              kind: "oneSidedFallback",
+              transferId: msg.transferId,
+            } satisfies PeerSignalPayload);
+            transferStore.update((s) => ({
+              ...s,
+              mode: "web",
+              peerConnections: useCount,
+              liveAnnouncement: `${this.activePeer?.name ?? "Peer"} accepted. Using WebRTC LAN…`,
+            }));
+            await this.startSenderSession(this.activePeer, msg.transferId, useCount);
+            return;
+          }
+          const curSt = transferStore.get().status;
+          const acceptedStatus =
+            curSt === "accepted" || curSt === "transferring"
+              ? curSt
+              : transitionTransfer({ status: curSt }, { type: "ACCEPT" }).status;
+          this.oneSidedSessionMode = "browser-upload";
+          transferStore.update((s) => ({
+            ...s,
+            status: acceptedStatus,
+            mode: "one-sided-turbo",
+            peerConnections: 4,
+            liveAnnouncement: `Connecting to ${this.activePeer?.name ?? "Peer"} via One-Sided Turbo…`,
+          }));
+          void this.startOneSidedUpload(
+            this.activePeer,
+            this.pendingBundle,
+            msg.transferId,
+            cap,
+            useCount,
+          );
+          return;
+        }
+
+        const curWebSt = transferStore.get().status;
+        const acceptedWebStatus =
+          curWebSt === "accepted" || curWebSt === "transferring"
+            ? curWebSt
+            : transitionTransfer({ status: curWebSt }, { type: "ACCEPT" }).status;
         transferStore.update((s) => ({
           ...s,
-          status: accepted.status,
+          status: acceptedWebStatus,
+          mode: "web",
           peerConnections: useCount,
           liveAnnouncement: `${this.activePeer?.name ?? "Peer"} accepted. Establishing LAN connections…`,
         }));
         await this.startSenderSession(this.activePeer, msg.transferId, useCount);
+        break;
+      }
+
+      case "oneSidedFallback": {
+        if (this.activeTransferId !== msg.transferId) return;
+        const offer = this.pendingIncomingOfferForFallback;
+        if (this.oneSidedSessionMode === "desktop-receive" && offer) {
+          this.oneSidedSessionMode = "none";
+          this.pendingIncomingOfferForFallback = null;
+          void import("./turbo-bridge.js")
+            .then((m) => m.cancelActiveViaTurbo(msg.transferId, false))
+            .catch(() => {});
+          const storageMode = offer.manifest.isFolder ? "opfs-zip64" : "opfs-file";
+          transferStore.update((s) => ({
+            ...s,
+            mode: "web",
+            usesLocalTurboDisk: false,
+            status: "accepted",
+            savedViaFsa: false,
+            savedViaDirectory: false,
+            liveAnnouncement: "Direct LAN endpoint unreachable from peer; switching to WebRTC LAN.",
+          }));
+          this.setupReceiverSession(offer, storageMode, null, null, offer.existingResume);
+        }
         break;
       }
 
@@ -1081,6 +1424,11 @@ export class WebRtcTransferManager {
             }
           }
           return;
+        }
+        if (this.oneSidedSessionMode === "desktop-serve") {
+          void import("./turbo-bridge.js")
+            .then((m) => m.cancelActiveViaTurbo(msg.transferId, false))
+            .catch(() => {});
         }
         this.recordHistory("canceled");
         this.cleanupSession("canceled", "Recipient declined the transfer.", true);
@@ -1102,6 +1450,15 @@ export class WebRtcTransferManager {
           }
           return;
         }
+        if (
+          this.oneSidedSessionMode === "desktop-receive" ||
+          this.oneSidedSessionMode === "desktop-serve"
+        ) {
+          void import("./turbo-bridge.js")
+            .then((m) => m.cancelActiveViaTurbo(msg.transferId, false))
+            .catch(() => {});
+        }
+        this.oneSidedAbort?.abort();
         this.worker?.postMessage({ type: "cancel" });
         this.recordHistory("canceled");
         this.cleanupSession("canceled", "Transfer canceled by peer.", true);
@@ -2332,6 +2689,10 @@ export class WebRtcTransferManager {
     this.pendingSummary = null;
     this.activeResumeKey = null;
     this.labProbe = null;
+    this.oneSidedAbort?.abort();
+    this.oneSidedAbort = null;
+    this.oneSidedSessionMode = "none";
+    this.pendingIncomingOfferForFallback = null;
 
     transferStore.update((s) => ({
       ...s,
@@ -2656,6 +3017,229 @@ export class WebRtcTransferManager {
     );
   }
 
+  private async startOneSidedUpload(
+    peer: PeerInfo,
+    bundle: CollectedBundle,
+    transferId: number,
+    capability: OneSidedCapabilityWire,
+    fallbackPeerConnections: number,
+  ): Promise<void> {
+    const ctrl = new AbortController();
+    this.oneSidedAbort = ctrl;
+    void this.acquireWakeLock();
+    try {
+      const mod = await import("./one-sided-turbo.js");
+      const result = await mod.uploadViaOneSidedTurbo({
+        bundle,
+        capability,
+        signal: ctrl.signal,
+        onProgress: (p) => {
+          const prev = transferStore.get();
+          const nextStatus =
+            prev.status === "accepted"
+              ? transitionTransfer({ status: "accepted" }, { type: "START" }).status
+              : prev.status;
+          const best1s = Math.max(prev.best1sBps ?? 0, p.speedBytesPerSec);
+          const eff = computeLinkEfficiencyPct(p.speedBytesPerSec, null, best1s);
+          const diag = diagnoseSpeed({
+            measuredMbPerS: p.speedBytesPerSec / 1_000_000,
+            best1sMbPerS: best1s / 1_000_000,
+            efficiencyPct: eff,
+            pageHidden: document.hidden,
+          });
+          transferStore.update((s) => ({
+            ...s,
+            status: nextStatus,
+            mode: "one-sided-turbo",
+            bytesTransferred: p.bytesTransferred,
+            totalBytes: p.totalBytes,
+            speedBytesPerSec: p.speedBytesPerSec,
+            best1sBps: best1s,
+            linkEfficiencyPct: eff,
+            verifiedBlocks: p.verifiedBlocks,
+            totalBlocks: p.totalBlocks,
+            etaSeconds: p.etaSeconds,
+            diagnosis: diag,
+          }));
+        },
+      });
+      if (this.activeTransferId !== transferId) return;
+
+      if (result.status === "unreachable") {
+        this.oneSidedSessionMode = "none";
+        this.oneSidedAbort = null;
+        void this.releaseWakeLock();
+        transferStore.update((s) => ({
+          ...s,
+          mode: "web",
+          peerConnections: fallbackPeerConnections,
+          liveAnnouncement: "One-Sided Turbo unreachable; switching to WebRTC LAN.",
+        }));
+        this.signal.sendSignal(peer.deviceId, {
+          kind: "oneSidedFallback",
+          transferId,
+        } satisfies PeerSignalPayload);
+        return;
+      }
+
+      if (result.status === "canceled") {
+        return;
+      }
+
+      this.oneSidedSessionMode = "none";
+      this.oneSidedAbort = null;
+      void this.releaseWakeLock();
+      transferStore.update((s) => ({
+        ...s,
+        status: "done",
+        mode: "one-sided-turbo",
+        bytesTransferred: bundle.totalBytes,
+        verifiedBlocks: s.totalBlocks,
+        verifiedIntegrity: true,
+        checksumStatus: "verified",
+        rootHashHex: result.rootHashHex,
+        speedBytesPerSec: result.avgBytesPerSec,
+        etaSeconds: 0,
+        diagnosis: null,
+        liveAnnouncement: `Sent ${bundle.rootName} via One-Sided Turbo.`,
+      }));
+      this.recordHistory("done");
+      if (this.activeResumeKey) {
+        void deleteResumeRecord(this.activeResumeKey).then(() => this.refreshResumableList());
+      }
+      this.pendingBundle = null;
+      this.pendingSendPlan = null;
+      this.pendingSummary = null;
+      this.activeResumeKey = null;
+    } catch (err) {
+      if (this.activeTransferId !== transferId || ctrl.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : "One-Sided Turbo upload failed";
+      this.recordHistory("failed");
+      this.cleanupSession("failed", msg, true);
+    }
+  }
+
+  private async startOneSidedDownload(
+    offer: IncomingOfferContext,
+    capability: OneSidedCapabilityWire,
+    pickedHandle: FileSystemFileHandle | FileSystemDirectoryHandle | null,
+  ): Promise<void> {
+    const ctrl = new AbortController();
+    this.oneSidedAbort = ctrl;
+    void this.acquireWakeLock();
+    try {
+      const mod = await import("./one-sided-turbo.js");
+      const result = await mod.downloadViaOneSidedTurbo({
+        capability,
+        rootName: offer.manifest.rootName,
+        isFolder: offer.manifest.isFolder,
+        totalBytes: offer.manifest.totalBytes,
+        pickedHandle,
+        signal: ctrl.signal,
+        onReachable: () => {
+          const cur = transferStore.get();
+          if (cur.status === "accepted") {
+            const running = transitionTransfer({ status: "accepted" }, { type: "START" });
+            transferStore.update((s) => ({
+              ...s,
+              status: running.status,
+              mode: "one-sided-turbo",
+              badge: "Direct LAN HTTP/HTTPS",
+            }));
+          }
+        },
+        onProgress: (p) => {
+          const prev = transferStore.get();
+          const best1s = Math.max(prev.best1sBps ?? 0, p.speedBytesPerSec);
+          const eff = computeLinkEfficiencyPct(p.speedBytesPerSec, null, best1s);
+          const diag = diagnoseSpeed({
+            measuredMbPerS: p.speedBytesPerSec / 1_000_000,
+            best1sMbPerS: best1s / 1_000_000,
+            efficiencyPct: eff,
+            pageHidden: document.hidden,
+          });
+          transferStore.update((s) => ({
+            ...s,
+            mode: "one-sided-turbo",
+            bytesTransferred: p.bytesTransferred,
+            totalBytes: p.totalBytes,
+            speedBytesPerSec: p.speedBytesPerSec,
+            best1sBps: best1s,
+            linkEfficiencyPct: eff,
+            verifiedBlocks: p.verifiedBlocks,
+            totalBlocks: p.totalBlocks,
+            etaSeconds: p.etaSeconds,
+            diagnosis: diag,
+          }));
+        },
+      });
+      if (this.activeTransferId !== offer.transferId) return;
+
+      if (result.status === "unreachable") {
+        this.signal.sendSignal(offer.fromPeer.deviceId, {
+          kind: "transferCancel",
+          transferId: offer.transferId,
+        } satisfies PeerSignalPayload);
+        this.recordHistory("failed");
+        this.cleanupSession(
+          "failed",
+          "One-Sided Turbo endpoint unreachable. Ensure both devices share the same Wi-Fi and allow the LAN firewall port, or drag-and-drop files in Web mode.",
+          true,
+          diagnoseSpeed({ connectionTimedOut: true }),
+        );
+        return;
+      }
+
+      if (result.status === "canceled") {
+        return;
+      }
+
+      if (result.downloadUrl && result.downloadName) {
+        const a = document.createElement("a");
+        a.href = result.downloadUrl;
+        a.download = result.downloadName;
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+
+      this.oneSidedSessionMode = "none";
+      this.oneSidedAbort = null;
+      void this.releaseWakeLock();
+      transferStore.update((s) => ({
+        ...s,
+        status: "done",
+        mode: "one-sided-turbo",
+        bytesTransferred: offer.manifest.totalBytes,
+        verifiedBlocks: s.totalBlocks,
+        verifiedIntegrity: true,
+        checksumStatus: "verified",
+        rootHashHex: result.rootHashHex,
+        speedBytesPerSec: result.avgBytesPerSec,
+        etaSeconds: 0,
+        downloadUrl: result.downloadUrl,
+        downloadName: result.downloadName,
+        savedViaFsa: result.savedViaFsa,
+        savedViaDirectory: result.savedViaDirectory,
+        diagnosis: null,
+        liveAnnouncement: `Received ${offer.manifest.rootName} via One-Sided Turbo.`,
+      }));
+      this.recordHistory("done");
+      if (this.activeResumeKey) {
+        void deleteResumeRecord(this.activeResumeKey).then(() => this.refreshResumableList());
+      }
+      this.pendingOffer = null;
+      this.pendingSummary = null;
+      this.activeResumeKey = null;
+    } catch (err) {
+      if (this.activeTransferId !== offer.transferId || ctrl.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : "One-Sided Turbo download failed";
+      this.recordHistory("failed");
+      this.cleanupSession("failed", msg, true);
+    }
+  }
+
   private cleanupSession(
     finalStatus: "idle" | "failed" | "canceled",
     errorMsg: string | null,
@@ -2694,6 +3278,10 @@ export class WebRtcTransferManager {
     this.pendingSummary = null;
     this.activeResumeKey = null;
     this.labProbe = null;
+    this.oneSidedAbort?.abort();
+    this.oneSidedAbort = null;
+    this.oneSidedSessionMode = "none";
+    this.pendingIncomingOfferForFallback = null;
 
     if (finalStatus === "canceled") {
       this.lastOfferAttempt = null;

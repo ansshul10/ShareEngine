@@ -17,11 +17,11 @@
 
   const { transfer, allowStun = true, onEnableStun, onAccept, onDecline }: Props = $props();
   const showStunMismatchPrompt = $derived(
-    transfer.mode !== "turbo" && transfer.senderAllowStun && !allowStun,
+    transfer.mode === "web" && transfer.senderAllowStun && !allowStun,
   );
 
   function pickDestinationHandle(): Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null {
-    if (transfer.mode === "turbo") {
+    if (transfer.mode === "turbo" || transfer.usesLocalTurboDisk) {
       return null;
     }
     // Section 15.2: invoke showDirectoryPicker / showSaveFilePicker synchronously before any await
@@ -67,6 +67,8 @@
       <div class="dt-badges se-mt-8">
         {#if transfer.mode === "turbo"}
           <Badge accent>Mode: Turbo</Badge>
+        {:else if transfer.mode === "one-sided-turbo"}
+          <Badge accent>Mode: One-Sided Turbo</Badge>
         {:else}
           <Badge>Web</Badge>
         {/if}

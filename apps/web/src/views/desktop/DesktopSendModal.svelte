@@ -3,6 +3,7 @@
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import { attachFocusTrap } from "$lib/a11y/focus-trap.js";
   import { shouldSkipCompressionByName } from "$lib/engine/compression.js";
+  import { isLanEndpointCompatible } from "$lib/engine/one-sided-utils.js";
   import {
     collectFromDataTransfer,
     collectFromFileList,
@@ -20,6 +21,7 @@
     onSendFiles: (targets: PeerInfo[], bundle: CollectedBundle) => void;
     onSendText: (peer: PeerInfo, text: string) => void;
     onSendTurboNative?: ((peer: PeerInfo, mode: TurboPickMode, paths?: string[]) => Promise<void>) | undefined;
+    onSendOneSidedTurboNative?: ((peer: PeerInfo, mode: TurboPickMode, paths?: string[]) => Promise<void>) | undefined;
     onIngestTurboFiles?: ((peer: PeerInfo, files: File[]) => Promise<void>) | undefined;
     onClose: () => void;
   }
@@ -32,6 +34,7 @@
     onSendFiles,
     onSendText,
     onSendTurboNative,
+    onSendOneSidedTurboNative,
     onIngestTurboFiles,
     onClose,
   }: Props = $props();
@@ -43,6 +46,21 @@
       Boolean(
         peers[0]?.caps.turbo ||
           turbo.peers.some((tp) => tp.deviceId === peers[0]?.deviceId),
+      ),
+  );
+  const targetSupportsOneSidedNative = $derived(
+    !isBroadcast &&
+      !targetSupportsTurbo &&
+      turbo.status === "connected" &&
+      Boolean(turbo.lanHttps && isLanEndpointCompatible(turbo.lanHttps.baseUrl)) &&
+      Boolean(onSendOneSidedTurboNative),
+  );
+  const targetAcceptsBrowserOneSided = $derived(
+    !isBroadcast &&
+      !targetSupportsTurbo &&
+      Boolean(
+        peers[0]?.caps.turbo?.lanHttps &&
+          isLanEndpointCompatible(peers[0].caps.turbo.lanHttps.baseUrl),
       ),
   );
   let transportChoice = $state<"turbo" | "web">("web");
@@ -160,7 +178,11 @@
               ? peers.map((p) => p.name).join(", ")
               : transportChoice === "turbo" && targetSupportsTurbo
                 ? `${peers[0]?.browser ?? "Desktop"} · Native Turbo (mTLS / QUIC)`
-                : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E encrypted`}
+                : targetSupportsOneSidedNative
+                  ? `${peers[0]?.browser ?? "Browser"} · One-Sided Turbo or WebRTC`
+                  : targetAcceptsBrowserOneSided
+                    ? `${peers[0]?.browser ?? "Desktop"} · One-Sided Turbo (Direct LAN HTTP/HTTPS)`
+                    : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E encrypted`}
           </p>
         </div>
       </div>
@@ -283,6 +305,41 @@
             </NeumorphicButton>
             <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
               Drop / Stage from browser
+            </NeumorphicButton>
+          </div>
+        {:else if targetSupportsOneSidedNative && peers[0]}
+          <span class="se-fs-16 se-fw-500">Serve directly from disk (One-Sided Turbo) or drop browser files</span>
+          <span class="se-fs-14 se-ink-2">
+            No app needed on {peers[0].name} — your desktop Turbo agent streams 4 MiB BLAKE3 blocks over parallel LAN HTTP/HTTPS.
+          </span>
+          <div class="se-flex se-gap-10 se-wrap se-justify-center">
+            <NeumorphicButton
+              variant="secondary"
+              testId="one-sided-native-files-btn"
+              onclick={() => {
+                const targetPeer = peers[0]!;
+                onClose();
+                void onSendOneSidedTurboNative?.(targetPeer, "files");
+              }}
+            >
+              Pick files via One-Sided Turbo…
+            </NeumorphicButton>
+            <NeumorphicButton
+              variant="secondary"
+              testId="one-sided-native-folder-btn"
+              onclick={() => {
+                const targetPeer = peers[0]!;
+                onClose();
+                void onSendOneSidedTurboNative?.(targetPeer, "folder");
+              }}
+            >
+              Pick folder via One-Sided Turbo…
+            </NeumorphicButton>
+            <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
+              Select browser files
+            </NeumorphicButton>
+            <NeumorphicButton variant="secondary" onclick={() => folderInput?.click()}>
+              Select browser folder
             </NeumorphicButton>
           </div>
         {:else}

@@ -40,7 +40,7 @@
   const speedLabel = $derived(formatMeasuredSpeed(transfer.speedBytesPerSec, unit) || "Measured live");
   const isActive = $derived(isTransferActive(transfer.status));
   const showStunFallbackCta = $derived(
-    transfer.mode !== "turbo" &&
+    transfer.mode === "web" &&
       transfer.status === "failed" &&
       !allowStun &&
       (transfer.diagnosis?.code === "isolation" || transfer.diagnosis?.code === "non_host"),
@@ -120,7 +120,11 @@
       {statusKicker}
     </span>
     <span class="se-badge tabular">
-      {transfer.mode === "turbo" ? "Turbo" : `Web · ${transfer.peerConnections} conn`}
+      {transfer.mode === "turbo"
+        ? "Turbo"
+        : transfer.mode === "one-sided-turbo"
+          ? "One-Sided Turbo"
+          : `Web · ${transfer.peerConnections} conn`}
     </span>
   </div>
 
@@ -317,9 +321,9 @@
   {/if}
 
   <div class="mb-transfer-actions">
-    {#if transfer.status === "transferring"}
+    {#if transfer.status === "transferring" && transfer.mode === "web"}
       <NeumorphicButton variant="secondary" onclick={onPause}>Pause</NeumorphicButton>
-    {:else if transfer.status === "paused"}
+    {:else if transfer.status === "paused" && transfer.mode === "web"}
       <NeumorphicButton variant="primary" onclick={onResume}>Resume</NeumorphicButton>
     {/if}
     {#if isActive || transfer.status === "resumable"}

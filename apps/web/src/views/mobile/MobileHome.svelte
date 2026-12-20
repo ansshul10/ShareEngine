@@ -203,7 +203,11 @@
               <p class="mb-card-title">{item.peer.name}</p>
               <p class="mb-card-caption">
                 {item.peer.browser} · {item.peer.kind}
-                {item.peer.caps.turbo ? " · Turbo ready" : ""}
+                {item.peer.caps.turbo?.lanHttps
+                  ? " · One-Sided Turbo ready"
+                  : item.peer.caps.turbo
+                    ? " · Turbo ready"
+                    : ""}
               </p>
             </div>
           </div>
@@ -220,7 +224,7 @@
                 <Badge>Auto-accept</Badge>
               {/if}
               {#if item.peer.caps.turbo}
-                <Badge accent>Turbo</Badge>
+                <Badge accent>{item.peer.caps.turbo.lanHttps ? "Turbo LAN" : "Turbo"}</Badge>
               {/if}
             </div>
             <span class="mb-card-action">

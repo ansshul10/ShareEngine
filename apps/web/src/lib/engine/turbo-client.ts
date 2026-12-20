@@ -2,6 +2,8 @@ import type {
   TurboCancelRequest,
   TurboEvent,
   TurboHelloResponse,
+  TurboLanSessionRequest,
+  TurboLanSessionResponse,
   TurboOpenFolderRequest,
   TurboPeerInfo,
   TurboRespondRequest,
@@ -445,6 +447,18 @@ export class TurboLoopbackClient {
       throw new Error((await res.text().catch(() => "")) || `Turbo send failed (${res.status})`);
     }
     return (await res.json()) as TurboSendResponse;
+  }
+
+  async provisionLanSession(req: TurboLanSessionRequest): Promise<TurboLanSessionResponse> {
+    const { port, token } = this.requireConnected();
+    const res = await this.fetchImpl(
+      `http://127.0.0.1:${port}/v1/lan/sessions`,
+      buildLoopbackFetchInit("POST", token, JSON.stringify(req)),
+    );
+    if (!res.ok) {
+      throw new Error((await res.text().catch(() => "")) || `LAN session setup failed (${res.status})`);
+    }
+    return (await res.json()) as TurboLanSessionResponse;
   }
 
   async ingestDroppedFile(

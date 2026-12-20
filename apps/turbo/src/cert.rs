@@ -118,16 +118,39 @@ pub fn load_or_create_cert(dir: &Path, device_id: &str) -> Result<TurboIdentityC
     })
 }
 
-fn pem_to_certs(pem_str: &str) -> Result<Vec<CertificateDer<'static>>> {
+pub(crate) fn pem_to_certs(pem_str: &str) -> Result<Vec<CertificateDer<'static>>> {
     let ders = extract_pem_blocks(pem_str, "CERTIFICATE")?;
     Ok(ders.into_iter().map(CertificateDer::from).collect())
 }
 
-fn pem_to_private_key(pem_str: &str) -> Result<Vec<u8>> {
+pub(crate) fn pem_to_private_key(pem_str: &str) -> Result<Vec<u8>> {
     extract_pem_blocks(pem_str, "PRIVATE KEY")?
         .into_iter()
         .next()
         .ok_or_else(|| anyhow!("missing PRIVATE KEY PEM block"))
+}
+
+pub(crate) fn pem_to_any_private_key(pem_str: &str) -> Result<PrivateKeyDer<'static>> {
+    if let Ok(pkcs8) = extract_pem_blocks(pem_str, "PRIVATE KEY")
+        && let Some(first) = pkcs8.into_iter().next()
+    {
+        return Ok(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(first)));
+    }
+    if let Ok(sec1) = extract_pem_blocks(pem_str, "EC PRIVATE KEY")
+        && let Some(first) = sec1.into_iter().next()
+    {
+        return Ok(PrivateKeyDer::Sec1(
+            rustls::pki_types::PrivateSec1KeyDer::from(first),
+        ));
+    }
+    if let Ok(pkcs1) = extract_pem_blocks(pem_str, "RSA PRIVATE KEY")
+        && let Some(first) = pkcs1.into_iter().next()
+    {
+        return Ok(PrivateKeyDer::Pkcs1(
+            rustls::pki_types::PrivatePkcs1KeyDer::from(first),
+        ));
+    }
+    anyhow::bail!("no supported PEM private key block found")
 }
 
 fn extract_pem_blocks(pem_str: &str, label: &str) -> Result<Vec<Vec<u8>>> {
@@ -353,6 +376,29 @@ pub fn build_client_config(
         .with_client_auth_cert(vec![identity.cert_der.clone()], key)
         .context("rustls mTLS client auth cert")?;
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    Ok(cfg)
+}
+
+/// Builds a standard TLS server config (no client cert auth) for browser LAN HTTPS endpoints
+/// (`mkcert` or ACME DNS-01 leaf certificates).
+pub fn build_lan_tls_server_config(cert_path: &Path, key_path: &Path) -> Result<ServerConfig> {
+    let cert_pem = fs::read_to_string(cert_path)
+        .with_context(|| format!("read LAN cert {}", cert_path.display()))?;
+    let key_pem = fs::read_to_string(key_path)
+        .with_context(|| format!("read LAN key {}", key_path.display()))?;
+    let certs = pem_to_certs(&cert_pem)?;
+    if certs.is_empty() {
+        anyhow::bail!("no CERTIFICATE block found in {}", cert_path.display());
+    }
+    let key = pem_to_any_private_key(&key_pem)?;
+    let provider = Arc::new(default_provider());
+    let mut cfg = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .context("rustls LAN server protocol versions")?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .context("rustls LAN server cert")?;
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(cfg)
 }
 

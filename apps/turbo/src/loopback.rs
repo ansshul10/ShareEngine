@@ -3,6 +3,7 @@
 
 use crate::autostart::set_start_at_login;
 use crate::discovery::DiscoveryManager;
+use crate::lan_server::LanServerManager;
 use crate::sanitize::resolve_safe_output_path;
 use crate::state_store::StateStore;
 use crate::transfer::{TargetEndpoint, TransferCoordinator};
@@ -23,9 +24,9 @@ use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use se_proto::{
-    DeviceKind, TurboCancelRequest, TurboEvent, TurboHelloResponse, TurboOpenFolderRequest,
-    TurboPeerInfo, TurboRespondRequest, TurboSendRequest, TurboSendResponse, TurboSessionRequest,
-    TurboSessionResponse, TurboSettingsPatch,
+    DeviceKind, TurboCancelRequest, TurboEvent, TurboHelloResponse, TurboLanSessionRequest,
+    TurboOpenFolderRequest, TurboPeerInfo, TurboRespondRequest, TurboSendRequest,
+    TurboSendResponse, TurboSessionRequest, TurboSessionResponse, TurboSettingsPatch,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -53,6 +54,7 @@ pub struct LoopbackState {
     pub state_store: Arc<StateStore>,
     pub discovery: Arc<DiscoveryManager>,
     pub transfer: Arc<TransferCoordinator>,
+    pub lan_server: Arc<LanServerManager>,
     pub events_tx: broadcast::Sender<TurboEvent>,
     pub allowed_origins: HashSet<String>,
     pub auto_approve_origins: HashSet<String>,
@@ -157,6 +159,7 @@ pub fn build_loopback_router(state: Arc<LoopbackState>) -> Router {
         .route("/v1/ingest", any(handle_ingest))
         .route("/v1/respond", post(handle_respond))
         .route("/v1/cancel", post(handle_cancel))
+        .route("/v1/lan/sessions", post(handle_lan_session))
         .route("/v1/open-folder", post(handle_open_folder))
         .route("/v1/settings", post(handle_settings))
         .route("/v1/events", get(handle_events))
@@ -290,6 +293,7 @@ async fn handle_hello(
         } else {
             String::new()
         },
+        lan_https: state.lan_server.caps(),
     })
 }
 
@@ -416,7 +420,23 @@ async fn handle_cancel(
         return err;
     }
     state.transfer.cancel_transfer(req.transfer_id);
+    state.lan_server.cancel_session(req.transfer_id);
     StatusCode::NO_CONTENT.into_response()
+}
+
+async fn handle_lan_session(
+    State(state): State<Arc<LoopbackState>>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+    Json(req): Json<TurboLanSessionRequest>,
+) -> Response {
+    if let Err(err) = require_auth(&state, &headers, &query) {
+        return err;
+    }
+    match state.lan_server.provision_session(req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
+    }
 }
 
 async fn handle_open_folder(

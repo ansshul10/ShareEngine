@@ -379,7 +379,9 @@
                 <Badge>Auto-accept</Badge>
               {/if}
               {#if item.peer.caps.turbo}
-                <Badge accent={turbo.status === "connected"}>Turbo</Badge>
+                <Badge accent={turbo.status === "connected" || Boolean(item.peer.caps.turbo.lanHttps)}>
+                  {item.peer.caps.turbo.lanHttps && turbo.status !== "connected" ? "Turbo LAN" : "Turbo"}
+                </Badge>
               {/if}
             </div>
           </div>

@@ -39,26 +39,26 @@ const MAX_CTRL_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ManifestFileEntry {
-    file_index: u32,
-    relative_path: String,
-    size: u64,
-    is_dir: bool,
+pub(crate) struct ManifestFileEntry {
+    pub(crate) file_index: u32,
+    pub(crate) relative_path: String,
+    pub(crate) size: u64,
+    pub(crate) is_dir: bool,
 }
 
 #[derive(Debug, Clone)]
-struct SourceFileSpec {
-    entry: ManifestFileEntry,
-    disk_path: PathBuf,
+pub(crate) struct SourceFileSpec {
+    pub(crate) entry: ManifestFileEntry,
+    pub(crate) disk_path: PathBuf,
 }
 
 #[derive(Debug, Clone)]
-struct SendBlockDesc {
-    block_index: u32,
-    file_index: u32,
-    offset_in_file: u64,
-    byte_len: usize,
-    disk_path: PathBuf,
+pub(crate) struct SendBlockDesc {
+    pub(crate) block_index: u32,
+    pub(crate) file_index: u32,
+    pub(crate) offset_in_file: u64,
+    pub(crate) byte_len: usize,
+    pub(crate) disk_path: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -175,7 +175,7 @@ pub struct TransferCoordinator {
     headless_mode: bool,
     pending_decisions: DashMap<u32, oneshot::Sender<(bool, Option<PathBuf>)>>,
     cancel_flags: DashMap<u32, Arc<AtomicBool>>,
-    completed_paths: DashMap<u32, PathBuf>,
+    completed_paths: Arc<DashMap<u32, PathBuf>>,
 }
 
 impl TransferCoordinator {
@@ -203,8 +203,13 @@ impl TransferCoordinator {
             headless_mode,
             pending_decisions: DashMap::new(),
             cancel_flags: DashMap::new(),
-            completed_paths: DashMap::new(),
+            completed_paths: Arc::new(DashMap::new()),
         })
+    }
+
+    #[must_use]
+    pub fn completed_paths_handle(&self) -> Arc<DashMap<u32, PathBuf>> {
+        Arc::clone(&self.completed_paths)
     }
 
     pub fn set_auto_accept_all(&self, val: bool) {
@@ -1468,16 +1473,16 @@ pub struct TargetEndpoint {
     pub expected_cert_fp: Option<String>,
 }
 
-struct CollectedSourceManifest {
-    root_name: String,
-    is_folder: bool,
-    total_bytes: u64,
-    fingerprint_key: String,
-    sources: Vec<SourceFileSpec>,
-    blocks: Vec<SendBlockDesc>,
+pub(crate) struct CollectedSourceManifest {
+    pub(crate) root_name: String,
+    pub(crate) is_folder: bool,
+    pub(crate) total_bytes: u64,
+    pub(crate) fingerprint_key: String,
+    pub(crate) sources: Vec<SourceFileSpec>,
+    pub(crate) blocks: Vec<SendBlockDesc>,
 }
 
-fn collect_source_manifest(paths: &[PathBuf]) -> Result<CollectedSourceManifest> {
+pub(crate) fn collect_source_manifest(paths: &[PathBuf]) -> Result<CollectedSourceManifest> {
     if paths.is_empty() {
         anyhow::bail!("no files selected");
     }
@@ -1627,7 +1632,7 @@ fn walk_dir_recursive(
     Ok(())
 }
 
-fn pick_native_paths(mode: TurboPickMode) -> Vec<PathBuf> {
+pub(crate) fn pick_native_paths(mode: TurboPickMode) -> Vec<PathBuf> {
     match mode {
         TurboPickMode::Folder => rfd::FileDialog::new()
             .set_title("ShareEngine Turbo — Select Folder")
@@ -1777,7 +1782,7 @@ async fn write_vectored_all<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-fn open_sequential_read(path: &Path) -> Result<File> {
+pub(crate) fn open_sequential_read(path: &Path) -> Result<File> {
     let f = File::open(path).with_context(|| format!("open source {}", path.display()))?;
     #[cfg(target_os = "linux")]
     {
@@ -1789,7 +1794,11 @@ fn open_sequential_read(path: &Path) -> Result<File> {
     Ok(f)
 }
 
-fn positional_read_exact(file: &File, mut offset: u64, mut dst: &mut [u8]) -> Result<()> {
+pub(crate) fn positional_read_exact(
+    file: &File,
+    mut offset: u64,
+    mut dst: &mut [u8],
+) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileExt;
@@ -1818,7 +1827,7 @@ fn positional_read_exact(file: &File, mut offset: u64, mut dst: &mut [u8]) -> Re
     }
 }
 
-fn positional_write_all(file: &File, mut offset: u64, mut src: &[u8]) -> Result<()> {
+pub(crate) fn positional_write_all(file: &File, mut offset: u64, mut src: &[u8]) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileExt;

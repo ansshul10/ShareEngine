@@ -1,4 +1,6 @@
 import type {
+  LanSessionFileEntry,
+  OneSidedCapabilityWire,
   PeerInfo,
   TurboEvent,
   TurboPeerInfo,
@@ -11,6 +13,8 @@ import {
   transferStore,
   turboStore,
 } from "$lib/state/stores.js";
+import { signText, type DeviceIdentity } from "./identity.js";
+import { buildOneSidedCapSignMessage } from "./one-sided-utils.js";
 import { getTurboClient } from "./turbo-client.js";
 import type { SignalingClient } from "./signaling.js";
 
@@ -22,10 +26,14 @@ export function bindTurboSignaling(signal: SignalingClient): void {
   boundSignaling = signal;
   const snap = turboStore.get();
   if (snap.status === "connected" && snap.port && snap.certFp && snap.transport) {
-    // Advertise native transport port (not loopback API port) to peers
-    const trPort = getTurboClient().getSnapshot().hello?.port;
-    if (trPort) {
-      signal.setTurboCaps({ port: trPort, certFp: snap.certFp });
+    // Advertise native transport port (not loopback API port) + optional LAN HTTPS caps to peers
+    const hello = getTurboClient().getSnapshot().hello;
+    if (hello?.port) {
+      signal.setTurboCaps({
+        port: hello.port,
+        certFp: snap.certFp,
+        ...(hello.lanHttps ? { lanHttps: hello.lanHttps } : {}),
+      });
     }
   }
 }
@@ -46,6 +54,7 @@ function ensureWired(): void {
       transport: snap.hello?.transport ?? null,
       startAtLogin: snap.hello?.startAtLogin ?? false,
       downloadDir: snap.hello?.downloadDir ?? "",
+      lanHttps: snap.hello?.lanHttps ?? null,
       peers: snap.peers,
       eventChannel: snap.eventChannel,
       error: snap.error,
@@ -165,14 +174,75 @@ function ensureWired(): void {
         verifiedIntegrity: ev.verifiedIntegrity,
         checksumStatus: ev.verifiedIntegrity ? "verified" : "unverified",
       });
+    } else if (ev.t === "lanTransferProgress") {
+      const curStore = transferStore.get();
+      if (curStore.transferId === ev.transferId && curStore.mode === "web") return;
+      const rem =
+        ev.speedBytesPerSec > 0
+          ? Math.max(0, ev.totalBytes - ev.bytesTransferred) / ev.speedBytesPerSec
+          : null;
+      transferStore.update((s) => ({
+        ...s,
+        transferId: ev.transferId,
+        status: ev.bytesTransferred > 0 || s.status === "transferring" ? "transferring" : s.status,
+        mode: "one-sided-turbo",
+        turboStreams: ev.streams,
+        turboSavePath: ev.savePath ?? s.turboSavePath,
+        direction: ev.direction === "receive" ? "receive" : "send",
+        bytesTransferred: ev.bytesTransferred,
+        totalBytes: ev.totalBytes,
+        speedBytesPerSec: ev.speedBytesPerSec > 0 ? ev.speedBytesPerSec : s.speedBytesPerSec,
+        etaSeconds: rem,
+        verifiedBlocks: ev.verifiedBlocks,
+        totalBlocks: ev.totalBlocks,
+        verifiedIntegrity: ev.verifiedIntegrity,
+        error: null,
+      }));
+    } else if (ev.t === "lanTransferCompleted") {
+      const curStore = transferStore.get();
+      if (curStore.transferId === ev.transferId && curStore.mode === "web") return;
+      transferStore.update((s) => ({
+        ...s,
+        transferId: ev.transferId,
+        status: "done",
+        mode: "one-sided-turbo",
+        turboSavePath: ev.savePath ?? s.turboSavePath,
+        direction: ev.direction === "receive" ? "receive" : "send",
+        bytesTransferred: ev.totalBytes,
+        totalBytes: ev.totalBytes,
+        speedBytesPerSec: ev.avgBytesPerSec,
+        verifiedIntegrity: ev.verifiedIntegrity,
+        rootHashHex: ev.rootHashHex,
+        etaSeconds: 0,
+        liveAnnouncement: `One-Sided Turbo ${ev.direction === "receive" ? "saved" : "sent"} ${ev.rootName}`,
+      }));
+
+      const cur = transferStore.get();
+      appendHistory({
+        id: `lan-${Date.now()}-${ev.transferId}`,
+        timestamp: Date.now(),
+        direction: ev.direction === "receive" ? "receive" : "send",
+        ...(cur.peer?.deviceId ? { peerDeviceId: cur.peer.deviceId } : {}),
+        peerName: cur.peer?.name ?? "LAN Browser",
+        itemKind: cur.manifest?.isFolder ? "folder" : "file",
+        fileName: ev.rootName,
+        fileCount: cur.manifest?.entryCount ?? 1,
+        fileSize: ev.totalBytes,
+        status: "done",
+        avgBytesPerSec: ev.avgBytesPerSec,
+        verifiedIntegrity: ev.verifiedIntegrity,
+        checksumStatus: ev.verifiedIntegrity ? "verified" : "unverified",
+      });
     } else if (ev.t === "transferFailed") {
       if (turboStore.get().incomingOffer?.transferId === ev.transferId) {
         turboStore.update((s) => ({ ...s, incomingOffer: null }));
       }
+      const curStore = transferStore.get();
+      if (curStore.transferId === ev.transferId && curStore.mode === "web") return;
       transferStore.update((s) => ({
         ...s,
         status: "failed",
-        mode: "turbo",
+        mode: s.mode === "one-sided-turbo" ? "one-sided-turbo" : "turbo",
         error: ev.message,
         liveAnnouncement: `Turbo transfer stopped: ${ev.message}`,
       }));
@@ -187,6 +257,7 @@ export async function connectTurbo(explicitPorts?: number[]): Promise<void> {
     boundSignaling.setTurboCaps({
       port: snap.hello.port,
       certFp: snap.hello.certFp,
+      ...(snap.hello.lanHttps ? { lanHttps: snap.hello.lanHttps } : {}),
     });
   }
 }
@@ -294,9 +365,14 @@ export async function respondIncomingViaTurbo(transferId: number, accept: boolea
   }
 }
 
-export async function cancelActiveViaTurbo(transferId: number): Promise<void> {
+export async function cancelActiveViaTurbo(
+  transferId: number,
+  resetUiStore = true,
+): Promise<void> {
   await getTurboClient().cancelTransfer(transferId);
-  transferStore.set(INITIAL_TRANSFER_VIEW);
+  if (resetUiStore) {
+    transferStore.set(INITIAL_TRANSFER_VIEW);
+  }
 }
 
 export async function openFolderViaTurbo(transferId?: number, path?: string): Promise<string> {
@@ -305,4 +381,109 @@ export async function openFolderViaTurbo(transferId?: number, path?: string): Pr
 
 export async function updateSettingsViaTurbo(patch: TurboSettingsPatch): Promise<void> {
   await getTurboClient().updateSettings(patch);
+}
+
+export async function provisionOneSidedReceiveCapability(
+  identity: DeviceIdentity,
+  params: {
+    transferId: number;
+    peerDeviceId: string;
+    peerName: string;
+    rootName: string;
+    isFolder: boolean;
+    totalBytes: number;
+    blockSize: number;
+    totalBlocks: number;
+    fingerprintKey?: string;
+    files: LanSessionFileEntry[];
+  },
+): Promise<OneSidedCapabilityWire> {
+  ensureWired();
+  const client = getTurboClient();
+  const res = await client.provisionLanSession({
+    direction: "receive",
+    peerDeviceId: params.peerDeviceId,
+    peerName: params.peerName,
+    transferId: params.transferId,
+    rootName: params.rootName,
+    isFolder: params.isFolder,
+    totalBytes: params.totalBytes,
+    blockSize: params.blockSize,
+    totalBlocks: params.totalBlocks,
+    ...(params.fingerprintKey ? { fingerprintKey: params.fingerprintKey } : {}),
+    files: params.files,
+  });
+  const sig = await signText(identity, buildOneSidedCapSignMessage(res));
+  return {
+    transferId: res.transferId,
+    baseUrl: res.baseUrl,
+    token: res.token,
+    expiresAt: res.expiresAt,
+    sig,
+    files: res.files,
+    haveBlocks: res.haveBlocks,
+  };
+}
+
+export async function provisionOneSidedSendCapability(
+  identity: DeviceIdentity,
+  peer: PeerInfo,
+  pickMode: TurboPickMode,
+  explicitPaths?: string[],
+): Promise<{
+  canceledPicker: boolean;
+  rootName: string;
+  isFolder: boolean;
+  totalBytes: number;
+  blockSize: number;
+  totalBlocks: number;
+  capability: OneSidedCapabilityWire;
+}> {
+  ensureWired();
+  const client = getTurboClient();
+  const res = await client.provisionLanSession({
+    direction: "send",
+    peerDeviceId: peer.deviceId,
+    peerName: peer.name,
+    pickMode: explicitPaths && explicitPaths.length > 0 ? "paths" : pickMode,
+    ...(explicitPaths && explicitPaths.length > 0 ? { paths: explicitPaths } : {}),
+    files: [],
+  });
+  if (res.canceledPicker) {
+    return {
+      canceledPicker: true,
+      rootName: "",
+      isFolder: false,
+      totalBytes: 0,
+      blockSize: res.blockSize,
+      totalBlocks: 0,
+      capability: {
+        transferId: res.transferId,
+        baseUrl: res.baseUrl,
+        token: "",
+        expiresAt: res.expiresAt,
+        sig: "",
+        files: [],
+        haveBlocks: [],
+      },
+    };
+  }
+  const sig = await signText(identity, buildOneSidedCapSignMessage(res));
+  return {
+    canceledPicker: false,
+    rootName: res.rootName,
+    isFolder: res.isFolder,
+    totalBytes: res.totalBytes,
+    blockSize: res.blockSize,
+    totalBlocks: res.totalBlocks,
+    capability: {
+      transferId: res.transferId,
+      baseUrl: res.baseUrl,
+      token: res.token,
+      expiresAt: res.expiresAt,
+      sig,
+      files: res.files,
+      haveBlocks: res.haveBlocks,
+    },
+  };
 }

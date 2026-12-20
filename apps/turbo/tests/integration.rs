@@ -2,15 +2,18 @@
 
 use se_core::{DEFAULT_BLOCK_SIZE, hash_block};
 use se_proto::{
-    TurboEvent, TurboHelloResponse, TurboPeerSource, TurboSendRequest, TurboSessionResponse,
+    LanSessionFileEntry, OneSidedDirection, TurboEvent, TurboHelloResponse, TurboLanSessionRequest,
+    TurboLanSessionResponse, TurboPeerSource, TurboSendRequest, TurboSessionResponse,
     TurboTransportKind,
 };
 use sha2::Digest;
 use std::fs::{self, File};
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use turbo::lan_server::{LanListenerMode, LanServerConfig};
 use turbo::{AgentConfig, RunningTurboAgent};
 
 async fn raw_http_request(addr: std::net::SocketAddr, raw_req: &str) -> String {
@@ -478,4 +481,380 @@ async fn agents_complete_tcp_tls_folder_quic_fallback_and_kill_resume() {
 
     agent_a.shutdown().await;
     agent_b_restarted.shutdown().await;
+}
+
+async fn raw_http_bytes(addr: std::net::SocketAddr, raw_req: &[u8]) -> (String, Vec<u8>) {
+    let mut stream = TcpStream::connect(addr).await.expect("connect lan");
+    stream.write_all(raw_req).await.expect("write lan req");
+    let mut buf = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf)).await;
+    let split_pos = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(buf.len());
+    let head = String::from_utf8_lossy(&buf[..split_pos]).into_owned();
+    let body = if split_pos + 4 <= buf.len() {
+        buf[split_pos + 4..].to_vec()
+    } else {
+        Vec::new()
+    };
+    (head, body)
+}
+
+#[tokio::test]
+async fn one_sided_lan_server_enforces_tokens_range_download_aligned_upload_and_revocation() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let allowed = "https://shareengine.example".to_string();
+
+    let agent = RunningTurboAgent::start(AgentConfig {
+        data_dir: tmp.path().join("agent"),
+        device_name: Some("LanHost".into()),
+        transport: TurboTransportKind::TcpTls,
+        enable_mdns: false,
+        enable_quic: false,
+        headless: true,
+        loopback_port: Some(0),
+        extra_allowed_origins: vec![allowed.clone()],
+        auto_approve_origins: vec![allowed.clone()],
+        lan: LanServerConfig {
+            mode: LanListenerMode::LocalHttp,
+            bind_ip: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            port: Some(0),
+            public_host: Some("127.0.0.1".into()),
+        },
+        ..AgentConfig::default()
+    })
+    .await
+    .expect("start lan agent");
+
+    let lb_addr = agent.loopback_addr;
+    let lb_host = format!("127.0.0.1:{}", lb_addr.port());
+    let lan_addr = agent.lan_server.bound_addr().expect("lan addr");
+    let lan_host = format!("127.0.0.1:{}", lan_addr.port());
+
+    let hello_raw = raw_http_request(
+        lb_addr,
+        &format!("GET /v1/hello HTTP/1.1\r\nHost: {lb_host}\r\nOrigin: {allowed}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    let hello: TurboHelloResponse =
+        serde_json::from_str(hello_raw.split("\r\n\r\n").nth(1).unwrap_or(""))
+            .expect("parse hello");
+    let lan_caps = hello.lan_https.expect("lan_https advertised");
+    assert_eq!(
+        lan_caps.base_url,
+        format!("http://127.0.0.1:{}", lan_addr.port())
+    );
+    assert!(!lan_caps.tls_trusted);
+
+    let sess_body = format!(r#"{{"origin":"{allowed}","clientName":"Mobile Chrome"}}"#);
+    let sess_raw = raw_http_request(
+        lb_addr,
+        &format!(
+            "POST /v1/session HTTP/1.1\r\nHost: {lb_host}\r\nOrigin: {allowed}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sess_body.len(),
+            sess_body
+        ),
+    )
+    .await;
+    let lb_sess: TurboSessionResponse =
+        serde_json::from_str(sess_raw.split("\r\n\r\n").nth(1).unwrap_or("")).expect("session");
+
+    // Prepare 9 MiB upload (2 full 4 MiB blocks + 1 MiB tail)
+    let total_size: usize = 9 * 1024 * 1024;
+    let payload: Vec<u8> = (0..total_size)
+        .map(|i| ((i * 7 + 19) % 251) as u8)
+        .collect();
+    let b0 = &payload[..DEFAULT_BLOCK_SIZE];
+    let b1 = &payload[DEFAULT_BLOCK_SIZE..2 * DEFAULT_BLOCK_SIZE];
+    let b2 = &payload[2 * DEFAULT_BLOCK_SIZE..];
+    let h0 = hex::encode(hash_block(b0));
+    let h1 = hex::encode(hash_block(b1));
+    let h2 = hex::encode(hash_block(b2));
+    let expected_root = hex::encode(se_core::hash_block_hashes(&[
+        hash_block(b0),
+        hash_block(b1),
+        hash_block(b2),
+    ]));
+
+    let req_up = TurboLanSessionRequest {
+        direction: OneSidedDirection::Receive,
+        peer_device_id: "mob-1".into(),
+        peer_name: "Pixel".into(),
+        transfer_id: Some(7701),
+        root_name: Some("photo-pack.bin".into()),
+        is_folder: Some(false),
+        total_bytes: Some(total_size as u64),
+        block_size: Some(DEFAULT_BLOCK_SIZE as u32),
+        total_blocks: Some(3),
+        fingerprint_key: Some("fp-9mib-test".into()),
+        pick_mode: None,
+        paths: None,
+        files: vec![LanSessionFileEntry {
+            file_index: 0,
+            relative_path: "photo-pack.bin".into(),
+            size: total_size as u64,
+        }],
+    };
+    let req_json = serde_json::to_string(&req_up).expect("json");
+    let prov_raw = raw_http_request(
+        lb_addr,
+        &format!(
+            "POST /v1/lan/sessions HTTP/1.1\r\nHost: {lb_host}\r\nOrigin: {allowed}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            lb_sess.token,
+            req_json.len(),
+            req_json
+        ),
+    )
+    .await;
+    let lan_up: TurboLanSessionResponse =
+        serde_json::from_str(prov_raw.split("\r\n\r\n").nth(1).unwrap_or("")).expect("lan up");
+    assert_eq!(lan_up.transfer_id, 7701);
+
+    // 1) Unauthorized / bad Host / wrong token checks
+    let (unauth_head, _) = raw_http_bytes(
+        lan_addr,
+        format!("GET /lan/v1/status/7701 HTTP/1.1\r\nHost: {lan_host}\r\nOrigin: {allowed}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await;
+    assert!(unauth_head.starts_with("HTTP/1.1 401"));
+
+    let (wrong_tok_head, _) = raw_http_bytes(
+        lan_addr,
+        format!("GET /lan/v1/status/7701 HTTP/1.1\r\nHost: {lan_host}\r\nOrigin: {allowed}\r\nAuthorization: Bearer wrongtoken\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await;
+    assert!(wrong_tok_head.starts_with("HTTP/1.1 403"));
+
+    let (rebind_head, _) = raw_http_bytes(
+        lan_addr,
+        format!("GET /lan/v1/status/7701 HTTP/1.1\r\nHost: evil.attacker.example\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n", lan_up.token).as_bytes(),
+    )
+    .await;
+    assert!(rebind_head.starts_with("HTTP/1.1 403"));
+
+    let (pre_head, _) = raw_http_bytes(
+        lan_addr,
+        format!("OPTIONS /lan/v1/upload/7701/0 HTTP/1.1\r\nHost: {lan_host}\r\nOrigin: {allowed}\r\nAccess-Control-Request-Method: PUT\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await;
+    let pre_low = pre_head.to_ascii_lowercase();
+    assert!(pre_head.starts_with("HTTP/1.1 204"));
+    assert!(pre_low.contains("cross-origin-resource-policy: cross-origin"));
+    assert!(pre_low.contains("access-control-allow-private-network: true"));
+    assert!(pre_low.contains(&format!("access-control-allow-origin: {allowed}")));
+
+    // 2) Upload block 0 with bad BLAKE3 header -> 422
+    let mut bad_put = format!(
+        "PUT /lan/v1/upload/7701/0 HTTP/1.1\r\nHost: {lan_host}\r\nOrigin: {allowed}\r\nAuthorization: Bearer {}\r\nX-Block-Blake3: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        lan_up.token,
+        "0".repeat(64),
+        b0.len()
+    )
+    .into_bytes();
+    bad_put.extend_from_slice(b0);
+    let (bad_put_head, _) = raw_http_bytes(lan_addr, &bad_put).await;
+    assert!(bad_put_head.starts_with("HTTP/1.1 422"), "{bad_put_head}");
+
+    // 3) Upload valid blocks 0, 1, 2 (testing out-of-order upload)
+    for (idx, chunk, hash_hex) in [(2u32, b2, &h2), (0u32, b0, &h0), (1u32, b1, &h1)] {
+        let mut req_bytes = format!(
+            "PUT /lan/v1/upload/7701/{idx} HTTP/1.1\r\nHost: {lan_host}\r\nOrigin: {allowed}\r\nAuthorization: Bearer {}\r\nX-Block-Blake3: {hash_hex}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            lan_up.token,
+            chunk.len()
+        )
+        .into_bytes();
+        req_bytes.extend_from_slice(chunk);
+        let (head, _) = raw_http_bytes(lan_addr, &req_bytes).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "block {idx}: {head}");
+    }
+
+    // 4) Finalize & verify file bytes on disk + immediate token revocation
+    let fin_body = format!(r#"{{"expectedRootHashHex":"{expected_root}"}}"#);
+    let (fin_head, fin_resp_bytes) = raw_http_bytes(
+        lan_addr,
+        format!(
+            "POST /lan/v1/finalize/7701 HTTP/1.1\r\nHost: {lan_host}\r\nOrigin: {allowed}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            lan_up.token,
+            fin_body.len(),
+            fin_body
+        )
+        .as_bytes(),
+    )
+    .await;
+    assert!(fin_head.starts_with("HTTP/1.1 200"), "{fin_head}");
+    let fin_json: serde_json::Value = serde_json::from_slice(&fin_resp_bytes).expect("fin json");
+    assert_eq!(fin_json["rootHashHex"], expected_root);
+
+    let written_path = agent
+        .state_store
+        .snapshot()
+        .download_dir
+        .join("photo-pack.bin");
+    assert_eq!(fs::read(&written_path).expect("read written"), payload);
+
+    // Token must be revoked right after finalize
+    let (after_fin_head, _) = raw_http_bytes(
+        lan_addr,
+        format!("GET /lan/v1/status/7701 HTTP/1.1\r\nHost: {lan_host}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n", lan_up.token).as_bytes(),
+    )
+    .await;
+    assert!(after_fin_head.starts_with("HTTP/1.1 401"));
+
+    // 5) Provision a Send session and verify Range GET + cancel revocation
+    let req_dn = TurboLanSessionRequest {
+        direction: OneSidedDirection::Send,
+        peer_device_id: "mob-1".into(),
+        peer_name: "Pixel".into(),
+        transfer_id: Some(7702),
+        root_name: None,
+        is_folder: None,
+        total_bytes: None,
+        block_size: None,
+        total_blocks: None,
+        fingerprint_key: None,
+        pick_mode: None,
+        paths: Some(vec![written_path.display().to_string()]),
+        files: Vec::new(),
+    };
+    let req_dn_json = serde_json::to_string(&req_dn).expect("json dn");
+    let prov_dn = raw_http_request(
+        lb_addr,
+        &format!(
+            "POST /v1/lan/sessions HTTP/1.1\r\nHost: {lb_host}\r\nOrigin: {allowed}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            lb_sess.token,
+            req_dn_json.len(),
+            req_dn_json
+        ),
+    )
+    .await;
+    let lan_dn: TurboLanSessionResponse =
+        serde_json::from_str(prov_dn.split("\r\n\r\n").nth(1).unwrap_or("")).expect("lan dn");
+
+    let (dl_head, dl_body) = raw_http_bytes(
+        lan_addr,
+        format!(
+            "GET /lan/v1/download/7702/0 HTTP/1.1\r\nHost: {lan_host}\r\nOrigin: {allowed}\r\nAuthorization: Bearer {}\r\nRange: bytes={}-{}\r\nConnection: close\r\n\r\n",
+            lan_dn.token,
+            DEFAULT_BLOCK_SIZE,
+            2 * DEFAULT_BLOCK_SIZE - 1
+        )
+        .as_bytes(),
+    )
+    .await;
+    assert!(dl_head.starts_with("HTTP/1.1 206"), "{dl_head}");
+    assert!(
+        dl_head
+            .to_ascii_lowercase()
+            .contains(&format!("x-block-blake3: {h1}"))
+    );
+    assert_eq!(dl_body, b1);
+
+    let (cancel_head, _) = raw_http_bytes(
+        lan_addr,
+        format!(
+            "POST /lan/v1/cancel/7702 HTTP/1.1\r\nHost: {lan_host}\r\nOrigin: {allowed}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+            lan_dn.token
+        )
+        .as_bytes(),
+    )
+    .await;
+    assert!(cancel_head.starts_with("HTTP/1.1 204"));
+
+    let (after_cancel_head, _) = raw_http_bytes(
+        lan_addr,
+        format!(
+            "GET /lan/v1/download/7702/0 HTTP/1.1\r\nHost: {lan_host}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+            lan_dn.token
+        )
+        .as_bytes(),
+    )
+    .await;
+    assert!(after_cancel_head.starts_with("HTTP/1.1 401"));
+
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(deprecated)]
+async fn one_sided_lan_tls_listener_serves_https_with_custom_cert() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("kp");
+    let params = rcgen::CertificateParams::new(vec![
+        "127.0.0.1".to_string(),
+        "127-0-0-1.lan.shareengine.test".to_string(),
+    ])
+    .expect("params");
+    let cert = params.self_signed(&kp).expect("self signed");
+    let cert_path = tmp.path().join("lan_cert.pem");
+    let key_path = tmp.path().join("lan_key.pem");
+    fs::write(&cert_path, cert.pem()).expect("write cert");
+    fs::write(&key_path, kp.serialize_pem()).expect("write key");
+
+    let agent = RunningTurboAgent::start(AgentConfig {
+        data_dir: tmp.path().join("agent"),
+        device_name: Some("LanTlsHost".into()),
+        transport: TurboTransportKind::TcpTls,
+        enable_mdns: false,
+        enable_quic: false,
+        headless: true,
+        loopback_port: Some(0),
+        lan: LanServerConfig {
+            mode: LanListenerMode::Tls {
+                cert_path: cert_path.clone(),
+                key_path,
+            },
+            bind_ip: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            port: Some(0),
+            public_host: Some("127-0-0-1.lan.shareengine.test".into()),
+        },
+        ..AgentConfig::default()
+    })
+    .await
+    .expect("start tls lan agent");
+
+    let caps = agent.lan_server.caps().expect("tls caps");
+    assert!(
+        caps.base_url
+            .starts_with("https://127-0-0-1.lan.shareengine.test:")
+    );
+    assert!(caps.tls_trusted);
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(cert.der().to_vec()))
+        .expect("add root");
+    let tls_client = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("proto")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(tls_client));
+
+    let lan_addr = agent.lan_server.bound_addr().expect("addr");
+    let tcp = TcpStream::connect(lan_addr).await.expect("connect");
+    let sni = rustls::pki_types::ServerName::try_from("127-0-0-1.lan.shareengine.test".to_string())
+        .expect("sni");
+    let mut tls = connector.connect(sni, tcp).await.expect("tls connect");
+    tls.write_all(
+        format!(
+            "GET /lan/v1/status/1 HTTP/1.1\r\nHost: 127-0-0-1.lan.shareengine.test:{}\r\nConnection: close\r\n\r\n",
+            lan_addr.port()
+        )
+        .as_bytes(),
+    )
+    .await
+    .expect("write tls req");
+    let mut out = Vec::new();
+    let _ = tls.read_to_end(&mut out).await;
+    let resp = String::from_utf8_lossy(&out);
+    assert!(resp.starts_with("HTTP/1.1 401"), "tls resp: {resp}");
+    assert!(
+        resp.to_ascii_lowercase()
+            .contains("cross-origin-resource-policy: cross-origin")
+    );
+
+    agent.shutdown().await;
 }

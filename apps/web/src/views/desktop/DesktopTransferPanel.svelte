@@ -43,7 +43,7 @@
   const speedLabel = $derived(formatMeasuredSpeed(transfer.speedBytesPerSec, unit) || "Measured live");
   const isActive = $derived(isTransferActive(transfer.status));
   const showStunFallbackCta = $derived(
-    transfer.mode !== "turbo" &&
+    transfer.mode === "web" &&
       transfer.status === "failed" &&
       !allowStun &&
       (transfer.diagnosis?.code === "isolation" || transfer.diagnosis?.code === "non_host"),
@@ -100,6 +100,8 @@
           <Badge accent>
             Mode: Turbo · {transfer.turboTransport === "quic" ? "QUIC" : "Multi-TCP+TLS"} ({transfer.turboStreams} streams)
           </Badge>
+        {:else if transfer.mode === "one-sided-turbo"}
+          <Badge accent>Mode: One-Sided Turbo · Parallel LAN TCP</Badge>
         {:else}
           <Badge>Web · {transfer.peerConnections} {transfer.peerConnections === 1 ? "connection" : "connections"}</Badge>
         {/if}
@@ -239,15 +241,15 @@
 
   <div class="dt-actions-row">
     <div class="se-flex se-gap-12 se-wrap">
-      {#if transfer.status === "transferring" && transfer.mode !== "turbo"}
+      {#if transfer.status === "transferring" && transfer.mode === "web"}
         <NeumorphicButton variant="secondary" onclick={onPause}>Pause</NeumorphicButton>
-      {:else if transfer.status === "paused" && transfer.mode !== "turbo"}
+      {:else if transfer.status === "paused" && transfer.mode === "web"}
         <NeumorphicButton variant="primary" onclick={onResume}>Resume</NeumorphicButton>
       {/if}
       {#if isActive || transfer.status === "resumable"}
         <NeumorphicButton variant="secondary" onclick={onCancel}>Cancel</NeumorphicButton>
       {:else}
-        {#if transfer.mode === "turbo" && transfer.direction === "receive" && transfer.status === "done" && onOpenTurboFolder}
+        {#if (transfer.mode === "turbo" || (transfer.mode === "one-sided-turbo" && transfer.usesLocalTurboDisk)) && transfer.direction === "receive" && transfer.status === "done" && onOpenTurboFolder}
           <NeumorphicButton variant="secondary" onclick={() => void onOpenTurboFolder()}>
             Open folder
           </NeumorphicButton>

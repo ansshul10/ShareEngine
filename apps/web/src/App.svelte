@@ -83,6 +83,7 @@
     onConnectTurbo?: (explicitPorts?: number[]) => Promise<void>;
     onDisconnectTurbo?: () => Promise<void>;
     onSendTurboNative?: (peer: PeerInfo, mode: TurboPickMode, paths?: string[]) => Promise<void>;
+    onSendOneSidedTurboNative?: (peer: PeerInfo, mode: TurboPickMode, paths?: string[]) => Promise<void>;
     onIngestTurboFiles?: (peer: PeerInfo, files: File[]) => Promise<void>;
     onOpenTurboFolder?: () => Promise<void>;
     onUpdateTurboSettings?: (patch: TurboSettingsPatch) => Promise<void>;
@@ -319,6 +320,10 @@
     onSendTurboNative={async (peer, mode, paths) => {
       const s = await ensureSession();
       await s.sendTurboNative(peer, mode, paths);
+    }}
+    onSendOneSidedTurboNative={async (peer, mode, paths) => {
+      const s = await ensureSession();
+      await s.sendOneSidedTurboNative(peer, mode, paths);
     }}
     onIngestTurboFiles={async (peer, files) => {
       const s = await ensureSession();

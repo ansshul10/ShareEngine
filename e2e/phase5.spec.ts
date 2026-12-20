@@ -148,7 +148,8 @@ test("enforces strict Cloudflare style-src 'self' CSP with zero violations acros
   }
   const strictCsp = cspMatch[1]
     .trim()
-    .replace("wss://signal.{{DOMAIN}}", `ws://127.0.0.1:${SIGNAL_PORT}`);
+    .replaceAll("wss://signal.{{DOMAIN}}", `ws://127.0.0.1:${SIGNAL_PORT}`)
+    .replaceAll("https://*.lan.{{DOMAIN}}:* ", "");
   expect(strictCsp).toContain("style-src 'self'");
   expect(strictCsp).not.toContain("'unsafe-inline'");
 

@@ -45,6 +45,7 @@ export interface AppSession {
   connectTurbo: (explicitPorts?: number[]) => Promise<void>;
   disconnectTurbo: () => Promise<void>;
   sendTurboNative: (peer: PeerInfo, mode: TurboPickMode, paths?: string[]) => Promise<void>;
+  sendOneSidedTurboNative: (peer: PeerInfo, mode: TurboPickMode, paths?: string[]) => Promise<void>;
   ingestTurboFiles: (peer: PeerInfo, files: File[]) => Promise<void>;
   respondTurboOffer: (transferId: number, accept: boolean) => Promise<void>;
   cancelTurboTransfer: (transferId: number) => Promise<void>;
@@ -105,6 +106,9 @@ export function getAppSession(): Promise<AppSession> {
       sendTurboNative: async (peer, mode, paths) => {
         const mod = await import("./turbo-bridge.js");
         await mod.sendNativeViaTurbo(peer, mode, paths);
+      },
+      sendOneSidedTurboNative: async (peer, mode, paths) => {
+        await transfer.sendOneSidedTurboNative(peer, mode, paths);
       },
       ingestTurboFiles: async (peer, files) => {
         const mod = await import("./turbo-bridge.js");
