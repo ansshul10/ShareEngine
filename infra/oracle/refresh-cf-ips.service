@@ -1,0 +1,8 @@
+[Unit]
+Description=Update UFW Cloudflare IP allowlist
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/refresh-cf-ips.sh
+

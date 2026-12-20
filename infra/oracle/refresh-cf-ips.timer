@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Cloudflare IP firewall rules daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1800
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+

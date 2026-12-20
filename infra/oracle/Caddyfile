@@ -1,0 +1,23 @@
+# Caddy reverse proxy for ShareEngine signaling server on Oracle Cloud VM
+# Requires:
+#   1. Cloudflare Origin CA cert + key in /etc/cloudflare/origin.{crt,key}
+#   2. Cloudflare Authenticated Origin Pulls CA in /etc/cloudflare/authenticated_origin_pull_ca.pem
+#   3. Cloudflare SSL/TLS mode set to "Full (strict)" with WebSockets enabled
+
+signal.{{DOMAIN}} {
+	tls /etc/cloudflare/origin.crt /etc/cloudflare/origin.key {
+		client_auth {
+			mode require_and_verify
+			trusted_ca_cert_file /etc/cloudflare/authenticated_origin_pull_ca.pem
+		}
+	}
+
+	@blocked path /metrics*
+	respond @blocked 403
+
+	reverse_proxy 127.0.0.1:8787 {
+		header_up Host {http.request.host}
+		header_up CF-Connecting-IP {http.request.header.CF-Connecting-IP}
+	}
+}
+

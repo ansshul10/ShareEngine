@@ -1,0 +1,32 @@
+[Unit]
+Description=ShareEngine WebSocket Signaling Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shareengine
+Group=shareengine
+WorkingDirectory=/opt/shareengine
+ExecStart=/opt/shareengine/signal
+EnvironmentFile=/etc/shareengine/signal.env
+
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+MemoryMax=512M
+LimitNOFILE=200000
+
+[Install]
+WantedBy=multi-user.target
+

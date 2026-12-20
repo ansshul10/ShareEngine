@@ -1,0 +1,11 @@
+# Cloudflare Pages configuration for ShareEngine web client.
+# Replace {{DOMAIN}} and deploy from repo root with:
+#   pnpm --filter @shareengine/web build
+#   cp infra/cloudflare/_headers apps/web/dist/_headers
+#   cp infra/cloudflare/_redirects apps/web/dist/_redirects
+#   npx wrangler pages deploy apps/web/dist --project-name=shareengine
+
+name = "shareengine"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "../../apps/web/dist"
+
