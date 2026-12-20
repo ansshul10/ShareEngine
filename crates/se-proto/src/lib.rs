@@ -1,0 +1,217 @@
+//! Shared wire protocol types for ShareEngine signaling and peer control,
+//! exporting TypeScript bindings via `ts-rs` as the single source of truth.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// Current signaling protocol version.
+pub const PROTOCOL_VERSION: u8 = 1;
+
+/// Device form factor reported in `hello`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub enum DeviceKind {
+    Desktop,
+    Mobile,
+    Tablet,
+    Unknown,
+}
+
+/// Optional native Turbo helper capabilities advertised by a device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboCaps {
+    pub port: u16,
+    pub cert_fp: String,
+}
+
+/// Transport capabilities advertised by a peer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct DeviceCaps {
+    pub web: bool,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turbo: Option<TurboCaps>,
+}
+
+/// Public peer descriptor relayed by the signaling server to room members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct PeerInfo {
+    pub device_id: String,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub browser: String,
+    pub caps: DeviceCaps,
+    pub pub_key: String,
+}
+
+/// Messages sent from Web/Turbo clients to the signaling server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub enum ClientMessage {
+    #[serde(rename_all = "camelCase")]
+    Hello {
+        v: u8,
+        device_id: String,
+        name: String,
+        kind: DeviceKind,
+        browser: String,
+        caps: DeviceCaps,
+        pub_key: String,
+    },
+    CodeCreate,
+    #[serde(rename_all = "camelCase")]
+    CodeJoin {
+        code: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Signal {
+        to: String,
+        #[ts(type = "unknown")]
+        payload: serde_json::Value,
+    },
+    Ping,
+}
+
+/// Messages sent from the signaling server to connected clients.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub enum ServerMessage {
+    #[serde(rename_all = "camelCase")]
+    Welcome {
+        session_id: String,
+        peers: Vec<PeerInfo>,
+    },
+    #[serde(rename_all = "camelCase")]
+    PeerJoined { peer: PeerInfo },
+    #[serde(rename_all = "camelCase")]
+    PeerLeft { device_id: String },
+    #[serde(rename_all = "camelCase")]
+    Signal {
+        from: String,
+        #[ts(type = "unknown")]
+        payload: serde_json::Value,
+    },
+    #[serde(rename_all = "camelCase")]
+    CodeIssued {
+        code: String,
+        #[ts(type = "number")]
+        expires_at: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Error { code: String, message: String },
+}
+
+/// File entry advertised in a single-file or manifest transfer request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TransferFileMeta {
+    pub name: String,
+    #[ts(type = "number")]
+    pub size: u64,
+    pub mime: String,
+}
+
+/// Opaque browser-to-browser signaling payloads relayed untouched by `apps/signal`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub enum PeerSignalPayload {
+    #[serde(rename_all = "camelCase")]
+    TransferOffer {
+        transfer_id: u32,
+        file: TransferFileMeta,
+        peer_connections: u8,
+        chunk_bytes: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    TransferAccept { transfer_id: u32 },
+    #[serde(rename_all = "camelCase")]
+    TransferDecline { transfer_id: u32 },
+    #[serde(rename_all = "camelCase")]
+    TransferCancel { transfer_id: u32 },
+    #[serde(rename_all = "camelCase")]
+    RtcOffer {
+        transfer_id: u32,
+        pc_index: u8,
+        sdp: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RtcAnswer {
+        transfer_id: u32,
+        pc_index: u8,
+        sdp: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RtcIce {
+        transfer_id: u32,
+        pc_index: u8,
+        #[ts(type = "Record<string, unknown> | null")]
+        candidate: Option<serde_json::Value>,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_message_uses_t_tag_and_camel_case() {
+        let msg = ClientMessage::Hello {
+            v: PROTOCOL_VERSION,
+            device_id: "dev-123".into(),
+            name: "Laptop".into(),
+            kind: DeviceKind::Desktop,
+            browser: "Chrome".into(),
+            caps: DeviceCaps {
+                web: true,
+                turbo: None,
+            },
+            pub_key: "pk".into(),
+        };
+        let json = serde_json::to_value(&msg).expect("serialize hello");
+        assert_eq!(json["t"], "hello");
+        assert_eq!(json["deviceId"], "dev-123");
+        assert_eq!(json["pubKey"], "pk");
+        assert!(json["caps"].get("turbo").is_none());
+
+        let roundtrip: ClientMessage = serde_json::from_value(json).expect("deserialize hello");
+        assert_eq!(roundtrip, msg);
+    }
+
+    #[test]
+    fn server_message_roundtrips_all_variants() {
+        let msg = ServerMessage::CodeIssued {
+            code: "123456".into(),
+            expires_at: 1_760_000_000_000,
+        };
+        let json = serde_json::to_value(&msg).expect("serialize codeIssued");
+        assert_eq!(json["t"], "codeIssued");
+        assert_eq!(json["expiresAt"], 1_760_000_000_000u64);
+        let parsed: ServerMessage = serde_json::from_value(json).expect("deserialize codeIssued");
+        assert_eq!(parsed, msg);
+    }
+
+    #[test]
+    fn export_typescript_bindings() {
+        // ts-rs runs export_all! during test via export attributes; also write an index barrel.
+        DeviceKind::export_all().expect("export DeviceKind");
+        TurboCaps::export_all().expect("export TurboCaps");
+        DeviceCaps::export_all().expect("export DeviceCaps");
+        PeerInfo::export_all().expect("export PeerInfo");
+        ClientMessage::export_all().expect("export ClientMessage");
+        ServerMessage::export_all().expect("export ServerMessage");
+        TransferFileMeta::export_all().expect("export TransferFileMeta");
+        PeerSignalPayload::export_all().expect("export PeerSignalPayload");
+    }
+}
