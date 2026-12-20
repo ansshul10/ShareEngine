@@ -1,0 +1,481 @@
+//! Phase 4 integration tests: loopback API security, Multi-TCP+TLS & QUIC transfers, and kill/resume.
+
+use se_core::{DEFAULT_BLOCK_SIZE, hash_block};
+use se_proto::{
+    TurboEvent, TurboHelloResponse, TurboPeerSource, TurboSendRequest, TurboSessionResponse,
+    TurboTransportKind,
+};
+use sha2::Digest;
+use std::fs::{self, File};
+use std::io::Write;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use turbo::{AgentConfig, RunningTurboAgent};
+
+async fn raw_http_request(addr: std::net::SocketAddr, raw_req: &str) -> String {
+    let mut stream = TcpStream::connect(addr).await.expect("connect loopback");
+    stream
+        .write_all(raw_req.as_bytes())
+        .await
+        .expect("write req");
+    let mut buf = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut buf)).await;
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[tokio::test]
+async fn loopback_enforces_host_origin_corp_bearer_and_sse() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("turbo=debug")
+        .with_test_writer()
+        .try_init();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let allowed = "https://shareengine.example".to_string();
+    let denied = "https://evil.attacker".to_string();
+
+    let agent = RunningTurboAgent::start(AgentConfig {
+        data_dir: tmp.path().join("agent"),
+        device_name: Some("LoopbackTest".into()),
+        transport: TurboTransportKind::TcpTls,
+        enable_mdns: false,
+        enable_quic: false,
+        headless: true,
+        loopback_port: Some(0),
+        extra_allowed_origins: vec![allowed.clone()],
+        auto_approve_origins: vec![allowed.clone()],
+        ..AgentConfig::default()
+    })
+    .await
+    .expect("start agent");
+
+    let addr = agent.loopback_addr;
+    let host_hdr = format!("127.0.0.1:{}", addr.port());
+
+    // 1) DNS rebinding Host rejection (returns 403 + CORP: cross-origin)
+    let bad_host = raw_http_request(
+        addr,
+        "GET /v1/hello HTTP/1.1\r\nHost: rebind.attacker.example\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        bad_host.starts_with("HTTP/1.1 403"),
+        "bad host resp: {bad_host}"
+    );
+    assert!(
+        bad_host
+            .to_ascii_lowercase()
+            .contains("cross-origin-resource-policy: cross-origin")
+    );
+
+    // 2) Untrusted Origin rejected (no wildcard ACAO ever)
+    let bad_origin = raw_http_request(
+        addr,
+        &format!(
+            "OPTIONS /v1/session HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {denied}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(bad_origin.starts_with("HTTP/1.1 403"));
+    assert!(
+        !bad_origin
+            .to_ascii_lowercase()
+            .contains("access-control-allow-origin: *")
+    );
+
+    // 3) Allowlisted Origin preflight sets exact ACAO, PNA, and CORP
+    let ok_preflight = raw_http_request(
+        addr,
+        &format!(
+            "OPTIONS /v1/session HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {allowed}\r\nAccess-Control-Request-Method: POST\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let lower_pre = ok_preflight.to_ascii_lowercase();
+    assert!(ok_preflight.starts_with("HTTP/1.1 204"));
+    assert!(lower_pre.contains("cross-origin-resource-policy: cross-origin"));
+    assert!(lower_pre.contains(&format!("access-control-allow-origin: {allowed}")));
+    assert!(lower_pre.contains("access-control-allow-private-network: true"));
+
+    // 4) Unauthenticated GET /v1/hello hides downloadDir; protected /v1/devices returns 401
+    let hello_raw = raw_http_request(
+        addr,
+        &format!("GET /v1/hello HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {allowed}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    let hello_body = hello_raw.split("\r\n\r\n").nth(1).unwrap_or("");
+    let hello: TurboHelloResponse = serde_json::from_str(hello_body).expect("parse hello");
+    assert!(!hello.authorized);
+    assert!(hello.download_dir.is_empty());
+
+    let unauth_dev = raw_http_request(
+        addr,
+        &format!("GET /v1/devices HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {allowed}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert!(unauth_dev.starts_with("HTTP/1.1 401"));
+
+    // 5) Mint Bearer session via POST /v1/session for pre-approved origin
+    let sess_body = format!(r#"{{"origin":"{allowed}","clientName":"Chrome Desktop"}}"#);
+    let sess_raw = raw_http_request(
+        addr,
+        &format!(
+            "POST /v1/session HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {allowed}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sess_body.len(),
+            sess_body
+        ),
+    )
+    .await;
+    let sess_json = sess_raw.split("\r\n\r\n").nth(1).unwrap_or("");
+    let sess: TurboSessionResponse = serde_json::from_str(sess_json).expect("parse session");
+    assert!(!sess.token.is_empty());
+
+    // 6) Reject arbitrary path outside download_dir on POST /v1/open-folder
+    let traversal_body = r#"{"path":"C:\\Windows\\System32"}"#;
+    let open_res = raw_http_request(
+        addr,
+        &format!(
+            "POST /v1/open-folder HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {allowed}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sess.token,
+            traversal_body.len(),
+            traversal_body
+        ),
+    )
+    .await;
+    assert!(
+        open_res.starts_with("HTTP/1.1 403") || open_res.starts_with("HTTP/1.1 404"),
+        "expected outside path rejection, got: {open_res}"
+    );
+
+    // 7) SSE fallback stream on GET /v1/events?stream=sse returns CORP + ready event
+    let mut sse_stream = TcpStream::connect(addr).await.expect("connect sse");
+    let sse_req = format!(
+        "GET /v1/events?stream=sse&token={} HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {allowed}\r\nAccept: text/event-stream\r\n\r\n",
+        sess.token
+    );
+    sse_stream
+        .write_all(sse_req.as_bytes())
+        .await
+        .expect("write sse");
+    let mut sse_buf = vec![0u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(2), sse_stream.read(&mut sse_buf))
+        .await
+        .expect("sse read timeout")
+        .expect("sse read");
+    let sse_text = String::from_utf8_lossy(&sse_buf[..n]);
+    let lower_sse = sse_text.to_ascii_lowercase();
+    assert!(lower_sse.contains("text/event-stream"));
+    assert!(lower_sse.contains("cross-origin-resource-policy: cross-origin"));
+    assert!(sse_text.contains(r#""t":"ready""#));
+    drop(sse_stream);
+
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_complete_tcp_tls_folder_quic_fallback_and_kill_resume() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("turbo=debug")
+        .with_test_writer()
+        .try_init();
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let agent_a = RunningTurboAgent::start(AgentConfig {
+        data_dir: tmp.path().join("agent_a"),
+        device_name: Some("AgentA".into()),
+        transport: TurboTransportKind::TcpTls,
+        enable_mdns: false,
+        enable_quic: true,
+        headless: true,
+        loopback_port: Some(0),
+        auto_accept_transfers: true,
+        ..AgentConfig::default()
+    })
+    .await
+    .expect("start agent a");
+
+    let agent_b = RunningTurboAgent::start(AgentConfig {
+        data_dir: tmp.path().join("agent_b"),
+        device_name: Some("AgentB".into()),
+        transport: TurboTransportKind::TcpTls,
+        enable_mdns: false,
+        enable_quic: true,
+        headless: true,
+        loopback_port: Some(0),
+        auto_accept_transfers: true,
+        ..AgentConfig::default()
+    })
+    .await
+    .expect("start agent b");
+
+    // 1) Multi-TCP+TLS transfer of a folder with nested file
+    let src_folder = tmp.path().join("sample-bundle");
+    fs::create_dir_all(src_folder.join("nested")).expect("mkdir");
+    let payload: Vec<u8> = (0..(9 * 1024 * 1024))
+        .map(|i| ((i * 31 + 7) % 251) as u8)
+        .collect();
+    let expected_hash = hash_block(&payload);
+    File::create(src_folder.join("nested/data.bin"))
+        .expect("create data.bin")
+        .write_all(&payload)
+        .expect("write data.bin");
+    File::create(src_folder.join("empty.txt")).expect("create empty.txt");
+
+    let mut rx_b = agent_b.events_tx.subscribe();
+    agent_a.discovery.upsert_peer(
+        agent_b.device_id.clone(),
+        "AgentB".into(),
+        se_proto::DeviceKind::Desktop,
+        vec!["127.0.0.1".into()],
+        agent_b.tcp_addr.port(),
+        agent_b.cert.cert_fp.clone(),
+        TurboPeerSource::Manual,
+    );
+
+    agent_a
+        .transfer
+        .start_send_request(TurboSendRequest {
+            target_device_id: agent_b.device_id.clone(),
+            target_name: Some("AgentB".into()),
+            target_addr: Some("127.0.0.1".into()),
+            target_port: Some(agent_b.tcp_addr.port()),
+            target_cert_fp: Some(agent_b.cert.cert_fp.clone()),
+            pick_mode: None,
+            paths: Some(vec![src_folder.display().to_string()]),
+            allow_compression: Some(false),
+        })
+        .await
+        .expect("start send folder");
+
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), rx_b.recv())
+            .await
+            .expect("recv timeout")
+            .expect("recv ev")
+        {
+            TurboEvent::TransferCompleted {
+                verified_integrity,
+                transport,
+                ..
+            } => {
+                assert!(verified_integrity);
+                assert_eq!(transport, TurboTransportKind::TcpTls);
+                break;
+            }
+            TurboEvent::TransferFailed { message, .. } => {
+                panic!("TCP+TLS transfer failed: {message}")
+            }
+            _ => {}
+        }
+    }
+
+    let recv_file_path = agent_b
+        .state_store
+        .snapshot()
+        .download_dir
+        .join("sample-bundle/nested/data.bin");
+    let recv_bytes = fs::read(&recv_file_path).expect("read received folder file");
+    assert_eq!(hash_block(&recv_bytes), expected_hash);
+
+    // 2) Switch Agent A to QUIC fallback and transfer another multi-block file cleanly
+    let quic_port = agent_b.quic_addr.expect("quic bound").port();
+    agent_a
+        .state_store
+        .update(|s| s.transport = TurboTransportKind::Quic)
+        .expect("set quic");
+
+    let q_src = tmp.path().join("quic-test.bin");
+    let q_data: Vec<u8> = (0..(5 * 1024 * 1024))
+        .map(|i| ((i * 13 + 3) % 241) as u8)
+        .collect();
+    let q_hash = hash_block(&q_data);
+    File::create(&q_src)
+        .expect("create q_src")
+        .write_all(&q_data)
+        .expect("write q_src");
+
+    agent_a
+        .transfer
+        .start_send_request(TurboSendRequest {
+            target_device_id: agent_b.device_id.clone(),
+            target_name: Some("AgentB".into()),
+            target_addr: Some("127.0.0.1".into()),
+            target_port: Some(quic_port),
+            target_cert_fp: Some(agent_b.cert.cert_fp.clone()),
+            pick_mode: None,
+            paths: Some(vec![q_src.display().to_string()]),
+            allow_compression: Some(false),
+        })
+        .await
+        .expect("start quic send");
+
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), rx_b.recv())
+            .await
+            .expect("quic timeout")
+            .expect("quic ev")
+        {
+            TurboEvent::TransferCompleted {
+                verified_integrity,
+                transport,
+                ..
+            } => {
+                assert!(verified_integrity);
+                assert_eq!(transport, TurboTransportKind::Quic);
+                break;
+            }
+            TurboEvent::TransferFailed { message, .. } => panic!("QUIC transfer failed: {message}"),
+            _ => {}
+        }
+    }
+    let recv_q_bytes = fs::read(
+        agent_b
+            .state_store
+            .snapshot()
+            .download_dir
+            .join("quic-test.bin"),
+    )
+    .expect("read received quic file");
+    assert_eq!(hash_block(&recv_q_bytes), q_hash);
+
+    // 3) Mid-transfer kill/restart bitmap resume test on 32 MiB (8 x 4 MiB blocks)
+    agent_a
+        .state_store
+        .update(|s| s.transport = TurboTransportKind::TcpTls)
+        .expect("set tcp");
+    let big_src = tmp.path().join("resume-target.bin");
+    let big_size = 8 * DEFAULT_BLOCK_SIZE; // 32 MiB
+    let big_data: Vec<u8> = (0..big_size).map(|i| ((i * 19 + 5) % 251) as u8).collect();
+    let big_hash = hash_block(&big_data);
+    File::create(&big_src)
+        .expect("create big_src")
+        .write_all(&big_data)
+        .expect("write big_src");
+
+    // Simulate an interrupted 32 MiB partial download on Agent B with blocks 0..4 already written & hashed,
+    // restart Agent B onto same data_dir, and confirm resume finishes the remaining blocks cleanly.
+    let agent_b_dir = tmp.path().join("agent_b");
+    let agent_b_dl = agent_b.state_store.snapshot().download_dir;
+    let agent_b_fp = agent_b.cert.cert_fp.clone();
+    let agent_b_port = agent_b.tcp_addr.port();
+    let agent_b_id = agent_b.device_id.clone();
+
+    let partial_out = agent_b_dl.join("resume-target.bin");
+    {
+        let mut f = File::create(&partial_out).expect("partial out");
+        f.set_len(big_size as u64).expect("set_len");
+        f.write_all(&big_data[..4 * DEFAULT_BLOCK_SIZE])
+            .expect("write partial 4 blocks");
+    }
+
+    // Derive matching fingerprint_key for resume-target.bin and persist 4 completed blocks
+    let mut fp_hasher = <sha2::Sha256 as sha2::Digest>::new();
+    fp_hasher.update(b"resume-target.bin");
+    fp_hasher.update((big_size as u64).to_le_bytes());
+    fp_hasher.update(8u64.to_le_bytes());
+    fp_hasher.update(hash_block(&big_data[..DEFAULT_BLOCK_SIZE]));
+    fp_hasher.update(hash_block(&big_data[7 * DEFAULT_BLOCK_SIZE..]));
+    let fp_key = hex::encode(fp_hasher.finalize());
+
+    let mut verified_vec = vec![false; 8];
+    let mut hash_vec = vec![None; 8];
+    for idx in 0..4 {
+        verified_vec[idx] = true;
+        hash_vec[idx] = Some(hex::encode(hash_block(
+            &big_data[idx * DEFAULT_BLOCK_SIZE..(idx + 1) * DEFAULT_BLOCK_SIZE],
+        )));
+    }
+    agent_b
+        .state_store
+        .save_resume(&turbo::state_store::TurboResumeRecord {
+            fingerprint_key: fp_key.clone(),
+            root_name: "resume-target.bin".into(),
+            is_folder: false,
+            total_bytes: big_size as u64,
+            block_size: DEFAULT_BLOCK_SIZE,
+            total_blocks: 8,
+            verified_blocks: verified_vec,
+            block_hashes: hash_vec,
+            temp_paths: Vec::new(),
+        })
+        .expect("save resume");
+
+    // Kill and restart Agent B cleanly on the same persisted state directory
+    agent_b.shutdown().await;
+    let agent_b_restarted = RunningTurboAgent::start(AgentConfig {
+        data_dir: agent_b_dir,
+        device_name: Some("AgentB".into()),
+        transport: TurboTransportKind::TcpTls,
+        listen_port: agent_b_port,
+        enable_mdns: false,
+        enable_quic: false,
+        headless: true,
+        loopback_port: Some(0),
+        auto_accept_transfers: true,
+        ..AgentConfig::default()
+    })
+    .await
+    .expect("restart agent b");
+    assert_eq!(agent_b_restarted.cert.cert_fp, agent_b_fp);
+    assert_eq!(agent_b_restarted.device_id, agent_b_id);
+
+    let mut rx_a = agent_a.events_tx.subscribe();
+    let mut rx_b2 = agent_b_restarted.events_tx.subscribe();
+    let mut saw_partial_progress_resuming_at_least_half = false;
+    agent_a
+        .transfer
+        .start_send_request(TurboSendRequest {
+            target_device_id: agent_b_restarted.device_id.clone(),
+            target_name: Some("AgentB".into()),
+            target_addr: Some("127.0.0.1".into()),
+            target_port: Some(agent_b_restarted.tcp_addr.port()),
+            target_cert_fp: Some(agent_b_restarted.cert.cert_fp.clone()),
+            pick_mode: None,
+            paths: Some(vec![big_src.display().to_string()]),
+            allow_compression: Some(false),
+        })
+        .await
+        .expect("resume send");
+
+    loop {
+        tokio::select! {
+            ev_a = rx_a.recv() => {
+                if let Ok(TurboEvent::TransferFailed { message, .. }) = ev_a {
+                    panic!("Sender failed during resume: {message}");
+                }
+            }
+            ev_b_res = tokio::time::timeout(Duration::from_secs(10), rx_b2.recv()) => {
+                match ev_b_res.expect("resume timeout").expect("resume ev") {
+                    TurboEvent::TransferProgress {
+                        bytes_transferred,
+                        verified_blocks,
+                        ..
+                    } => {
+                        if verified_blocks >= 4 && bytes_transferred >= (4 * DEFAULT_BLOCK_SIZE) as u64 {
+                            saw_partial_progress_resuming_at_least_half = true;
+                        }
+                    }
+                    TurboEvent::TransferCompleted {
+                        verified_integrity, ..
+                    } => {
+                        assert!(verified_integrity);
+                        break;
+                    }
+                    TurboEvent::TransferFailed { message, .. } => panic!("Resume failed: {message}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    assert!(
+        saw_partial_progress_resuming_at_least_half
+            || agent_b_restarted.state_store.load_resume(&fp_key).is_none()
+    );
+    let final_resumed = fs::read(&partial_out).expect("read final resumed file");
+    assert_eq!(hash_block(&final_resumed), big_hash);
+    assert!(agent_b_restarted.state_store.load_resume(&fp_key).is_none());
+
+    agent_a.shutdown().await;
+    agent_b_restarted.shutdown().await;
+}

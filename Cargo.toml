@@ -5,6 +5,7 @@ members = [
     "crates/se-proto",
     "crates/se-wasm",
     "apps/signal",
+    "apps/turbo",
     "bench/quic-lab",
     "bench/disk-lab/native",
 ]
@@ -24,10 +25,12 @@ futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"
 ipnet = "2.11"
+mdns-sd = "0.23"
 mimalloc = "0.1"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rand = "0.9"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rfd = "0.18"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -38,7 +41,9 @@ tokio = { version = "1.44", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tray-icon = "0.28"
 ts-rs = "10"
+zstd = "0.14"
 
 [profile.release]
 lto = true
