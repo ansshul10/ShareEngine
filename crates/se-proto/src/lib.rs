@@ -247,6 +247,286 @@ pub enum PeerSignalPayload {
         #[ts(type = "Record<string, unknown> | null")]
         candidate: Option<serde_json::Value>,
     },
+    #[serde(rename_all = "camelCase")]
+    TurboAnnounce {
+        turbo_device_id: String,
+        addresses: Vec<String>,
+        port: u16,
+        cert_fp: String,
+    },
+}
+
+/// Native transport backend used by `apps/turbo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub enum TurboTransportKind {
+    TcpTls,
+    Quic,
+}
+
+/// Selection mode passed to `POST /v1/send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub enum TurboPickMode {
+    Files,
+    Folder,
+    Paths,
+}
+
+/// How a Turbo peer was discovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub enum TurboPeerSource {
+    Mdns,
+    Signal,
+    Manual,
+}
+
+/// Loopback `GET /v1/hello` discovery and identity payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboHelloResponse {
+    pub version: u8,
+    pub device_id: String,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub port: u16,
+    pub cert_fp: String,
+    pub transport: TurboTransportKind,
+    pub paired_count: u32,
+    pub authorized: bool,
+    pub start_at_login: bool,
+    pub download_dir: String,
+}
+
+/// Loopback `POST /v1/session` consent request payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboSessionRequest {
+    pub origin: String,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_name: Option<String>,
+}
+
+/// Loopback `POST /v1/session` issued bearer session response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboSessionResponse {
+    pub token: String,
+    #[ts(type = "number")]
+    pub expires_at: u64,
+    pub device_id: String,
+    pub name: String,
+    pub cert_fp: String,
+    pub port: u16,
+}
+
+/// Native Turbo peer discovered via mDNS or signaling rendezvous.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboPeerInfo {
+    pub device_id: String,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub addresses: Vec<String>,
+    pub port: u16,
+    pub cert_fp: String,
+    pub sas_words: Vec<String>,
+    pub verified: bool,
+    pub auto_accept: bool,
+    pub blocked: bool,
+    pub source: TurboPeerSource,
+}
+
+/// Loopback `POST /v1/send` request payload (native picker by default, or explicit paths).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboSendRequest {
+    pub target_device_id: String,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target_name: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target_addr: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target_port: Option<u16>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target_cert_fp: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pick_mode: Option<TurboPickMode>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub paths: Option<Vec<String>>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_compression: Option<bool>,
+}
+
+/// Loopback `POST /v1/send` acknowledgement payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboSendResponse {
+    pub transfer_id: u32,
+    pub root_name: String,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    pub entry_count: u32,
+    pub canceled_picker: bool,
+}
+
+/// Loopback `POST /v1/respond` accept/decline payload for incoming Turbo offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboRespondRequest {
+    pub transfer_id: u32,
+    pub accept: bool,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub save_dir: Option<String>,
+}
+
+/// Loopback `POST /v1/cancel` request payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboCancelRequest {
+    pub transfer_id: u32,
+}
+
+/// Loopback `POST /v1/open-folder` request payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboOpenFolderRequest {
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transfer_id: Option<u32>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+}
+
+/// Loopback `POST /v1/settings` agent preferences update payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TurboSettingsPatch {
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device_name: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub download_dir: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pick_download_dir: Option<bool>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start_at_login: Option<bool>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transport: Option<TurboTransportKind>,
+}
+
+/// Real-time Turbo agent events streamed over `/v1/events` (WebSocket or SSE).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub enum TurboEvent {
+    #[serde(rename_all = "camelCase")]
+    Ready {
+        device_id: String,
+        name: String,
+        cert_fp: String,
+        port: u16,
+        transport: TurboTransportKind,
+    },
+    #[serde(rename_all = "camelCase")]
+    DevicesUpdated { peers: Vec<TurboPeerInfo> },
+    #[serde(rename_all = "camelCase")]
+    IncomingOffer {
+        transfer_id: u32,
+        sender_device_id: String,
+        sender_name: String,
+        root_name: String,
+        entry_count: u32,
+        #[ts(type = "number")]
+        total_bytes: u64,
+        sas_words: Vec<String>,
+        verified: bool,
+        auto_accepted: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    TransferProgress {
+        transfer_id: u32,
+        direction: String,
+        status: String,
+        root_name: String,
+        #[ts(type = "number")]
+        bytes_transferred: u64,
+        #[ts(type = "number")]
+        total_bytes: u64,
+        speed_bytes_per_sec: f64,
+        verified_blocks: u32,
+        total_blocks: u32,
+        verified_integrity: bool,
+        transport: TurboTransportKind,
+        streams: u16,
+        sas_words: Vec<String>,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        save_path: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    TransferCompleted {
+        transfer_id: u32,
+        direction: String,
+        root_name: String,
+        #[ts(type = "number")]
+        total_bytes: u64,
+        avg_bytes_per_sec: f64,
+        verified_integrity: bool,
+        root_hash_hex: String,
+        transport: TurboTransportKind,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        save_path: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    TransferFailed { transfer_id: u32, message: String },
 }
 
 #[cfg(test)]
@@ -324,6 +604,37 @@ mod tests {
     }
 
     #[test]
+    fn turbo_events_and_loopback_dtos_roundtrip() {
+        let ev = TurboEvent::TransferProgress {
+            transfer_id: 7,
+            direction: "send".into(),
+            status: "transferring".into(),
+            root_name: "video.mkv".into(),
+            bytes_transferred: 8_388_608,
+            total_bytes: 16_777_216,
+            speed_bytes_per_sec: 250_000_000.0,
+            verified_blocks: 2,
+            total_blocks: 4,
+            verified_integrity: true,
+            transport: TurboTransportKind::TcpTls,
+            streams: 4,
+            sas_words: vec![
+                "acorn".into(),
+                "alder".into(),
+                "amber".into(),
+                "anchor".into(),
+            ],
+            save_path: None,
+        };
+        let encoded = serde_json::to_value(&ev).expect("serialize turbo event");
+        assert_eq!(encoded["t"], "transferProgress");
+        assert_eq!(encoded["transport"], "tcpTls");
+        assert_eq!(encoded["streams"], 4);
+        let decoded: TurboEvent = serde_json::from_value(encoded).expect("roundtrip turbo event");
+        assert_eq!(decoded, ev);
+    }
+
+    #[test]
     fn export_typescript_bindings() {
         // ts-rs runs export_all! during test via export attributes; also write an index barrel.
         DeviceKind::export_all().expect("export DeviceKind");
@@ -337,5 +648,19 @@ mod tests {
         TransferManifestSummary::export_all().expect("export TransferManifestSummary");
         TransferOfferKind::export_all().expect("export TransferOfferKind");
         PeerSignalPayload::export_all().expect("export PeerSignalPayload");
+        TurboTransportKind::export_all().expect("export TurboTransportKind");
+        TurboPickMode::export_all().expect("export TurboPickMode");
+        TurboPeerSource::export_all().expect("export TurboPeerSource");
+        TurboHelloResponse::export_all().expect("export TurboHelloResponse");
+        TurboSessionRequest::export_all().expect("export TurboSessionRequest");
+        TurboSessionResponse::export_all().expect("export TurboSessionResponse");
+        TurboPeerInfo::export_all().expect("export TurboPeerInfo");
+        TurboSendRequest::export_all().expect("export TurboSendRequest");
+        TurboSendResponse::export_all().expect("export TurboSendResponse");
+        TurboRespondRequest::export_all().expect("export TurboRespondRequest");
+        TurboCancelRequest::export_all().expect("export TurboCancelRequest");
+        TurboOpenFolderRequest::export_all().expect("export TurboOpenFolderRequest");
+        TurboSettingsPatch::export_all().expect("export TurboSettingsPatch");
+        TurboEvent::export_all().expect("export TurboEvent");
     }
 }
