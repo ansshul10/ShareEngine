@@ -45,7 +45,7 @@
     sharedDraft,
     turbo = INITIAL_TURBO_VIEW,
     unit,
-    allowStun = false,
+    allowStun = true,
     onSelectPeer,
     onSelectBroadcastPeers,
     onDropBundleOnPeer,
@@ -181,7 +181,7 @@
           {/if}
         </div>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <div class="se-flex se-gap-8 se-wrap se-items-center">
         {#if transfer.linkEfficiencyPct !== null}
           <span class="se-badge se-badge-accent tabular">{transfer.linkEfficiencyPct}% efficiency</span>
         {/if}
@@ -252,7 +252,7 @@
 
 {#if sharedDraft && (sharedDraft.files.length > 0 || sharedDraft.text || sharedDraft.url)}
   <section class="dt-surface-card surface-card" aria-label="Shared items ready to send">
-    <div style="display:flex;align-items:center;gap:14px;">
+    <div class="se-flex se-items-center se-gap-14">
       <div class="se-icon-chip" aria-hidden="true">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 2 11 13" />
@@ -260,14 +260,14 @@
         </svg>
       </div>
       <div>
-        <h2 style="margin:0 0 4px;font-size:20px;font-weight:500;">
+        <h2 class="se-m-0 se-mb-4 se-fs-20 se-fw-500">
           {#if sharedDraft.files.length > 0}
             Ready to send {sharedDraft.files.length} shared file(s)
           {:else}
             Shared snippet ready to send
           {/if}
         </h2>
-        <p style="margin:0;color:var(--ink-2);font-size:14px;">
+        <p class="se-m-0 se-ink-2 se-fs-14">
           Click any nearby device below to send your shared content.
         </p>
       </div>
@@ -403,12 +403,12 @@
               <span class="se-live-dot" aria-hidden="true"></span>
               {signalState.connected ? "Discovery Active" : "Connecting Signaling"}
             </span>
-            <h3 style="margin:0 0 8px;font-size:26px;font-weight:500;line-height:1.2;">
+            <h3 class="se-m-0 se-mb-8 se-fs-26 se-fw-500 se-lh-12">
               {waitedFourSeconds
                 ? "Open ShareEngine on another device on this Wi\u2011Fi"
                 : "Looking for devices on this Wi\u2011Fi…"}
             </h3>
-            <p style="margin:0;color:var(--ink-2);max-width:52ch;font-size:15px;">
+            <p class="se-m-0 se-ink-2 se-maxw-52ch se-fs-15">
               Devices on the same local network appear here automatically. You can also link directly with a 6-digit room code or scan the QR card.
             </p>
           </div>
@@ -416,8 +416,8 @@
 
         <div class="dt-room-panel">
           <div class="dt-room-panel-head">
-            <span style="font-size:14px;font-weight:600;">Manual Room Pairing</span>
-            <span style="font-size:12px;color:var(--ink-3);">Expires in 5 min · zero file bytes relayed</span>
+            <span class="se-fs-14 se-fw-600">Manual Room Pairing</span>
+            <span class="se-fs-12 se-ink-3">Expires in 5 min · zero file bytes relayed</span>
           </div>
 
           <form
@@ -445,14 +445,13 @@
           </form>
 
           <div class="dt-room-footer">
-            <span style="font-size:12px;color:var(--ink-3);">
+            <span class="se-fs-12 se-ink-3">
               Open the same URL on your phone or second computer to transfer directly over Wi&#8209;Fi.
             </span>
             {#if waitedFourSeconds}
               <button
                 type="button"
-                class="inline-link"
-                style="background:transparent;border:0;cursor:pointer;min-height:44px;color:var(--ink);font-size:13px;font-weight:500;"
+                class="inline-link dt-inline-link-btn-sm"
                 onclick={onOpenDoctorHelp}
               >
                 Why can’t I see my device?
@@ -480,11 +479,11 @@
   {/if}
 
   {#if visiblePeers.length > 0 && showManualRoom}
-    <div class="dt-surface-card surface-card" style="margin-top:24px;">
-      <div class="dt-empty-card" style="padding:0;border:0;box-shadow:none;background:transparent;">
-        <div class="dt-room-panel" style="height:100%;justify-content:center;">
-          <h3 style="margin:0;font-size:20px;font-weight:500;">Manual Room Pairing</h3>
-          <p style="margin:0;color:var(--ink-2);font-size:14px;">
+    <div class="dt-surface-card surface-card se-mt-24">
+      <div class="dt-empty-card dt-empty-card-plain">
+        <div class="dt-room-panel dt-room-panel-fill">
+          <h3 class="se-m-0 se-fs-20 se-fw-500">Manual Room Pairing</h3>
+          <p class="se-m-0 se-ink-2 se-fs-14">
             Share a 6-digit code or scan the QR card if devices sit on separate subnets.
           </p>
           <form
@@ -525,28 +524,28 @@
   {/if}
 
   {#if resumable.length > 0}
-    <div class="dt-surface-card surface-card" style="margin-top:24px;">
-      <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;">
+    <div class="dt-surface-card surface-card se-mt-24">
+      <div class="se-flex se-items-center se-gap-12 se-mb-12">
         <div class="se-icon-chip" aria-hidden="true">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
             <path d="M3 3v5h5" />
           </svg>
         </div>
-        <h3 style="margin:0;font-size:20px;font-weight:500;">Resumable transfers</h3>
+        <h3 class="se-m-0 se-fs-20 se-fw-500">Resumable transfers</h3>
       </div>
       {#if resumeError}
-        <p style="margin:0 0 12px;font-size:14px;font-weight:500;">{resumeError}</p>
+        <p class="se-m-0 se-mb-12 se-fs-14 se-fw-500">{resumeError}</p>
       {/if}
       {#each resumable as rec (rec.fingerprintKey)}
-        <div class="dt-accordion-row" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+        <div class="dt-accordion-row dt-accordion-row-inline">
           <div>
             <strong>{rec.rootName}</strong>
-            <div class="tabular" style="font-size:14px;color:var(--ink-2);">
+            <div class="tabular se-fs-14 se-ink-2">
               Resumable · {formatBytes(rec.completedBlocks * rec.blockSize)} of {formatBytes(rec.fingerprint.totalBytes)} ({rec.completedBlocks}/{rec.totalBlocks} blocks verified)
             </div>
           </div>
-          <div style="display:flex;gap:10px;">
+          <div class="se-flex se-gap-10">
             <NeumorphicButton
               variant="secondary"
               onclick={async () => {

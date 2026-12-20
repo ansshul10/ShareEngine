@@ -35,17 +35,15 @@
       <div class="mb-sheet-handle-bar"></div>
     </div>
     <div>
-      <h2 id="mb-pair-title" style="margin:0;font-size:20px;font-weight:500;">
+      <h2 id="mb-pair-title" class="se-m-0 se-fs-20 se-fw-500">
         Verify Device Pairing
       </h2>
-      <p style="margin:4px 0 0;font-size:13px;color:var(--ink-2);">
+      <p class="se-m-0 se-mt-4 se-fs-13 se-ink-2">
         Confirm these 4 words match on <strong>{prompt.initiatorName}</strong>:
       </p>
     </div>
 
-    <div
-      style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);display:flex;flex-direction:column;gap:8px;align-items:flex-start;"
-    >
+    <div class="se-sas-inset-sm">
       <div class="mb-badges">
         <Badge>{prompt.peer.browser}</Badge>
         <Badge>{prompt.peer.kind}</Badge>
@@ -58,7 +56,7 @@
       </div>
     </div>
 
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+    <div class="se-grid-2 se-gap-10">
       <NeumorphicButton variant="secondary" onclick={onReject}>Cancel</NeumorphicButton>
       <NeumorphicButton
         variant="primary"

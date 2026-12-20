@@ -51,6 +51,7 @@
     onResumeTransfer: () => void;
     onCancelTransfer: () => void;
     onResetTransfer: () => void;
+    onRetryWithStun?: () => void;
     onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
     onDismissResume: (fingerprintKey: string) => void;
     onInitiatePairing: (peer: PeerInfo) => Promise<void>;
@@ -106,6 +107,7 @@
     onResumeTransfer,
     onCancelTransfer,
     onResetTransfer,
+    onRetryWithStun,
     onPrepareResume,
     onDismissResume,
     onInitiatePairing,
@@ -247,11 +249,14 @@
         <DesktopTransferPanel
           {transfer}
           unit={settings.unit}
+          allowStun={settings.allowStun}
           onChangeUnit={(u) => onUpdateSettings({ unit: u })}
           onPause={onPauseTransfer}
           onResume={onResumeTransfer}
           onCancel={onCancelTransfer}
           onReset={onResetTransfer}
+          onEnableStun={() => onUpdateSettings({ allowStun: true })}
+          {onRetryWithStun}
           onMarkVerified={onMarkTransferPeerVerified}
           {onOpenTurboFolder}
         />
@@ -438,6 +443,8 @@
   {#await import("./DesktopReceiveModal.svelte") then { default: DesktopReceiveModal }}
     <DesktopReceiveModal
       {transfer}
+      allowStun={settings.allowStun}
+      onEnableStun={() => onUpdateSettings({ allowStun: true })}
       onAccept={onAcceptTransfer}
       onDecline={onDeclineTransfer}
     />
@@ -463,37 +470,37 @@
       aria-labelledby="turbo-connect-title"
       {@attach attachFocusTrap({ onEscape: () => (showTurboModal = false) })}
     >
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-        <h2 id="turbo-connect-title" style="margin:0;font-size:24px;font-weight:500;">
+      <div class="se-flex se-justify-between se-items-center se-gap-12">
+        <h2 id="turbo-connect-title" class="se-m-0 se-fs-24 se-fw-500">
           Connect to Turbo app on this computer
         </h2>
         <NeumorphicButton variant="icon" ariaLabel="Close Turbo dialog" onclick={() => (showTurboModal = false)}>
           ✕
         </NeumorphicButton>
       </div>
-      <p style="margin:0;color:var(--ink-2);font-size:15px;">
+      <p class="se-m-0 se-ink-2 se-fs-15">
         ShareEngine needs to talk to the native Turbo helper app running on <code>127.0.0.1</code> to unlock Multi-TCP+TLS / QUIC speeds beyond browser limits. No background loopback requests run until you click Connect.
       </p>
       {#if turbo.status === "connected"}
         <div
-          style="padding:16px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);font-size:14px;"
+          class="se-surface-inset-md"
           data-testid="turbo-connected-box"
         >
           <strong>Connected</strong> · <code>127.0.0.1:{turbo.port}</code> ({turbo.eventChannel?.toUpperCase() ?? "WS"}) · Transport: <code>{turbo.transport === "quic" ? "QUIC" : "Multi-TCP+TLS"}</code>
         </div>
       {:else if turbo.error}
         <div
-          style="padding:16px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);font-size:14px;"
+          class="se-surface-inset-md"
           data-testid="turbo-error-box"
         >
           <strong>{turbo.status === "denied" ? "Local Network Access blocked" : "Turbo helper unreachable"}</strong>
-          <p style="margin:6px 0 0;color:var(--ink-2);">{turbo.error}</p>
+          <p class="se-m-0 se-mt-6 se-ink-2">{turbo.error}</p>
           {#if turbo.status === "denied"}
-            <p style="margin:6px 0 0;color:var(--ink-3);font-size:13px;">
+            <p class="se-m-0 se-mt-6 se-ink-3 se-fs-13">
               Click the tune/lock icon in the browser address bar → Site Settings → Local network access → Allow, then retry.
             </p>
           {:else}
-            <p style="margin:6px 0 0;color:var(--ink-3);font-size:13px;">
+            <p class="se-m-0 se-mt-6 se-ink-3 se-fs-13">
               Local Network Access is separate from running the native app: start <code>shareengine-turbo.exe</code> (or run <code>cargo run --release -p turbo</code>) on this computer first. Both peers need the desktop helper for Turbo Mode (use Web Mode for phones).
             </p>
           {/if}

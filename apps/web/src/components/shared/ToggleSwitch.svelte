@@ -14,7 +14,6 @@
   aria-checked={checked}
   aria-label={label}
   class="se-toggle-wrap"
-  style="background:transparent;border:0;padding:0;"
   onclick={() => onchange(!checked)}
 >
   <span class="se-toggle-track" data-on={checked ? "true" : "false"}>
@@ -33,6 +32,6 @@
       {/if}
     </span>
   </span>
-  <span style="font-size:14px;font-weight:500;">{checked ? "On" : "Off"}</span>
+  <span class="se-toggle-label">{checked ? "On" : "Off"}</span>
 </button>
 

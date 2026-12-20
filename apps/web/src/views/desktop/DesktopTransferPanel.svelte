@@ -11,11 +11,14 @@
   interface Props {
     transfer: ActiveTransferView;
     unit: SpeedUnit;
+    allowStun?: boolean;
     onChangeUnit: (unit: SpeedUnit) => void;
     onPause: () => void;
     onResume: () => void;
     onCancel: () => void;
     onReset: () => void;
+    onEnableStun?: (() => void) | undefined;
+    onRetryWithStun?: (() => void) | undefined;
     onMarkVerified: () => Promise<void>;
     onOpenTurboFolder?: (() => Promise<void>) | undefined;
   }
@@ -23,11 +26,14 @@
   const {
     transfer,
     unit,
+    allowStun = true,
     onChangeUnit,
     onPause,
     onResume,
     onCancel,
     onReset,
+    onEnableStun,
+    onRetryWithStun,
     onMarkVerified,
     onOpenTurboFolder,
   }: Props = $props();
@@ -36,6 +42,18 @@
 
   const speedLabel = $derived(formatMeasuredSpeed(transfer.speedBytesPerSec, unit) || "Measured live");
   const isActive = $derived(isTransferActive(transfer.status));
+  const showStunFallbackCta = $derived(
+    transfer.mode !== "turbo" &&
+      transfer.status === "failed" &&
+      !allowStun &&
+      (transfer.diagnosis?.code === "isolation" || transfer.diagnosis?.code === "non_host"),
+  );
+  const canDirectRetryWithStun = $derived(
+    showStunFallbackCta && transfer.canRetryWithStun && Boolean(onRetryWithStun),
+  );
+  const canEnableStunOnly = $derived(
+    showStunFallbackCta && !canDirectRetryWithStun && Boolean(onEnableStun),
+  );
 
   async function copyTextPayload(): Promise<void> {
     if (!transfer.textPayload) return;
@@ -52,7 +70,7 @@
 <section class="dt-transfer-card surface-card" aria-label="Active Transfer">
   <div class="dt-actions-row">
     <div>
-      <h2 style="margin:0;font-size:24px;font-weight:500;">
+      <h2 class="se-m-0 se-fs-24 se-fw-500">
         {#if transfer.status === "offered" && transfer.direction === "send"}
           Waiting for {transfer.broadcastRecipients.length > 1
             ? `${transfer.broadcastRecipients.length} devices`
@@ -77,7 +95,7 @@
           {transfer.direction === "send" ? "Sending" : "Receiving"} {transfer.file?.name ?? "file"}
         {/if}
       </h2>
-      <div class="dt-badges" style="margin-top:8px;">
+      <div class="dt-badges se-mt-8">
         {#if transfer.mode === "turbo"}
           <Badge accent>
             Mode: Turbo · {transfer.turboTransport === "quic" ? "QUIC" : "Multi-TCP+TLS"} ({transfer.turboStreams} streams)
@@ -122,8 +140,8 @@
   </div>
 
   {#if transfer.sasWords && !transfer.peerTrusted && transfer.broadcastRecipients.length <= 1}
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);">
-      <div style="font-size:14px;">
+    <div class="se-surface-inset-bar">
+      <div class="se-fs-14">
         SAS verification words: <strong data-testid="transfer-sas-words">{formatSasWords(transfer.sasWords)}</strong>
       </div>
       {#if isActive || transfer.status === "done"}
@@ -135,13 +153,11 @@
   {/if}
 
   {#if transfer.offerKind === "text" && transfer.direction === "receive" && transfer.status === "done" && transfer.textPayload !== null}
-    <div
-      style="padding:18px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);display:flex;flex-direction:column;gap:12px;"
-    >
-      <div style="white-space:pre-wrap;word-break:break-word;font-size:16px;" data-testid="received-text-body">
+    <div class="se-surface-inset-lg se-flex-col se-gap-12">
+      <div class="se-pre-wrap se-fs-16" data-testid="received-text-body">
         {transfer.textPayload}
       </div>
-      <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+      <div class="se-flex se-gap-12 se-wrap se-items-center">
         <NeumorphicButton variant="secondary" onclick={() => void copyTextPayload()}>
           {copied ? "Copied" : "Copy"}
         </NeumorphicButton>
@@ -169,15 +185,15 @@
   />
 
   {#if transfer.broadcastRecipients.length > 1}
-    <div style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--hairline);padding-top:12px;">
-      <strong style="font-size:14px;">Recipients ({transfer.broadcastRecipients.length})</strong>
+    <div class="se-flex-col se-gap-8 se-sep-t-12">
+      <strong class="se-fs-14">Recipients ({transfer.broadcastRecipients.length})</strong>
       {#each transfer.broadcastRecipients as rec (rec.peerId)}
         <div
-          style="display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:14px;"
+          class="se-flex se-justify-between se-items-center se-gap-12 se-fs-14"
           data-testid={`broadcast-row-${rec.peerId}`}
         >
           <span>{rec.peerName}</span>
-          <span class="tabular" style="color:var(--ink-2);">
+          <span class="tabular se-ink-2">
             {rec.status} · {formatBytes(rec.bytesTransferred)} / {formatBytes(rec.totalBytes)}
             {#if rec.verifiedIntegrity}
               · ✓ Verified
@@ -189,22 +205,21 @@
   {/if}
 
   {#if transfer.error}
-    <p style="margin:0;font-size:14px;color:var(--ink);font-weight:500;">{transfer.error}</p>
+    <p class="se-m-0 se-fs-14 se-ink se-fw-500">{transfer.error}</p>
   {/if}
 
   {#if transfer.diagnosis}
-    <div style="border-top:1px solid var(--hairline);padding-top:12px;">
+    <div class="se-sep-t-12">
       <button
         type="button"
-        class="inline-link"
-        style="background:transparent;border:0;cursor:pointer;min-height:44px;font-size:14px;font-weight:500;"
+        class="inline-link dt-inline-link-btn"
         onclick={() => (doctorOpen = !doctorOpen)}
       >
         Speed Doctor: {transfer.diagnosis.title} ({doctorOpen ? "Hide" : "Details"})
       </button>
       {#if doctorOpen}
-        <p style="margin:8px 0 6px;font-size:14px;color:var(--ink-2);">{transfer.diagnosis.message}</p>
-        <div class="tabular" style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--ink-3);">
+        <p class="se-m-0 se-mt-8 se-mb-6 se-fs-14 se-ink-2">{transfer.diagnosis.message}</p>
+        <div class="tabular se-flex se-gap-16 se-wrap se-fs-12 se-ink-3">
           {#if transfer.diagnosis.metrics.measuredMbPerS !== null}
             <span>Live: {transfer.diagnosis.metrics.measuredMbPerS.toFixed(1)} MB/s</span>
           {/if}
@@ -223,7 +238,7 @@
   {/if}
 
   <div class="dt-actions-row">
-    <div style="display:flex;gap:12px;flex-wrap:wrap;">
+    <div class="se-flex se-gap-12 se-wrap">
       {#if transfer.status === "transferring" && transfer.mode !== "turbo"}
         <NeumorphicButton variant="secondary" onclick={onPause}>Pause</NeumorphicButton>
       {:else if transfer.status === "paused" && transfer.mode !== "turbo"}
@@ -242,7 +257,19 @@
             Save file
           </a>
         {/if}
-        <NeumorphicButton variant="primary" onclick={onReset}>Done</NeumorphicButton>
+        {#if canDirectRetryWithStun}
+          <NeumorphicButton variant="primary" testId="retry-with-stun-btn" onclick={() => onRetryWithStun?.()}>
+            Enable STUN &amp; Retry
+          </NeumorphicButton>
+          <NeumorphicButton variant="secondary" onclick={onReset}>Dismiss</NeumorphicButton>
+        {:else if canEnableStunOnly}
+          <NeumorphicButton variant="primary" testId="enable-stun-btn" onclick={() => onEnableStun?.()}>
+            Enable Allow STUN
+          </NeumorphicButton>
+          <NeumorphicButton variant="secondary" onclick={onReset}>Dismiss</NeumorphicButton>
+        {:else}
+          <NeumorphicButton variant="primary" onclick={onReset}>Done</NeumorphicButton>
+        {/if}
       {/if}
     </div>
   </div>

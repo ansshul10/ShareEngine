@@ -32,10 +32,10 @@
           </svg>
         </div>
         <div>
-          <h2 id="dt-pair-title" style="margin:0;font-size:24px;font-weight:500;">
+          <h2 id="dt-pair-title" class="se-m-0 se-fs-24 se-fw-500">
             Verify Device Pairing
           </h2>
-          <p style="margin:4px 0 0;color:var(--ink-2);font-size:14px;">
+          <p class="se-m-0 se-mt-4 se-ink-2 se-fs-14">
             Confirm these 4 words match on <strong>{prompt.initiatorName}</strong> before pairing:
           </p>
         </div>
@@ -45,9 +45,7 @@
       </NeumorphicButton>
     </div>
 
-    <div
-      style="padding:20px;border-radius:var(--r-lg);border:1px solid var(--hairline);background-color:var(--surface-2);box-shadow:var(--shadow-soft-in);display:flex;flex-direction:column;gap:12px;align-items:flex-start;"
-    >
+    <div class="se-sas-inset">
       <div class="dt-badges">
         <Badge>{prompt.peer.browser}</Badge>
         <Badge>{prompt.peer.kind}</Badge>
@@ -58,7 +56,7 @@
       <div class="dt-sas-pill" data-testid="sas-words-display">
         {formatSasWords(prompt.sasWords)}
       </div>
-      <span style="font-size:12px;color:var(--ink-3);">
+      <span class="se-fs-12 se-ink-3">
         Both screens must show the identical 4-word phrase to rule out signaling MITM.
       </span>
     </div>

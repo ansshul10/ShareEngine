@@ -101,10 +101,10 @@
           </svg>
         </div>
         <div>
-          <h2 id="mb-send-title" style="margin:0;font-size:20px;font-weight:500;">
+          <h2 id="mb-send-title" class="se-m-0 se-fs-20 se-fw-500">
             {isBroadcast ? `Broadcast to ${peers.length} devices` : `Send to ${peers[0]?.name ?? "Peer"}`}
           </h2>
-          <p style="margin:2px 0 0;font-size:13px;color:var(--ink-2);">
+          <p class="se-m-0 se-mt-2 se-fs-13 se-ink-2">
             {isBroadcast ? peers.map((p) => p.name).join(", ") : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E`}
           </p>
         </div>
@@ -155,10 +155,10 @@
         </div>
 
         {#if activeBundle}
-          <div class="mb-ellipsis" style="font-weight:600;font-size:16px;" title={activeBundle.rootName}>
+          <div class="mb-ellipsis se-fw-600 se-fs-16" title={activeBundle.rootName}>
             {activeBundle.rootName}
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+          <div class="se-flex se-gap-8 se-wrap se-justify-center">
             <span class="se-badge tabular">
               {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"}
             </span>
@@ -166,12 +166,12 @@
           </div>
         {:else}
           <div>
-            <strong style="font-size:15px;font-weight:500;">Pick files or a folder to send</strong>
-            <p style="margin:4px 0 0;font-size:12px;color:var(--ink-2);">Speed is measured live once accepted.</p>
+            <strong class="se-fs-15 se-fw-500">Pick files or a folder to send</strong>
+            <p class="se-m-0 se-mt-4 se-fs-12 se-ink-2">Speed is measured live once accepted.</p>
           </div>
         {/if}
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%;">
+        <div class="se-grid-2 se-gap-10 se-w-full">
           <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
             {activeBundle ? "Change files" : "Choose files"}
           </NeumorphicButton>
@@ -181,9 +181,9 @@
         </div>
       </div>
     {:else}
-      <div style="display:flex;flex-direction:column;gap:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <label for="mb-text-snippet" style="font-weight:500;font-size:14px;">Text or URL</label>
+      <div class="se-flex-col se-gap-10">
+        <div class="se-flex se-justify-between se-items-center se-gap-8">
+          <label for="mb-text-snippet" class="se-fw-500 se-fs-14">Text or URL</label>
           <NeumorphicButton variant="secondary" onclick={() => void pasteClipboard()}>
             Paste clipboard
           </NeumorphicButton>
@@ -195,7 +195,7 @@
           placeholder="Paste text or a link…"
         ></textarea>
         {#if clipboardError}
-          <p style="margin:0;font-size:12px;color:var(--ink-2);">{clipboardError}</p>
+          <p class="se-m-0 se-fs-12 se-ink-2">{clipboardError}</p>
         {/if}
       </div>
     {/if}

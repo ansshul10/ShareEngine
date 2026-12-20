@@ -58,6 +58,7 @@
     onResumeTransfer: () => void;
     onCancelTransfer: () => void;
     onResetTransfer: () => void;
+    onRetryWithStun: () => void;
     onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
     onDismissResume: (fingerprintKey: string) => void;
     onInitiatePairing: (peer: PeerInfo) => Promise<void>;
@@ -257,6 +258,9 @@
       session?.cancelTransfer();
     }}
     onResetTransfer={() => session?.resetTransfer()}
+    onRetryWithStun={() => {
+      void ensureSession().then((s) => s.retryWithStun());
+    }}
     onPrepareResume={async (record) => {
       const s = await ensureSession();
       await s.prepareResumeTransfer(record);

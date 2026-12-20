@@ -73,11 +73,25 @@ function main() {
   }
 
   // Ensure orange (#F86939 / var(--accent)) is never used as foreground text color
-  const srcFiles = walkFiles(path.join(webDir, "src"), new Set([".css", ".svelte"]));
-  for (const file of srcFiles) {
+  // and no inline HTML `style=` attributes exist (strict CSP `style-src 'self'`).
+  const srcFiles = walkFiles(path.join(webDir, "src"), new Set([".css", ".svelte", ".html"]));
+  const htmlFiles = [
+    path.join(webDir, "index.html"),
+    ...(fs.existsSync(path.join(webDir, "public"))
+      ? walkFiles(path.join(webDir, "public"), new Set([".html"]))
+      : []),
+  ].filter((p) => fs.existsSync(p));
+
+  for (const file of [...srcFiles, ...htmlFiles]) {
     const content = fs.readFileSync(file, "utf8");
     const lines = content.split(/\r?\n/);
+    const isTemplate = file.endsWith(".svelte") || file.endsWith(".html");
     lines.forEach((line, idx) => {
+      if (isTemplate && /(?:^|\s)style\s*=\s*(?:"|'|\{)/i.test(line)) {
+        throw new Error(
+          `Forbidden inline style attribute (violates strict CSP style-src 'self') in ${path.relative(webDir, file)}:${idx + 1} (${line.trim()})`,
+        );
+      }
       if (/(?:^|;|\s)color\s*:\s*(?:var\(--accent\)|#f86939)/i.test(line)) {
         throw new Error(
           `Forbidden orange text color in ${path.relative(webDir, file)}:${idx + 1} (${line.trim()})`,

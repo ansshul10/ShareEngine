@@ -423,7 +423,15 @@ textarea {
   align-items: center;
   gap: var(--space-md);
   min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   cursor: pointer;
+}
+
+.se-toggle-label {
+  font-size: 14px;
+  font-weight: 500;
 }
 
 .se-toggle-track {
@@ -770,3 +778,175 @@ textarea {
     font-size: 24px;
   }
 }
+
+/* Shared layout, inset surfaces, and typography utilities (strict CSP: zero inline styles) */
+.se-logo-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.se-logo-wordmark {
+  font-weight: 700;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+
+.se-logo-wordmark-compact {
+  font-weight: 700;
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+
+.se-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.se-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.se-qr-placeholder {
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+}
+
+.se-surface-inset-sm {
+  padding: 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline);
+  background-color: var(--surface-2);
+  min-width: 0;
+}
+
+.se-surface-inset-md {
+  padding: 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline);
+  background-color: var(--surface-2);
+  font-size: 14px;
+}
+
+.se-surface-inset-lg {
+  padding: 18px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline);
+  background-color: var(--surface-2);
+}
+
+.se-surface-inset-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline);
+  background-color: var(--surface-2);
+}
+
+.se-sas-inset {
+  padding: 20px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--hairline);
+  background-color: var(--surface-2);
+  box-shadow: var(--shadow-soft-in);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.se-sas-inset-sm {
+  padding: 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline);
+  background-color: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.se-block { display: block; }
+.se-w-full { width: 100%; }
+.se-h-full { height: 100%; }
+.se-minw-0 { min-width: 0; }
+.se-scroll-x { overflow-x: auto; }
+.se-pre-wrap { white-space: pre-wrap; word-break: break-word; }
+.se-break-word { word-break: break-word; }
+
+.se-flex { display: flex; }
+.se-flex-col { display: flex; flex-direction: column; }
+.se-grid-2 { display: grid; grid-template-columns: 1fr 1fr; }
+.se-wrap { flex-wrap: wrap; }
+.se-items-center { align-items: center; }
+.se-items-start { align-items: flex-start; }
+.se-justify-between { justify-content: space-between; }
+.se-justify-center { justify-content: center; }
+.se-gap-8 { gap: 8px; }
+.se-gap-10 { gap: 10px; }
+.se-gap-12 { gap: 12px; }
+.se-gap-14 { gap: 14px; }
+.se-gap-16 { gap: 16px; }
+
+.se-m-0 { margin: 0; }
+.se-mt-2 { margin-top: 2px; }
+.se-mt-4 { margin-top: 4px; }
+.se-mt-6 { margin-top: 6px; }
+.se-mt-8 { margin-top: 8px; }
+.se-mt-10 { margin-top: 10px; }
+.se-mt-12 { margin-top: 12px; }
+.se-mt-14 { margin-top: 14px; }
+.se-mt-16 { margin-top: 16px; }
+.se-mt-24 { margin-top: 24px; }
+.se-mb-4 { margin-bottom: 4px; }
+.se-mb-6 { margin-bottom: 6px; }
+.se-mb-8 { margin-bottom: 8px; }
+.se-mb-12 { margin-bottom: 12px; }
+.se-mb-18 { margin-bottom: 18px; }
+.se-mb-24 { margin-bottom: 24px; }
+
+.se-pl-18 { padding-left: 18px; }
+.se-sep-t-10 { padding-top: 10px; border-top: 1px solid var(--hairline); }
+.se-sep-t-12 { padding-top: 12px; border-top: 1px solid var(--hairline); }
+
+.se-maxw-420 { max-width: 420px; }
+.se-maxw-52ch { max-width: 52ch; }
+.se-maxw-56ch { max-width: 56ch; }
+.se-maxw-58ch { max-width: 58ch; }
+
+.se-fs-11 { font-size: 11px; }
+.se-fs-12 { font-size: 12px; }
+.se-fs-13 { font-size: 13px; }
+.se-fs-14 { font-size: 14px; }
+.se-fs-15 { font-size: 15px; }
+.se-fs-16 { font-size: 16px; }
+.se-fs-17 { font-size: 17px; }
+.se-fs-18 { font-size: 18px; }
+.se-fs-20 { font-size: 20px; }
+.se-fs-22 { font-size: 22px; }
+.se-fs-24 { font-size: 24px; }
+.se-fs-26 { font-size: 26px; }
+.se-fs-32 { font-size: 32px; }
+
+.se-fw-500 { font-weight: 500; }
+.se-fw-600 { font-weight: 600; }
+
+.se-lh-12 { line-height: 1.2; }
+.se-lh-125 { line-height: 1.25; }
+.se-lh-145 { line-height: 1.45; }
+.se-lh-15 { line-height: 1.5; }
+.se-lh-16 { line-height: 1.6; }
+
+.se-ink { color: var(--ink); }
+.se-ink-2 { color: var(--ink-2); }
+.se-ink-3 { color: var(--ink-3); }

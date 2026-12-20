@@ -148,14 +148,14 @@
           {/if}
         </div>
         <div>
-          <h2 id="send-modal-title" style="margin:0;font-size:24px;font-weight:500;">
+          <h2 id="send-modal-title" class="se-m-0 se-fs-24 se-fw-500">
             {#if isBroadcast}
               Broadcast to {peers.length} devices
             {:else}
               Send to {peers[0]?.name ?? "Peer"}
             {/if}
           </h2>
-          <p style="margin:4px 0 0;font-size:14px;color:var(--ink-2);">
+          <p class="se-m-0 se-mt-4 se-fs-14 se-ink-2">
             {isBroadcast
               ? peers.map((p) => p.name).join(", ")
               : transportChoice === "turbo" && targetSupportsTurbo
@@ -237,15 +237,15 @@
           </svg>
         </div>
         {#if activeBundle}
-          <strong style="font-size:18px;">{activeBundle.rootName}</strong>
+          <strong class="se-fs-18">{activeBundle.rootName}</strong>
           <div class="dt-bundle-summary">
             <span class="se-badge tabular">
               {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"}
             </span>
             <span class="se-badge tabular">{formatBytes(activeBundle.totalBytes)}</span>
           </div>
-          <span style="font-size:12px;color:var(--ink-3);">{compressionHint}</span>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:4px;">
+          <span class="se-fs-12 se-ink-3">{compressionHint}</span>
+          <div class="se-flex se-gap-10 se-wrap se-justify-center se-mt-4">
             <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
               Choose files
             </NeumorphicButton>
@@ -254,11 +254,11 @@
             </NeumorphicButton>
           </div>
         {:else if transportChoice === "turbo" && targetSupportsTurbo && peers[0]}
-          <span style="font-size:16px;font-weight:500;">Pick with native Turbo (zero browser copy) or drop a file</span>
-          <span style="font-size:14px;color:var(--ink-2);">
+          <span class="se-fs-16 se-fw-500">Pick with native Turbo (zero browser copy) or drop a file</span>
+          <span class="se-fs-14 se-ink-2">
             Turbo reads straight from disk over Multi-TCP+TLS / QUIC with parallel BLAKE3 verification.
           </span>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+          <div class="se-flex se-gap-10 se-wrap se-justify-center">
             <NeumorphicButton
               variant="secondary"
               testId="turbo-native-files-btn"
@@ -286,9 +286,9 @@
             </NeumorphicButton>
           </div>
         {:else}
-          <span style="font-size:16px;font-weight:500;">Drop files or a folder here, or pick from disk</span>
-          <span style="font-size:14px;color:var(--ink-2);">Speed is measured live once accepted.</span>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+          <span class="se-fs-16 se-fw-500">Drop files or a folder here, or pick from disk</span>
+          <span class="se-fs-14 se-ink-2">Speed is measured live once accepted.</span>
+          <div class="se-flex se-gap-10 se-wrap se-justify-center">
             <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
               Select files
             </NeumorphicButton>
@@ -299,9 +299,9 @@
         {/if}
       </div>
     {:else}
-      <div style="display:flex;flex-direction:column;gap:12px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-          <label for="dt-text-snippet" style="font-weight:500;">Text, link, or clipboard snippet</label>
+      <div class="se-flex-col se-gap-12">
+        <div class="se-flex se-justify-between se-items-center se-gap-12">
+          <label for="dt-text-snippet" class="se-fw-500">Text, link, or clipboard snippet</label>
           <NeumorphicButton variant="secondary" onclick={() => void pasteClipboard()}>
             Paste clipboard
           </NeumorphicButton>
@@ -313,9 +313,9 @@
           placeholder="Paste a URL, command, or note…"
         ></textarea>
         {#if clipboardError}
-          <p style="margin:0;font-size:13px;color:var(--ink-2);">{clipboardError}</p>
+          <p class="se-m-0 se-fs-13 se-ink-2">{clipboardError}</p>
         {/if}
-        <span style="font-size:12px;color:var(--ink-3);">
+        <span class="se-fs-12 se-ink-3">
           Sent E2E encrypted directly to the receiver without creating a file.
         </span>
       </div>

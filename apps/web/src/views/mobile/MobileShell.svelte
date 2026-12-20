@@ -47,6 +47,7 @@
     onResumeTransfer: () => void;
     onCancelTransfer: () => void;
     onResetTransfer: () => void;
+    onRetryWithStun?: () => void;
     onPrepareResume: (record: ResumeTransferRecord) => Promise<void>;
     onDismissResume: (fingerprintKey: string) => void;
     onInitiatePairing: (peer: PeerInfo) => Promise<void>;
@@ -95,6 +96,7 @@
     onResumeTransfer,
     onCancelTransfer,
     onResetTransfer,
+    onRetryWithStun,
     onPrepareResume,
     onDismissResume,
     onInitiatePairing,
@@ -317,11 +319,14 @@
         <MobileTransferCard
           {transfer}
           unit={settings.unit}
+          allowStun={settings.allowStun}
           onChangeUnit={(u) => onUpdateSettings({ unit: u })}
           onPause={onPauseTransfer}
           onResume={onResumeTransfer}
           onCancel={onCancelTransfer}
           onReset={onResetTransfer}
+          onEnableStun={() => onUpdateSettings({ allowStun: true })}
+          {onRetryWithStun}
           onMarkVerified={onMarkTransferPeerVerified}
         />
       {/await}
@@ -449,7 +454,8 @@
           class="mb-tab-slider"
           aria-hidden="true"
           data-dragging={isSlidingNav ? "true" : "false"}
-          style={`transform:translate3d(${sliderX}px, 0, 0);width:${sliderW}px;`}
+          style:transform={`translate3d(${sliderX}px, 0, 0)`}
+          style:width={`${sliderW}px`}
         ></div>
       {/if}
       {#each navItems as item (item.href)}
@@ -527,6 +533,8 @@
   {#await import("./MobileReceiveSheet.svelte") then { default: MobileReceiveSheet }}
     <MobileReceiveSheet
       {transfer}
+      allowStun={settings.allowStun}
+      onEnableStun={() => onUpdateSettings({ allowStun: true })}
       onAccept={onAcceptTransfer}
       onDecline={onDeclineTransfer}
     />

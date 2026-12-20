@@ -12,8 +12,8 @@
 </script>
 
 <aside class="se-toast" role="status" aria-live="polite">
-  <span style="font-size:14px;font-weight:500;">{message}</span>
-  <div style="display:flex;gap:8px;align-items:center;">
+  <span class="se-fs-14 se-fw-500">{message}</span>
+  <div class="se-flex se-gap-8 se-items-center">
     {#if actionLabel && onAction}
       <NeumorphicButton variant="primary" onclick={onAction}>{actionLabel}</NeumorphicButton>
     {/if}

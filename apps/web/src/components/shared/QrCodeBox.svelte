@@ -33,7 +33,11 @@
     <path d={qrData.path} fill="#111111" />
   </svg>
 {:else}
-  <div style="width:{sizePx}px;height:{sizePx}px;display:grid;place-items:center;font-size:12px;">
+  <div
+    class="se-qr-placeholder"
+    style:width={`${sizePx}px`}
+    style:height={`${sizePx}px`}
+  >
     Generating QR…
   </div>
 {/if}

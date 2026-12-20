@@ -89,7 +89,7 @@
           Diagnostic Benchmark
         </span>
         <h1 class="dt-page-title">Speed Lab</h1>
-        <p class="dt-hero-sub" style="margin-top:12px;">
+        <p class="dt-hero-sub">
           Measure your live local link across 1, 2, 4, and 8 parallel WebRTC PeerConnections using discardable probe frames. Every speed figure comes strictly from live runs on your network.
         </p>
       </div>
@@ -120,7 +120,7 @@
     </div>
 
     <div class="dt-lab-caps-panel" aria-label="Browser runtime capability snapshot">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <div class="se-flex se-justify-between se-items-center se-gap-8">
         <span class="dt-history-stat-label">Browser Runtime Capabilities</span>
         <span class="se-badge">{unit}</span>
       </div>
@@ -144,10 +144,10 @@
           </svg>
         </div>
         <div>
-          <strong style="font-size:18px;font-weight:500;">
+          <strong class="se-fs-18 se-fw-500">
             No nearby device connected for probing
           </strong>
-          <p style="margin:4px 0 0;color:var(--ink-2);font-size:14px;">
+          <p class="se-m-0 se-mt-4 se-ink-2 se-fs-14">
             Open ShareEngine on another device on this network first to run a multi-connection Speed Lab probe.
           </p>
         </div>
@@ -163,8 +163,7 @@
       <label class="dt-lab-peer-select">
         <span>Target peer</span>
         <select
-          class="se-input-pill"
-          style="width:auto;min-width:240px;"
+          class="se-input-pill dt-select-auto"
           value={activePeer?.deviceId ?? ""}
           onchange={(ev) => (selectedPeerId = (ev.currentTarget as HTMLSelectElement).value)}
         >
@@ -174,7 +173,7 @@
         </select>
       </label>
 
-      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+      <div class="se-flex se-gap-12 se-items-center se-wrap">
         <NeumorphicButton variant="primary" disabled={running || !activePeer} onclick={startProbe}>
           {running ? "Probing 1 / 2 / 4 / 8…" : "Run Speed Probe"}
         </NeumorphicButton>
@@ -192,8 +191,8 @@
       <div class="dt-sub-empty-info">
         <div class="se-icon-chip" aria-hidden="true">!</div>
         <div>
-          <strong style="font-size:16px;font-weight:600;">Probe interrupted</strong>
-          <p style="margin:4px 0 0;color:var(--ink-2);font-size:14px;">{error}</p>
+          <strong class="se-fs-16 se-fw-600">Probe interrupted</strong>
+          <p class="se-m-0 se-mt-4 se-ink-2 se-fs-14">{error}</p>
         </div>
       </div>
     </div>
@@ -211,23 +210,23 @@
         <span class="dt-history-stat-val tabular">
           {formatMeasuredSpeed(summary.probeCapacityBps, unit) || "Measured live"}
         </span>
-        <span style="font-size:13px;color:var(--ink-2);">Peak goodput observed in probe</span>
+        <span class="se-fs-13 se-ink-2">Peak goodput observed in probe</span>
       </div>
       <div class="dt-lab-stat-card surface-card">
         <span class="dt-history-stat-label">Sweep Matrix</span>
         <span class="dt-history-stat-val tabular">{steps.length} step(s)</span>
-        <span style="font-size:13px;color:var(--ink-2);">Host-verified LAN transport</span>
+        <span class="se-fs-13 se-ink-2">Host-verified LAN transport</span>
       </div>
     </div>
   {/if}
 
   {#if steps.length > 0}
     <section class="dt-surface-card surface-card" aria-label="Measured probe steps">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px;flex-wrap:wrap;">
-        <h2 style="margin:0;font-size:22px;font-weight:500;">Connection Scaling Profile</h2>
+      <div class="se-flex se-justify-between se-items-center se-gap-12 se-mb-18 se-wrap">
+        <h2 class="se-m-0 se-fs-22 se-fw-500">Connection Scaling Profile</h2>
         <span class="se-badge tabular">Display unit: {unit}</span>
       </div>
-      <div style="overflow-x:auto;">
+      <div class="se-scroll-x">
         <table class="dt-lab-table">
           <thead>
             <tr>
@@ -244,7 +243,7 @@
                 class="tabular"
                 data-chosen={summary && step.peerConnections === summary.chosenN ? "true" : "false"}
               >
-                <td style="font-weight:600;">
+                <td class="se-fw-600">
                   {step.peerConnections}
                   {#if summary && step.peerConnections === summary.chosenN}
                     <Badge accent>selected</Badge>
@@ -254,13 +253,13 @@
                   <div class="dt-lab-bar-track">
                     <div
                       class="dt-lab-bar-fill"
-                      style={`width:${barWidthPct(step.goodputBytesPerSec)}%;`}
+                      style:width={`${barWidthPct(step.goodputBytesPerSec)}%`}
                     ></div>
                   </div>
                 </td>
                 <td>{formatBytes(step.bytesTransferred)}</td>
                 <td>{step.elapsedMs.toFixed(0)} ms</td>
-                <td style="font-weight:600;">
+                <td class="se-fw-600">
                   {formatMeasuredSpeed(step.goodputBytesPerSec, unit)}
                 </td>
               </tr>
@@ -273,7 +272,7 @@
 
   <div class="dt-lab-guide-grid">
     <section class="dt-surface-card surface-card">
-      <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;">
+      <div class="se-flex se-items-center se-gap-12 se-mb-12">
         <div class="se-icon-chip" aria-hidden="true">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="9" />
@@ -281,23 +280,23 @@
             <path d="M12 8h.01" />
           </svg>
         </div>
-        <h2 style="margin:0;font-size:20px;font-weight:500;">Interpreting Link Efficiency %</h2>
+        <h2 class="se-m-0 se-fs-20 se-fw-500">Interpreting Link Efficiency %</h2>
       </div>
-      <p style="margin:0;color:var(--ink-2);font-size:14px;line-height:1.6;">
+      <p class="se-m-0 se-ink-2 se-fs-14 se-lh-16">
         Link Efficiency compares live transfer goodput against the best measured probe ceiling for your active session. Readings above 90% mean ShareEngine is saturating the physical link; lower readings with CPU or disk backlog trigger Speed Doctor automatically.
       </p>
     </section>
 
     <section class="dt-surface-card surface-card">
-      <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;">
+      <div class="se-flex se-items-center se-gap-12 se-mb-12">
         <div class="se-icon-chip" aria-hidden="true">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
           </svg>
         </div>
-        <h2 style="margin:0;font-size:20px;font-weight:500;">Accurate Probe Checklist</h2>
+        <h2 class="se-m-0 se-fs-20 se-fw-500">Accurate Probe Checklist</h2>
       </div>
-      <p style="margin:0;color:var(--ink-2);font-size:14px;line-height:1.6;">
+      <p class="se-m-0 se-ink-2 se-fs-14 se-lh-16">
         Keep both browser tabs in the foreground and devices on 5 GHz / 6 GHz Wi&#8209;Fi or Gigabit Ethernet during the 2-second probe. Re-run anytime after moving closer to your router or switching networks.
       </p>
     </section>

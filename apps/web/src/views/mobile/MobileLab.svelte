@@ -88,7 +88,7 @@
 
 <div class="mb-subpage-stack">
   <section class="mb-hero hero-block" aria-label="Speed Lab Diagnostic">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+    <div class="se-flex se-items-center se-justify-between se-gap-8">
       <span class="mb-hero-kicker">
         <span class="mb-kicker-dot" aria-hidden="true"></span>
         Diagnostic Benchmark
@@ -98,7 +98,7 @@
 
     <div>
       <h1 class="mb-page-title">Speed Lab</h1>
-      <p class="mb-hero-sub" style="margin-top:8px;">
+      <p class="mb-hero-sub mb-hero-sub-mt8">
         Sweep 1, 2, 4, and 8 parallel WebRTC connections on your local network. All speeds come strictly from live probes.
       </p>
     </div>
@@ -142,9 +142,9 @@
             <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
           </svg>
         </div>
-        <strong style="font-size:16px;font-weight:500;">No target device on LAN</strong>
+        <strong class="se-fs-16 se-fw-500">No target device on LAN</strong>
       </div>
-      <p style="margin:0;color:var(--ink-2);font-size:13px;line-height:1.5;">
+      <p class="se-m-0 se-ink-2 se-fs-13 se-lh-15">
         Connect another device on this Wi&#8209;Fi first to run a multi-connection Speed Lab probe.
       </p>
       {#if onNavigate}
@@ -157,7 +157,7 @@
     </div>
   {:else}
     <section class="mb-settings-card surface-card" aria-label="Run Speed Probe">
-      <div style="font-weight:600;font-size:15px;">Select Peer &amp; Run Probe</div>
+      <div class="se-fw-600 se-fs-15">Select Peer &amp; Run Probe</div>
       <select
         class="se-input-pill"
         aria-label="Target device"
@@ -169,7 +169,7 @@
         {/each}
       </select>
 
-      <div style="display:flex;flex-direction:column;gap:10px;">
+      <div class="se-flex-col se-gap-10">
         <NeumorphicButton variant="primary" disabled={running || !activePeer} onclick={startProbe}>
           {running ? "Probing 1 / 2 / 4 / 8…" : "Run Speed Probe"}
         </NeumorphicButton>
@@ -186,9 +186,9 @@
     <div class="mb-empty-card surface-card">
       <div class="mb-discovery-head">
         <div class="se-icon-chip" aria-hidden="true">!</div>
-        <strong style="font-size:15px;">Probe stopped</strong>
+        <strong class="se-fs-15">Probe stopped</strong>
       </div>
-      <p style="margin:0;font-size:13px;color:var(--ink-2);">{error}</p>
+      <p class="se-m-0 se-fs-13 se-ink-2">{error}</p>
     </div>
   {/if}
 
@@ -209,26 +209,26 @@
 
   {#if steps.length > 0}
     <section class="mb-settings-card surface-card" aria-label="Scaling profile results">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-        <h2 style="margin:0;font-size:18px;font-weight:600;">Scaling Profile</h2>
+      <div class="se-flex se-justify-between se-items-center se-gap-8">
+        <h2 class="se-m-0 se-fs-18 se-fw-600">Scaling Profile</h2>
         <span class="se-badge tabular">{steps.length} steps</span>
       </div>
-      <div style="display:flex;flex-direction:column;gap:10px;">
+      <div class="se-flex-col se-gap-10">
         {#each steps as step (step.peerConnections)}
           <div
             class="mb-lab-step-card tabular"
             data-chosen={summary && step.peerConnections === summary.chosenN ? "true" : "false"}
           >
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div class="se-flex se-justify-between se-items-center se-gap-8">
               <span>
                 <strong>{step.peerConnections} conn</strong> · {formatBytes(step.bytesTransferred)}
               </span>
-              <span style="font-weight:600;">{formatMeasuredSpeed(step.goodputBytesPerSec, unit)}</span>
+              <span class="se-fw-600">{formatMeasuredSpeed(step.goodputBytesPerSec, unit)}</span>
             </div>
             <div class="mb-lab-bar-track">
               <div
                 class="mb-lab-bar-fill"
-                style={`width:${barWidthPct(step.goodputBytesPerSec)}%;`}
+                style:width={`${barWidthPct(step.goodputBytesPerSec)}%`}
               ></div>
             </div>
             <div class="mb-lab-step-foot">
@@ -252,7 +252,7 @@
           <path d="M12 8h.01" />
         </svg>
       </div>
-      <h2 style="margin:0;font-size:17px;font-weight:600;">Interpreting Link Efficiency %</h2>
+      <h2 class="se-m-0 se-fs-17 se-fw-600">Interpreting Link Efficiency %</h2>
     </div>
     <p class="mb-guide-body">
       Link Efficiency compares live transfer speed against your probe ceiling. Over 90% means software is never the bottleneck; lower readings trigger Speed Doctor automatically.

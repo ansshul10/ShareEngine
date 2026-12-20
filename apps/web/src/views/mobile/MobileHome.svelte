@@ -36,7 +36,7 @@
     resumable,
     sharedDraft,
     unit,
-    allowStun = false,
+    allowStun = true,
     onSelectPeer,
     onSelectBroadcastPeers,
     onPrepareResume,
@@ -118,7 +118,7 @@
 
   <div>
     <h1 class="mb-hero-headline">SEND AT THE SPEED OF YOUR WI-FI.</h1>
-    <p class="mb-hero-sub" style="margin-top:10px;">
+    <p class="mb-hero-sub mb-hero-sub-mt10">
       Direct encrypted transfers between devices on the same local network. File bytes stay off our servers.
     </p>
   </div>
@@ -143,7 +143,7 @@
 
 {#if sharedDraft && (sharedDraft.files.length > 0 || sharedDraft.text || sharedDraft.url)}
   <section class="mb-surface-card surface-card" aria-label="Shared items">
-    <div style="display:flex;align-items:center;gap:12px;">
+    <div class="se-flex se-items-center se-gap-12">
       <div class="se-icon-chip" aria-hidden="true">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 2 11 13" />
@@ -151,10 +151,10 @@
         </svg>
       </div>
       <div>
-        <strong style="font-size:15px;">
+        <strong class="se-fs-15">
           {sharedDraft.files.length > 0 ? `${sharedDraft.files.length} shared file(s) ready` : "Shared snippet ready"}
         </strong>
-        <p style="margin:2px 0 0;color:var(--ink-2);font-size:13px;">Tap a device below to send.</p>
+        <p class="se-m-0 se-mt-2 se-ink-2 se-fs-13">Tap a device below to send.</p>
       </div>
     </div>
   </section>
@@ -236,7 +236,7 @@
     </div>
 
     {#if broadcastMode && selectedPeerIds.length > 0}
-      <div style="margin-top:14px;">
+      <div class="se-mt-14">
         <NeumorphicButton
           variant="primary"
           onclick={() => {
@@ -267,12 +267,12 @@
       </div>
 
       <div>
-        <h3 style="margin:0 0 6px;font-size:20px;font-weight:500;line-height:1.25;">
+        <h3 class="se-m-0 se-mb-6 se-fs-20 se-fw-500 se-lh-125">
           {waitedFourSeconds
             ? "Open ShareEngine on another device on this Wi\u2011Fi"
             : "Looking for devices on this Wi\u2011Fi…"}
         </h3>
-        <p style="margin:0;color:var(--ink-2);font-size:14px;line-height:1.5;">
+        <p class="se-m-0 se-ink-2 se-fs-14 se-lh-15">
           Devices on the same Wi&#8209;Fi appear here automatically. You can also connect via a 6-digit room code or QR link below.
         </p>
       </div>
@@ -280,8 +280,7 @@
       {#if waitedFourSeconds}
         <button
           type="button"
-          class="inline-link"
-          style="background:transparent;border:0;text-align:left;padding:0;min-height:44px;color:var(--ink);font-size:14px;font-weight:500;"
+          class="inline-link mb-inline-link-btn"
           onclick={onOpenDoctorHelp}
         >
           Why can’t I see my device?
@@ -292,7 +291,7 @@
 
   <div class="mb-room-card surface-card">
     <div class="mb-room-head">
-      <strong style="font-size:17px;font-weight:600;">Room Pairing &amp; QR</strong>
+      <strong class="se-fs-17 se-fw-600">Room Pairing &amp; QR</strong>
       <button
         type="button"
         class="mb-room-code-btn tabular"
@@ -324,8 +323,8 @@
 
     <div class="mb-qr-split">
       <div class="mb-qr-info">
-        <strong style="font-size:14px;font-weight:600;">Scan to join fast</strong>
-        <p style="margin:0;font-size:12px;color:var(--ink-2);line-height:1.45;">
+        <strong class="se-fs-14 se-fw-600">Scan to join fast</strong>
+        <p class="se-m-0 se-fs-12 se-ink-2 se-lh-145">
           Open camera on your second device or share a direct link across separate subnets. Codes expire in 5 min.
         </p>
         <div class="mb-qr-actions">
@@ -337,7 +336,7 @@
 
       <div class="mb-qr-wrap">
         <QrCodeBox url={roomUrl} sizePx={112} />
-        <span style="font-size:11px;font-weight:600;" class="tabular">
+        <span class="tabular se-fs-11 se-fw-600">
           {signalState.roomCode ? `Room ${signalState.roomCode}` : "Scan link"}
         </span>
       </div>
@@ -345,26 +344,26 @@
   </div>
 
   {#if resumable.length > 0}
-    <div class="mb-surface-card surface-card" style="margin-top:16px;">
-      <div style="display:flex;align-items:center;gap:10px;">
+    <div class="mb-surface-card surface-card se-mt-16">
+      <div class="se-flex se-items-center se-gap-10">
         <div class="se-icon-chip" aria-hidden="true">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
             <path d="M3 3v5h5" />
           </svg>
         </div>
-        <h3 style="margin:0;font-size:18px;font-weight:500;">Resumable transfers</h3>
+        <h3 class="se-m-0 se-fs-18 se-fw-500">Resumable transfers</h3>
       </div>
       {#if resumeError}
-        <p style="margin:0 0 8px;font-size:13px;font-weight:500;">{resumeError}</p>
+        <p class="se-m-0 se-mb-8 se-fs-13 se-fw-500">{resumeError}</p>
       {/if}
       {#each resumable as rec (rec.fingerprintKey)}
-        <div style="padding-top:10px;border-top:1px solid var(--hairline);display:flex;flex-direction:column;gap:8px;min-width:0;">
-          <div class="mb-ellipsis" style="font-weight:500;" title={rec.rootName}>{rec.rootName}</div>
-          <div class="tabular" style="font-size:13px;color:var(--ink-2);">
+        <div class="se-sep-t-10 se-flex-col se-gap-8 se-minw-0">
+          <div class="mb-ellipsis se-fw-500" title={rec.rootName}>{rec.rootName}</div>
+          <div class="tabular se-fs-13 se-ink-2">
             {formatBytes(rec.completedBlocks * rec.blockSize)} / {formatBytes(rec.fingerprint.totalBytes)} ({rec.completedBlocks}/{rec.totalBlocks} blocks)
           </div>
-          <div style="display:flex;gap:8px;">
+          <div class="se-flex se-gap-8">
             <NeumorphicButton
               variant="secondary"
               onclick={async () => {

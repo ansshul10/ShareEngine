@@ -165,7 +165,7 @@
             Trust &amp; Pairing
           </span>
           <h1 class="dt-page-title">My Devices &amp; Pairing</h1>
-          <p class="dt-hero-sub" style="margin-top:12px;">
+          <p class="dt-hero-sub">
             Pair trusted local devices via QR, 6-digit code, and 4-word SAS confirmation. Always-accept applies only to verified paired devices.
           </p>
         </div>
@@ -187,14 +187,14 @@
       <div class="dt-pair-spotlight">
         <div class="dt-pair-spotlight-form">
           <div>
-            <h2 style="margin:0 0 4px;font-size:20px;font-weight:500;">Pair via Code or QR</h2>
-            <p style="margin:0;color:var(--ink-2);font-size:13px;">
+            <h2 class="se-m-0 se-mb-4 se-fs-20 se-fw-500">Pair via Code or QR</h2>
+            <p class="se-m-0 se-ink-2 se-fs-13">
               Link devices across separate Wi&#8209;Fi subnets in seconds.
             </p>
           </div>
 
           <form
-            style="display:flex;flex-direction:column;gap:12px;"
+            class="se-flex-col se-gap-12"
             onsubmit={(ev) => {
               ev.preventDefault();
               onJoinCode(joinCodeInput);
@@ -224,7 +224,7 @@
 
         <div class="dt-qr-box">
           <QrCodeBox url={roomUrl} sizePx={118} />
-          <span style="font-size:12px;font-weight:600;" class="tabular">
+          <span class="tabular se-fs-12 se-fw-600">
             {signalState.roomCode ? `Room ${signalState.roomCode}` : "Scan to pair"}
           </span>
         </div>
@@ -251,15 +251,15 @@
               <DeviceIcon kind="desktop" size={22} />
             </div>
             <div>
-              <strong style="font-size:18px;font-weight:500;">
+              <strong class="se-fs-18 se-fw-500">
                 No other devices visible on your network right now.
               </strong>
-              <p style="margin:4px 0 0;color:var(--ink-2);font-size:14px;">
+              <p class="se-m-0 se-mt-4 se-ink-2 se-fs-14">
                 Open ShareEngine on another device on this Wi&#8209;Fi or pair directly using a 6-digit code above.
               </p>
             </div>
           </div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <div class="se-flex se-gap-10 se-wrap">
             <NeumorphicButton variant="secondary" onclick={() => onNavigate("/")}>
               Open Send Radar
             </NeumorphicButton>
@@ -297,8 +297,8 @@
               </div>
 
               {#if rec?.verified}
-                <div style="font-size:12px;color:var(--ink-3);">
-                  Verified SAS: <strong style="color:var(--ink);">{formatSasWords(rec.sasWords)}</strong>
+                <div class="se-fs-12 se-ink-3">
+                  Verified SAS: <strong class="se-ink">{formatSasWords(rec.sasWords)}</strong>
                 </div>
               {/if}
 
@@ -346,10 +346,10 @@
               </svg>
             </div>
             <div>
-              <strong style="font-size:18px;font-weight:500;">
+              <strong class="se-fs-18 se-fw-500">
                 No paired devices saved in IndexedDB yet.
               </strong>
-              <p style="margin:4px 0 0;color:var(--ink-2);font-size:14px;">
+              <p class="se-m-0 se-mt-4 se-ink-2 se-fs-14">
                 Pair any nearby device via 4-word SAS to pin its identity key and unlock optional auto-accept.
               </p>
             </div>
@@ -365,7 +365,7 @@
                     <DeviceIcon kind={dev.kind} size={20} />
                   </div>
                   <div>
-                    <strong style="font-size:18px;font-weight:500;display:block;">{dev.nickname}</strong>
+                    <strong class="se-fs-18 se-fw-500 se-block">{dev.nickname}</strong>
                     <span class="dt-tile-caption">{dev.browser} · {dev.kind}</span>
                   </div>
                 </div>
@@ -433,7 +433,7 @@
             Local Ledger
           </span>
           <h1 class="dt-page-title">Transfer History</h1>
-          <p class="dt-hero-sub" style="margin-top:12px;">
+          <p class="dt-hero-sub">
             Completed, failed, and canceled transfers stored strictly in your browser’s local IndexedDB. Nothing is ever logged on any server.
           </p>
         </div>
@@ -499,19 +499,19 @@
             </svg>
           </div>
           <div>
-            <strong style="font-size:18px;font-weight:500;">
+            <strong class="se-fs-18 se-fw-500">
               {history.length === 0
                 ? "No transfers recorded on this device yet. History stays strictly in local IndexedDB."
                 : "No history entries match your filter."}
             </strong>
-            <p style="margin:4px 0 0;color:var(--ink-2);font-size:14px;">
+            <p class="se-m-0 se-mt-4 se-ink-2 se-fs-14">
               {history.length === 0
                 ? "Send or receive a file, folder, or snippet on the Send page to see live verified records here."
                 : "Clear or adjust your search query or filter tab to view all saved transfers."}
             </p>
           </div>
         </div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <div class="se-flex se-gap-10 se-wrap">
           {#if history.length === 0}
             <NeumorphicButton variant="secondary" onclick={() => onNavigate("/")}>
               Open Send Radar
@@ -550,7 +550,7 @@
 
               <div class="dt-history-meta">
                 <div class="dt-history-title-row">
-                  <strong style="font-size:17px;font-weight:500;">{item.fileName}</strong>
+                  <strong class="se-fs-17 se-fw-500">{item.fileName}</strong>
                   {#if item.fileCount > 1}
                     <span class="se-badge tabular">{item.fileCount} files</span>
                   {/if}
@@ -558,7 +558,7 @@
                     <span class="se-badge">{item.itemKind}</span>
                   {/if}
                 </div>
-                <span class="tabular" style="font-size:13px;color:var(--ink-2);">
+                <span class="tabular se-fs-13 se-ink-2">
                   {item.direction === "send" ? "Sent" : "Received"} · {item.peerName} · {new Date(item.timestamp).toLocaleString()}
                 </span>
               </div>
@@ -589,7 +589,7 @@
             Support &amp; Speed Doctor
           </span>
           <h1 class="dt-page-title">Help &amp; Troubleshooting</h1>
-          <p class="dt-hero-sub" style="margin-top:12px;">
+          <p class="dt-hero-sub">
             Everything needed to discover nearby devices, diagnose Wi&#8209;Fi isolation or slow links, connect the native Turbo helper, and resume interrupted transfers safely.
           </p>
         </div>
@@ -636,7 +636,7 @@
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">01</span>
-            <h3 style="margin:0;font-size:18px;font-weight:600;">Discover or Pair via Code</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Discover or Pair via Code</h3>
           </div>
           <p class="dt-guide-body">
             Open ShareEngine on both devices connected to the same Wi&#8209;Fi. Devices appear automatically on the Send screen. On segmented office or guest subnets, generate a 5-minute <strong>6-digit room code</strong> or scan the QR Launchpad.
@@ -646,7 +646,7 @@
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">02</span>
-            <h3 style="margin:0;font-size:18px;font-weight:600;">Drop Files, Folders or Text</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Drop Files, Folders or Text</h3>
           </div>
           <p class="dt-guide-body">
             Drag and drop files or whole directory trees onto any nearby device card, or click to select <strong>Files / Folder</strong> or <strong>Text / Link</strong>. Small files under 1 MiB are automatically packed into 8 MiB streams to skip per-file handshake delays.
@@ -656,7 +656,7 @@
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">03</span>
-            <h3 style="margin:0;font-size:18px;font-weight:600;">Verify SAS &amp; Write to Disk</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Verify SAS &amp; Write to Disk</h3>
           </div>
           <p class="dt-guide-body">
             Confirm incoming manifests before any byte is saved. Every 4 MiB block is checked with <code>BLAKE3</code> prior to aligned disk writes, and interrupted sessions store a block bitmap in IndexedDB so you can click <strong>Resume</strong> anytime.
@@ -675,42 +675,42 @@
 
       <div class="dt-saved-grid">
         <article class="dt-guide-card surface-card">
-          <h3 style="margin:0;font-size:17px;font-weight:600;">Devices don’t appear or connect within 3 seconds</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Devices don’t appear or connect within 3 seconds</h3>
           <p class="dt-guide-body">
             Your router may enable <strong>AP / Client Isolation</strong> (common on guest Wi&#8209;Fi networks or hotspots) or block multicast <code>*.local</code> discovery. Switch both devices to the main private Wi&#8209;Fi or turn off isolation in router settings.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 style="margin:0;font-size:17px;font-weight:600;">“These devices are not on the same local network”</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">“These devices are not on the same local network”</h3>
           <p class="dt-guide-body">
-            ShareEngine checks WebRTC stats to enforce direct <code>host / host</code> candidates and blocks internet/TURN relays. Turn off VPNs or mobile tethering so peers share a local subnet. Only enable <strong>Allow STUN</strong> in Settings if your router needs NAT hairpinning.
+            ShareEngine checks WebRTC stats to enforce direct <code>host / host</code> candidates when <strong>Allow STUN</strong> is off and blocks internet/TURN relays. Turn off VPNs or use <strong>Allow STUN</strong> in Settings (on by default) for mobile hotspots or router NAT hairpinning.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 style="margin:0;font-size:17px;font-weight:600;">Wi‑Fi speed stays slow or drops with distance</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Wi‑Fi speed stays slow or drops with distance</h3>
           <p class="dt-guide-body">
             High rates require close-range 5 GHz / 6 GHz (160 MHz) Wi&#8209;Fi or Gigabit Ethernet on at least one device; 2.4 GHz and distant rooms drop link capacity physically. Run <strong>Speed Lab</strong> to separate radio limits from software overhead.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 style="margin:0;font-size:17px;font-weight:600;">Storage backlog or CPU saturation (Efficiency &lt; 70%)</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Storage backlog or CPU saturation (Efficiency &lt; 70%)</h3>
           <p class="dt-guide-body">
             Saving large transfers directly onto slow USB drives or keeping Chrome backgrounded triggers write/CPU bottlenecks. Keep tabs in the foreground, save to an internal SSD, or connect the native <strong>Turbo</strong> helper app for multi-stream TCP+TLS / QUIC.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 style="margin:0;font-size:17px;font-weight:600;">Browser saving differences (Chrome vs Firefox &amp; Safari)</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Browser saving differences (Chrome vs Firefox &amp; Safari)</h3>
           <p class="dt-guide-body">
             Chrome and Edge write directly into your chosen file/folder picker target. Browsers without File System Access write aligned 4 MiB blocks into temporary OPFS storage first and then trigger a normal browser download (ensure 2× free space).
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 style="margin:0;font-size:17px;font-weight:600;">Chrome blocks connection to Turbo Helper (127.0.0.1)</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Chrome blocks connection to Turbo Helper (127.0.0.1)</h3>
           <p class="dt-guide-body">
             Chrome requires explicit <strong>Local Network Access</strong> approval before reaching loopback ports <code>47821–47830</code>. If previously denied, open Site Settings via the address-bar icon, set Local Network Access to <strong>Allow</strong>, and click Connect Turbo again.
           </p>
@@ -728,7 +728,7 @@
             Engineering &amp; Benchmarks
           </span>
           <h1 class="dt-page-title">How We Get the Speed</h1>
-          <p class="dt-hero-sub" style="margin-top:12px;">
+          <p class="dt-hero-sub">
             Every number below comes directly from saved benchmark outputs in <code>bench/results/</code> ({MEASURED_BENCHMARKS.environmentLabel}). Real two-device LAN speed is always measured live for your Wi&#8209;Fi or cable.
           </p>
         </div>
@@ -786,7 +786,7 @@
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">01</span>
-            <h3 style="margin:0;font-size:18px;font-weight:600;">Parallel WebRTC PeerConnections</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Parallel WebRTC PeerConnections</h3>
           </div>
           <p class="dt-guide-body">
             Browser data channels share one SCTP congestion window per PeerConnection. On loopback, 1 connection peaked at <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackSinglePcMbPerS.toFixed(1)} MB/s</span>, while 2 parallel connections inside a Web Worker reached <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span> (<span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackSustainedMbPerS.toFixed(1)} MB/s</span> sustained) with strict <code>host/host</code> LAN verification.
@@ -796,7 +796,7 @@
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">02</span>
-            <h3 style="margin:0;font-size:18px;font-weight:600;">4 MiB Blocks &amp; Credit Flow Control</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">4 MiB Blocks &amp; Credit Flow Control</h3>
           </div>
           <p class="dt-guide-body">
             Small out-of-order writes stall storage: in browser OPFS benchmarks, 64 KiB writes measured <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.opfs64KibOooMbPerS.toFixed(1)} MB/s</span> versus <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span> for 4 MiB aligned blocks (<span class="tabular">{MEASURED_BENCHMARKS.fileSliceBlake34MibMbPerS.toFixed(1)} MB/s</span> read + WASM BLAKE3). Receivers grant a 64 MiB (16-block) credit window and enforce 1 MiB / 4 MiB <code>bufferedamountlow</code> watermarks so slow disks never exhaust RAM.
@@ -806,7 +806,7 @@
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">03</span>
-            <h3 style="margin:0;font-size:18px;font-weight:600;">Native Rust Turbo Agent</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Native Rust Turbo Agent</h3>
           </div>
           <p class="dt-guide-body">
             <code>shareengine-turbo</code> uses multi-stream TCP+TLS 1.3 (with QUIC fallback), 8 MiB socket buffers, pooled 4 MiB buffers, and parallel <code>rayon</code> BLAKE3. On loopback it sustained <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span> framed stream and <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS.toFixed(1)} MB/s</span> full disk-to-disk verified transfer (raw native lab Multi-TCP+TLS peaked at <span class="tabular">{MEASURED_BENCHMARKS.multiTcpLoopbackRawMbPerS.toFixed(1)} MB/s</span> vs QUIC <span class="tabular">{MEASURED_BENCHMARKS.quicLoopbackRawMbPerS.toFixed(1)} MB/s</span>).
@@ -816,7 +816,7 @@
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">04</span>
-            <h3 style="margin:0;font-size:18px;font-weight:600;">LAN Discovery &amp; Speed Doctor</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">LAN Discovery &amp; Speed Doctor</h3>
           </div>
           <p class="dt-guide-body">
             The Rust signaling server relays only signed SDP/ICE handshakes inside ephemeral HMAC rooms—tested to <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span> concurrent sockets with <span class="tabular">{MEASURED_BENCHMARKS.signalP50ConnectMs.toFixed(1)} ms</span> p50 connect latency—never touching file bytes. Two-device Wi&#8209;Fi and Gigabit Ethernet transfer speeds: <span class="dt-guide-metric">{MEASURED_BENCHMARKS.lanStatusLabel}</span>.
@@ -835,28 +835,28 @@
 
       <div class="dt-saved-grid">
         <article class="dt-guide-card surface-card">
-          <h3 style="margin:0;font-size:17px;font-weight:600;">24-Byte Little-Endian Wire Framing</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">24-Byte Little-Endian Wire Framing</h3>
           <p class="dt-guide-body">
             Every payload chunk uses a compact binary header (<code>0x53</code> magic, transfer ID, file index, 64-bit byte offset, payload length) transmitted over unordered reliable data channels — eliminating JSON serialization, base64 bloat, and head-of-line stalling.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 style="margin:0;font-size:17px;font-weight:600;">Zero-Copy Workers &amp; Adaptive zstd</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Zero-Copy Workers &amp; Adaptive zstd</h3>
           <p class="dt-guide-body">
             File slicing (2–4 blocks read-ahead), threaded WASM <code>BLAKE3</code> hashing, and optional level-1 <code>zstd</code> run off the main thread using transferable <code>ArrayBuffer</code> objects. Compression only turns on if a 256 KiB sample shrinks under 0.80× and CPU outruns the link.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 style="margin:0;font-size:17px;font-weight:600;">Dynamic Probe &amp; Link Efficiency %</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Dynamic Probe &amp; Link Efficiency %</h3>
           <p class="dt-guide-body">
             A fast ramp probe tests 1, 2, 4, and 8 PeerConnections and picks the smallest count within 5% of peak throughput. Live transfers compare active goodput against that ceiling and re-probe automatically if throughput drops over 30% for 3 seconds.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 style="margin:0;font-size:17px;font-weight:600;">Honest Physics Policy</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Honest Physics Policy</h3>
           <p class="dt-guide-body">
             Wi&#8209;Fi throughput depends on shared airtime, channel width, and distance: Gigabit Ethernet or close-range Wi&#8209;Fi 6/7 (160 MHz) reaches highest speeds, while phones on 2.4 GHz or 80 MHz channels face physical radio limits. ShareEngine shows measured live rates only.
           </p>
@@ -874,7 +874,7 @@
             Zero Data Harvesting
           </span>
           <h1 class="dt-page-title">Privacy Policy</h1>
-          <p class="dt-hero-sub" style="margin-top:12px;">
+          <p class="dt-hero-sub">
             ShareEngine requires no accounts and sets no tracking cookies. File bytes, snippets, and transfer history remain strictly on your local devices; the signaling server holds only ephemeral in-memory room digests.
           </p>
         </div>
@@ -960,7 +960,7 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">01</span>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">Direct LAN Path Verification</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Direct LAN Path Verification</h2>
         </div>
         <p class="dt-guide-body">
           A shared public IP alone does not guarantee two devices share the same room (CGNAT or corporate VPNs). After every WebRTC connection, ShareEngine verifies the active candidate pair is strictly <code>host / host</code> and closes non-local paths immediately unless STUN NAT hairpinning is explicitly toggled on in Settings.
@@ -970,7 +970,7 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">02</span>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">Signed Signaling Handshakes</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Signed Signaling Handshakes</h2>
         </div>
         <p class="dt-guide-body">
           Every WebRTC offer and answer’s DTLS fingerprint is cryptographically signed by the sender’s device key and checked on receipt to block signaling MITM swaps. First-contact peers show a 4-word Short Authentication String and remain marked Unverified until paired.
@@ -980,7 +980,7 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">03</span>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">Strict Browser Security Headers</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Strict Browser Security Headers</h2>
         </div>
         <p class="dt-guide-body">
           Cloudflare Pages serves strict <code>Cross-Origin-Opener-Policy</code>, <code>Cross-Origin-Embedder-Policy</code>, <code>Referrer-Policy: no-referrer</code>, <code>frame-ancestors 'none'</code>, and zero third-party script or tracker requests.
@@ -990,7 +990,7 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">04</span>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">DNS-Rebinding &amp; Loopback Defense</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">DNS-Rebinding &amp; Loopback Defense</h2>
         </div>
         <p class="dt-guide-body">
           The native Turbo agent binds exclusively to <code>127.0.0.1</code>, validates exact <code>Host</code> and <code>Origin</code> headers (never wildcard <code>*</code>), returns <code>Cross-Origin-Resource-Policy: cross-origin</code>, and issues session bearer tokens only after local consent.
@@ -1008,7 +1008,7 @@
             Usage Guidelines
           </span>
           <h1 class="dt-page-title">Terms of Use</h1>
-          <p class="dt-hero-sub" style="margin-top:12px;">
+          <p class="dt-hero-sub">
             ShareEngine is provided as-is for direct local-network transfers. Always inspect incoming manifests, verify peers via SAS, and never auto-trust unfamiliar devices on public networks.
           </p>
         </div>
@@ -1046,7 +1046,7 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">01</span>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">Authorized Local-Network Use</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Authorized Local-Network Use</h2>
         </div>
         <p class="dt-guide-body">
           ShareEngine moves files, folders, and snippets across devices on networks you are permitted to use. You retain full responsibility for transferred content and must not send malware, pirated material, or abusive traffic floods to peers.
@@ -1056,7 +1056,7 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">02</span>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">Verify Peers &amp; Auto-Accept Trust</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Verify Peers &amp; Auto-Accept Trust</h2>
         </div>
         <p class="dt-guide-body">
           Unpaired senders are labeled Unverified until you match the 4-word Short Authentication String on both screens. Enable <strong>Always accept</strong> only for personal devices you physically control, and use the <strong>Block</strong> control for unwanted peers.
@@ -1066,7 +1066,7 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">03</span>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">Consent, Path Safety &amp; Free Space</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Consent, Path Safety &amp; Free Space</h2>
         </div>
         <p class="dt-guide-body">
           Zero bytes write to disk until you explicitly click Accept after viewing names, item count, total byte size, and storage quota estimates. Relative filenames strip traversal segments (<code>..</code>), drive letters, control bytes, and reserved OS names; files and unsafe links never auto-execute.
@@ -1076,7 +1076,7 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">04</span>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">As-Is Software &amp; Service Limits</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">As-Is Software &amp; Service Limits</h2>
         </div>
         <p class="dt-guide-body">
           ShareEngine and its optional signaling relay are provided "as-is" without uptime SLAs or warranties. Signaling connections enforce an 8 KiB frame limit and 20 msg/s rate limits; always confirm the <code>BLAKE3 verified</code> badge before deleting original copies.
@@ -1130,17 +1130,17 @@
 {:else}
 <section class="dt-surface-card surface-card">
   {#if route === "settings"}
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px;flex-wrap:wrap;">
-      <h1 style="margin:0;font-size:32px;font-weight:500;">Settings</h1>
+    <div class="se-flex se-justify-between se-items-center se-gap-16 se-mb-24 se-wrap">
+      <h1 class="se-m-0 se-fs-32 se-fw-500">Settings</h1>
       <NeumorphicButton variant="primary" onclick={() => onNavigate("/lab")}>
         Run Speed Lab
       </NeumorphicButton>
     </div>
 
     <div class="dt-accordion-row">
-      <label for="dt-device-name" style="font-weight:500;">Device name</label>
+      <label for="dt-device-name" class="se-fw-500">Device name</label>
       <form
-        style="display:flex;gap:12px;max-width:420px;"
+        class="se-flex se-gap-12 se-maxw-420"
         onsubmit={(ev) => {
           ev.preventDefault();
           if (draftName.trim()) onUpdateSettings({ deviceName: draftName.trim() });
@@ -1152,7 +1152,7 @@
     </div>
 
     <div class="dt-accordion-row">
-      <span style="font-weight:500;">Theme</span>
+      <span class="se-fw-500">Theme</span>
       <SegmentedToggle
         value={theme}
         ariaLabel="Theme selection"
@@ -1166,7 +1166,7 @@
     </div>
 
     <div class="dt-accordion-row">
-      <span style="font-weight:500;">Speed unit</span>
+      <span class="se-fw-500">Speed unit</span>
       <SegmentedToggle
         value={settings.unit}
         ariaLabel="Speed display unit"
@@ -1179,10 +1179,10 @@
     </div>
 
     <div class="dt-accordion-row">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;">
+      <div class="se-flex se-justify-between se-items-center se-gap-16 se-wrap">
         <div>
-          <span style="font-weight:500;">Adaptive compression (zstd)</span>
-          <p style="margin:4px 0 0;font-size:14px;color:var(--ink-2);">
+          <span class="se-fw-500">Adaptive compression (zstd)</span>
+          <p class="se-m-0 se-mt-4 se-fs-14 se-ink-2">
             Samples 256 KiB at level 1 and enables compression only when ratio &lt; 0.80 and CPU outpaces the link.
           </p>
         </div>
@@ -1200,11 +1200,11 @@
     </div>
 
     <div class="dt-accordion-row">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;">
+      <div class="se-flex se-justify-between se-items-center se-gap-16">
         <div>
-          <div style="font-weight:500;">Allow STUN (router NAT hairpinning)</div>
-          <p style="margin:4px 0 0;font-size:14px;color:var(--ink-2);max-width:56ch;">
-            Off by default. Enables router NAT path resolution when direct host discovery fails. Never uses TURN; badges show "Router NAT path" instead of "Verified on your network".
+          <div class="se-fw-500">Allow STUN (mobile hotspots &amp; NAT hairpinning)</div>
+          <p class="se-m-0 se-mt-4 se-fs-14 se-ink-2 se-maxw-56ch">
+            On by default so mobile hotspots and NAT routers connect cleanly without blocking TURN-free direct links. Never uses TURN or relays file bytes; badges show "Router NAT path" when NAT traversal is active, or "Verified on your network" on host / host paths. Turn off for strict host-only LAN discovery.
           </p>
         </div>
         <ToggleSwitch
@@ -1216,23 +1216,23 @@
     </div>
 
     <div class="dt-accordion-row" id="turbo-settings">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;">
+      <div class="se-flex se-justify-between se-items-start se-gap-16 se-wrap">
         <div>
-          <div style="font-weight:500;">Turbo Desktop Helper App (127.0.0.1)</div>
-          <p style="margin:4px 0 0;font-size:14px;color:var(--ink-2);max-width:58ch;">
+          <div class="se-fw-500">Turbo Desktop Helper App (127.0.0.1)</div>
+          <p class="se-m-0 se-mt-4 se-fs-14 se-ink-2 se-maxw-58ch">
             ShareEngine needs permission to talk to the Turbo app on this computer (<code>127.0.0.1</code>). No background loopback probe runs until you click Connect.
           </p>
           {#if turbo.status === "connected"}
-            <p class="tabular" style="margin:8px 0 0;font-size:13px;" data-testid="settings-turbo-status">
+            <p class="tabular se-m-0 se-mt-8 se-fs-13" data-testid="settings-turbo-status">
               Connected on <code>127.0.0.1:{turbo.port}</code> ({turbo.eventChannel?.toUpperCase() ?? "WS"}) · Saved folder: <code>{turbo.downloadDir || "Downloads/ShareEngine"}</code>
             </p>
           {:else if turbo.error}
-            <p style="margin:8px 0 0;font-size:13px;color:var(--ink);font-weight:500;">
+            <p class="se-m-0 se-mt-8 se-fs-13 se-ink se-fw-500">
               {turbo.error}
             </p>
           {/if}
         </div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <div class="se-flex se-gap-10 se-wrap">
           {#if turbo.status === "connected"}
             <NeumorphicButton variant="secondary" onclick={() => void onDisconnectTurbo?.()}>
               Disconnect
@@ -1257,9 +1257,9 @@
       </div>
 
       {#if turbo.status === "connected"}
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid var(--hairline);">
-          <div style="display:flex;align-items:center;gap:12px;">
-            <span style="font-size:14px;font-weight:500;">Start Turbo at login</span>
+        <div class="se-flex se-justify-between se-items-center se-gap-16 se-wrap se-mt-12 se-sep-t-12">
+          <div class="se-flex se-items-center se-gap-12">
+            <span class="se-fs-14 se-fw-500">Start Turbo at login</span>
             <ToggleSwitch
               checked={turbo.startAtLogin}
               label="Start Turbo at login"
@@ -1280,10 +1280,10 @@
     </div>
 
     <div class="dt-accordion-row">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;">
+      <div class="se-flex se-justify-between se-items-center se-gap-16 se-wrap">
         <div>
-          <div style="font-weight:500;">Browser storage & cache</div>
-          <p class="tabular" style="margin:4px 0 0;font-size:14px;color:var(--ink-2);">
+          <div class="se-fw-500">Browser storage & cache</div>
+          <p class="tabular se-m-0 se-mt-4 se-fs-14 se-ink-2">
             {#if storageUsage}
               Using {formatBytes(storageUsage.used)} of {formatBytes(storageUsage.quota)} available origin quota.
             {:else}
@@ -1291,7 +1291,7 @@
             {/if}
           </p>
           {#if cacheStatusMsg}
-            <p style="margin:4px 0 0;font-size:13px;">{cacheStatusMsg}</p>
+            <p class="se-m-0 se-mt-4 se-fs-13">{cacheStatusMsg}</p>
           {/if}
         </div>
         <NeumorphicButton variant="secondary" onclick={() => void clearCachedData()}>
@@ -1301,7 +1301,7 @@
     </div>
 
     <div class="dt-accordion-row">
-      <h2 style="margin:0 0 8px;font-size:20px;font-weight:500;">Browser Capability Matrix</h2>
+      <h2 class="se-m-0 se-mb-8 se-fs-20 se-fw-500">Browser Capability Matrix</h2>
       <table class="dt-cap-table">
         <thead>
           <tr>
@@ -1315,11 +1315,11 @@
         <tbody>
           {#each capabilityRows as row (row.id)}
             <tr>
-              <td style="font-weight:500;">{row.label}</td>
+              <td class="se-fw-500">{row.label}</td>
               <td>{row.detectedText}</td>
-              <td style="color:var(--ink-2);">{row.chromeEdge}</td>
-              <td style="color:var(--ink-2);">{row.firefox}</td>
-              <td style="color:var(--ink-2);">{row.safariIos}</td>
+              <td class="se-ink-2">{row.chromeEdge}</td>
+              <td class="se-ink-2">{row.firefox}</td>
+              <td class="se-ink-2">{row.safariIos}</td>
             </tr>
           {/each}
         </tbody>

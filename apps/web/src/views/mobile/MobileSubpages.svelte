@@ -163,7 +163,7 @@
 
       <div>
         <h1 class="mb-page-title">My Devices &amp; Pairing</h1>
-        <p class="mb-hero-sub" style="margin-top:8px;">
+        <p class="mb-hero-sub mb-hero-sub-mt8">
           Pair trusted local devices via QR, 6-digit code, and 4-word SAS confirmation. Auto-accept applies only to verified devices.
         </p>
       </div>
@@ -182,9 +182,9 @@
       </div>
     </section>
 
-    <div class="mb-room-card surface-card" style="margin-top:0;">
+    <div class="mb-room-card mb-room-card-flush surface-card">
       <div class="mb-room-head">
-        <strong style="font-size:17px;font-weight:600;">Pair via Code &amp; QR</strong>
+        <strong class="se-fs-17 se-fw-600">Pair via Code &amp; QR</strong>
         <button
           type="button"
           class="mb-room-code-btn tabular"
@@ -220,8 +220,8 @@
 
       <div class="mb-qr-split">
         <div class="mb-qr-info">
-          <strong style="font-size:14px;font-weight:600;">Cross-subnet pairing</strong>
-          <p style="margin:0;font-size:12px;color:var(--ink-2);line-height:1.45;">
+          <strong class="se-fs-14 se-fw-600">Cross-subnet pairing</strong>
+          <p class="se-m-0 se-fs-12 se-ink-2 se-lh-145">
             Scan with another device camera or share the room link when routers isolate LAN discovery.
           </p>
           <div class="mb-qr-actions">
@@ -233,7 +233,7 @@
 
         <div class="mb-qr-wrap">
           <QrCodeBox url={roomUrl} sizePx={110} />
-          <span style="font-size:11px;font-weight:600;" class="tabular">
+          <span class="tabular se-fs-11 se-fw-600">
             {signalState.roomCode ? `Room ${signalState.roomCode}` : "Scan to pair"}
           </span>
         </div>
@@ -257,11 +257,11 @@
             <div class="se-icon-chip" aria-hidden="true">
               <DeviceIcon kind="desktop" size={20} />
             </div>
-            <strong style="font-size:16px;font-weight:500;">
+            <strong class="se-fs-16 se-fw-500">
               No other devices visible right now.
             </strong>
           </div>
-          <p style="margin:0;color:var(--ink-2);font-size:13px;line-height:1.5;">
+          <p class="se-m-0 se-ink-2 se-fs-13 se-lh-15">
             Open ShareEngine on another phone or computer on this Wi&#8209;Fi, or share the pairing code above.
           </p>
           <div>
@@ -296,8 +296,8 @@
               </div>
 
               {#if rec?.verified}
-                <div style="font-size:12px;color:var(--ink-3);">
-                  Verified SAS: <strong style="color:var(--ink);">{formatSasWords(rec.sasWords)}</strong>
+                <div class="se-fs-12 se-ink-3">
+                  Verified SAS: <strong class="se-ink">{formatSasWords(rec.sasWords)}</strong>
                 </div>
               {/if}
 
@@ -339,9 +339,9 @@
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
               </svg>
             </div>
-            <strong style="font-size:16px;font-weight:500;">No paired devices yet.</strong>
+            <strong class="se-fs-16 se-fw-500">No paired devices yet.</strong>
           </div>
-          <p style="margin:0;color:var(--ink-2);font-size:13px;line-height:1.5;">
+          <p class="se-m-0 se-ink-2 se-fs-13 se-lh-15">
             Pair a nearby peer via 4-word SAS to save its identity key and unlock optional auto-accept.
           </p>
         </div>
@@ -354,7 +354,7 @@
                   <DeviceIcon kind={dev.kind} size={20} />
                 </div>
                 <div class="mb-card-info">
-                  <strong style="font-size:17px;font-weight:600;display:block;">{dev.nickname}</strong>
+                  <strong class="se-fs-17 se-fw-600 se-block">{dev.nickname}</strong>
                   <span class="mb-card-caption">{dev.browser} · {dev.kind}</span>
                 </div>
               </div>
@@ -413,7 +413,7 @@
 {:else if route === "history"}
   <div class="mb-subpage-stack">
     <section class="mb-hero hero-block" aria-label="Transfer History Overview">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <div class="se-flex se-items-center se-justify-between se-gap-8">
         <span class="mb-hero-kicker">
           <span class="mb-kicker-dot" aria-hidden="true"></span>
           Local Ledger
@@ -425,7 +425,7 @@
 
       <div>
         <h1 class="mb-page-title">Transfer History</h1>
-        <p class="mb-hero-sub" style="margin-top:8px;">
+        <p class="mb-hero-sub mb-hero-sub-mt8">
           Sent and received sessions saved strictly in local IndexedDB on this device. Zero server logs.
         </p>
       </div>
@@ -508,11 +508,11 @@
                 <polyline points="12 7 12 12 15 15" />
               </svg>
             </div>
-            <strong style="font-size:16px;font-weight:500;">
+            <strong class="se-fs-16 se-fw-500">
               {history.length === 0 ? "No transfers recorded yet." : "No matching transfers."}
             </strong>
           </div>
-          <p style="margin:0;color:var(--ink-2);font-size:13px;line-height:1.5;">
+          <p class="se-m-0 se-ink-2 se-fs-13 se-lh-15">
             {history.length === 0
               ? "Complete or cancel a transfer on the Send tab to see verified local records here."
               : "Adjust your search text or switch filter tabs to view all local sessions."}
@@ -559,7 +559,7 @@
                   <p class="mb-card-caption tabular">
                     {item.direction === "send" ? "Sent" : "Received"} · {item.peerName}
                   </p>
-                  <p class="mb-card-caption tabular" style="font-size:12px;">
+                  <p class="mb-card-caption mb-card-caption-sm tabular">
                     {new Date(item.timestamp).toLocaleString()}
                   </p>
                 </div>
@@ -597,7 +597,7 @@
 
       <div>
         <h1 class="mb-page-title">Settings</h1>
-        <p class="mb-hero-sub" style="margin-top:8px;">
+        <p class="mb-hero-sub mb-hero-sub-mt8">
           Manage device name, theme appearance, speed units, LAN security policy, and local storage.
         </p>
       </div>
@@ -631,13 +631,13 @@
           </svg>
         </div>
         <div>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">Identity &amp; Display</h2>
-          <p style="margin:2px 0 0;font-size:12px;color:var(--ink-2);">Shown to peers on your Wi&#8209;Fi</p>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Identity &amp; Display</h2>
+          <p class="se-m-0 se-mt-2 se-fs-12 se-ink-2">Shown to peers on your Wi&#8209;Fi</p>
         </div>
       </div>
 
-      <div class="mb-settings-group" style="padding-top:0;border-top:0;">
-        <label for="mb-device-name" style="font-weight:500;font-size:14px;">Device name</label>
+      <div class="mb-settings-group mb-settings-group-first">
+        <label for="mb-device-name" class="se-fw-500 se-fs-14">Device name</label>
         <form
           class="mb-saved-rename"
           onsubmit={(ev) => {
@@ -653,7 +653,7 @@
       </div>
 
       <div class="mb-settings-group">
-        <div style="font-weight:500;font-size:14px;">Theme</div>
+        <div class="se-fw-500 se-fs-14">Theme</div>
         <SegmentedToggle
           value={theme}
           ariaLabel="Theme selection"
@@ -667,7 +667,7 @@
       </div>
 
       <div class="mb-settings-group">
-        <div style="font-weight:500;font-size:14px;">Speed unit</div>
+        <div class="se-fw-500 se-fs-14">Speed unit</div>
         <SegmentedToggle
           value={settings.unit}
           ariaLabel="Speed display unit"
@@ -688,15 +688,15 @@
           </svg>
         </div>
         <div>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">Engine &amp; LAN Rules</h2>
-          <p style="margin:2px 0 0;font-size:12px;color:var(--ink-2);">Compression and candidate verification</p>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Engine &amp; LAN Rules</h2>
+          <p class="se-m-0 se-mt-2 se-fs-12 se-ink-2">Compression and candidate verification</p>
         </div>
       </div>
 
-      <div class="mb-settings-group" style="padding-top:0;border-top:0;">
+      <div class="mb-settings-group mb-settings-group-first">
         <div>
-          <div style="font-weight:500;font-size:14px;">Adaptive compression (zstd)</div>
-          <p style="margin:4px 0 0;font-size:12px;color:var(--ink-2);line-height:1.45;">
+          <div class="se-fw-500 se-fs-14">Adaptive compression (zstd)</div>
+          <p class="se-m-0 se-mt-4 se-fs-12 se-ink-2 se-lh-145">
             Samples 256 KiB at level 1 and enables compression only when ratio &lt; 0.80 and CPU beats link speed.
           </p>
         </div>
@@ -714,9 +714,9 @@
 
       <div class="mb-settings-group">
         <div>
-          <div style="font-weight:500;font-size:14px;">Allow STUN (router NAT)</div>
-          <p style="margin:4px 0 0;font-size:12px;color:var(--ink-2);line-height:1.45;">
-            Off by default. Allows <code>srflx</code> NAT hairpinning; badges show "Router NAT path" instead of "Verified on your network". Never uses TURN.
+          <div class="se-fw-500 se-fs-14">Allow STUN (hotspots &amp; router NAT)</div>
+          <p class="se-m-0 se-mt-4 se-fs-12 se-ink-2 se-lh-145">
+            On by default for mobile hotspots and <code>srflx</code> NAT hairpinning. Never uses TURN; shows "Router NAT path" when NAT traversal is active. Turn off for strict host-only LAN discovery.
           </p>
         </div>
         <ToggleSwitch
@@ -737,14 +737,14 @@
           </svg>
         </div>
         <div>
-          <h2 style="margin:0;font-size:18px;font-weight:600;">Storage &amp; Capabilities</h2>
-          <p style="margin:2px 0 0;font-size:12px;color:var(--ink-2);">IndexedDB, OPFS, and browser features</p>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Storage &amp; Capabilities</h2>
+          <p class="se-m-0 se-mt-2 se-fs-12 se-ink-2">IndexedDB, OPFS, and browser features</p>
         </div>
       </div>
 
       <div class="mb-storage-box">
-        <div style="font-weight:500;font-size:14px;">Browser storage &amp; cache</div>
-        <p class="tabular" style="margin:0;font-size:13px;color:var(--ink-2);">
+        <div class="se-fw-500 se-fs-14">Browser storage &amp; cache</div>
+        <p class="tabular se-m-0 se-fs-13 se-ink-2">
           {#if storageUsage}
             Using {formatBytes(storageUsage.used)} of {formatBytes(storageUsage.quota)} available quota.
           {:else}
@@ -752,7 +752,7 @@
           {/if}
         </p>
         {#if cacheStatusMsg}
-          <p style="margin:0;font-size:12px;font-weight:500;">{cacheStatusMsg}</p>
+          <p class="se-m-0 se-fs-12 se-fw-500">{cacheStatusMsg}</p>
         {/if}
         <div class="mb-storage-cta">
           <NeumorphicButton variant="secondary" onclick={() => void clearCachedData()}>
@@ -779,7 +779,7 @@
       </div>
 
       <div class="mb-settings-group">
-        <h3 style="margin:0;font-size:16px;font-weight:600;">Capability Matrix</h3>
+        <h3 class="se-m-0 se-fs-16 se-fw-600">Capability Matrix</h3>
         <div class="mb-cap-list">
           {#each capabilityRows as row (row.id)}
             <div class="mb-cap-item">
@@ -811,7 +811,7 @@
 
       <div>
         <h1 class="mb-page-title">Help &amp; Troubleshooting</h1>
-        <p class="mb-hero-sub" style="margin-top:8px;">
+        <p class="mb-hero-sub mb-hero-sub-mt8">
           Fix Wi&#8209;Fi discovery issues, understand slow radio speeds, and recover interrupted transfers safely.
         </p>
       </div>
@@ -855,7 +855,7 @@
         <article class="mb-guide-card surface-card">
           <div class="mb-guide-head">
             <span class="mb-step-chip tabular" aria-hidden="true">01</span>
-            <h3 style="margin:0;font-size:16px;font-weight:600;">Discover or Join with Code</h3>
+            <h3 class="se-m-0 se-fs-16 se-fw-600">Discover or Join with Code</h3>
           </div>
           <p class="mb-guide-body">
             Open ShareEngine on both devices on the same Wi&#8209;Fi. On isolated guest networks, generate a 5-minute <strong>6-digit room code</strong> or scan the QR card on Send.
@@ -865,7 +865,7 @@
         <article class="mb-guide-card surface-card">
           <div class="mb-guide-head">
             <span class="mb-step-chip tabular" aria-hidden="true">02</span>
-            <h3 style="margin:0;font-size:16px;font-weight:600;">Pick Files, Folders or Text</h3>
+            <h3 class="se-m-0 se-fs-16 se-fw-600">Pick Files, Folders or Text</h3>
           </div>
           <p class="mb-guide-body">
             Tap any nearby peer card to open the bottom sheet and pick files, folders, clipboard links, or text. Small files pack into 8 MiB streams automatically.
@@ -875,7 +875,7 @@
         <article class="mb-guide-card surface-card">
           <div class="mb-guide-head">
             <span class="mb-step-chip tabular" aria-hidden="true">03</span>
-            <h3 style="margin:0;font-size:16px;font-weight:600;">Verify SAS &amp; Resume Safely</h3>
+            <h3 class="se-m-0 se-fs-16 se-fw-600">Verify SAS &amp; Resume Safely</h3>
           </div>
           <p class="mb-guide-body">
             Nothing writes before clicking Accept. Every 4 MiB block is <code>BLAKE3</code>-verified before saving, and dropped sessions save a local resume bitmap.
@@ -892,28 +892,28 @@
 
       <div class="mb-device-list">
         <article class="mb-guide-card surface-card">
-          <h3 style="margin:0;font-size:16px;font-weight:600;">Devices don’t appear within 3 s</h3>
+          <h3 class="se-m-0 se-fs-16 se-fw-600">Devices don’t appear within 3 s</h3>
           <p class="mb-guide-body">
             Your Wi&#8209;Fi router or guest SSID likely enables <strong>AP / Client Isolation</strong> or blocks local discovery. Switch both devices to main Wi&#8209;Fi or pair via 6-digit code.
           </p>
         </article>
 
         <article class="mb-guide-card surface-card">
-          <h3 style="margin:0;font-size:16px;font-weight:600;">“Devices are not on the same local network”</h3>
+          <h3 class="se-m-0 se-fs-16 se-fw-600">“Devices are not on the same local network”</h3>
           <p class="mb-guide-body">
-            Non-host relays are blocked by design. Turn off VPNs or mobile hotspots so both peers share a local subnet. Allow STUN in Settings only if router NAT hairpinning is needed.
+            Non-host relays are blocked by design. When <strong>Allow STUN</strong> is off, turn off VPNs or mobile hotspots so both peers share direct <code>host / host</code> routes, or turn Allow STUN on in Settings (on by default). Never uses TURN.
           </p>
         </article>
 
         <article class="mb-guide-card surface-card">
-          <h3 style="margin:0;font-size:16px;font-weight:600;">Mobile speed feels low</h3>
+          <h3 class="se-m-0 se-fs-16 se-fw-600">Mobile speed feels low</h3>
           <p class="mb-guide-body">
             Move closer to the router and switch from 2.4 GHz to 5 GHz / 6 GHz. Keep this tab open and the phone screen awake — backgrounding pauses transfers.
           </p>
         </article>
 
         <article class="mb-guide-card surface-card">
-          <h3 style="margin:0;font-size:16px;font-weight:600;">Firefox / Safari saving space</h3>
+          <h3 class="se-m-0 se-fs-16 se-fw-600">Firefox / Safari saving space</h3>
           <p class="mb-guide-body">
             Mobile Safari and Firefox stage aligned 4 MiB blocks into browser OPFS before triggering download, so keep temporary storage space available for large files.
           </p>
@@ -933,7 +933,7 @@
 
       <div>
         <h1 class="mb-page-title">How We Get the Speed</h1>
-        <p class="mb-hero-sub" style="margin-top:8px;">
+        <p class="mb-hero-sub mb-hero-sub-mt8">
           Measured from <code>bench/results/</code> ({MEASURED_BENCHMARKS.environmentLabel}). Real Wi&#8209;Fi speed is always measured live per link.
         </p>
       </div>
@@ -971,7 +971,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">01</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">Parallel WebRTC PeerConnections</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Parallel WebRTC PeerConnections</h2>
         </div>
         <p class="mb-guide-body">
           One PeerConnection stalls around <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackSinglePcMbPerS.toFixed(1)} MB/s</span> due to shared SCTP windows. Running 2 parallel connections inside a Web Worker hit <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span> peak (<span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackSustainedMbPerS.toFixed(1)} MB/s</span> sustained) with strict <code>host/host</code> checks.
@@ -981,7 +981,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">02</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">4 MiB Blocks &amp; Credit Window</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">4 MiB Blocks &amp; Credit Window</h2>
         </div>
         <p class="mb-guide-body">
           In OPFS disk tests, 64 KiB random writes measured <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.opfs64KibOooMbPerS.toFixed(1)} MB/s</span> vs <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span> for aligned 4 MiB blocks (<span class="tabular">{MEASURED_BENCHMARKS.fileSliceBlake34MibMbPerS.toFixed(1)} MB/s</span> read + WASM BLAKE3), bounded by a 64 MiB receiver credit window.
@@ -991,7 +991,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">03</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">Signaling &amp; Desktop Turbo Agent</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Signaling &amp; Desktop Turbo Agent</h2>
         </div>
         <p class="mb-guide-body">
           Rust signaling scales to <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span> concurrent sockets (<span class="tabular">{MEASURED_BENCHMARKS.signalP50ConnectMs.toFixed(1)} ms</span> p50). Desktop <code>shareengine-turbo</code> sustained <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span> framed and <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS.toFixed(1)} MB/s</span> disk+BLAKE3.
@@ -1001,7 +1001,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">04</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">Binary Framing &amp; Physical Links</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Binary Framing &amp; Physical Links</h2>
         </div>
         <p class="mb-guide-body">
           24-byte little-endian frames (<code>0x53</code> magic) skip JSON overhead over unordered channels with adaptive zstd sampling. Two-device real Wi&#8209;Fi hardware results: <span class="mb-guide-metric">{MEASURED_BENCHMARKS.lanStatusLabel}</span>.
@@ -1021,7 +1021,7 @@
 
       <div>
         <h1 class="mb-page-title">Privacy Policy</h1>
-        <p class="mb-hero-sub" style="margin-top:8px;">
+        <p class="mb-hero-sub mb-hero-sub-mt8">
           No accounts, no tracking cookies, and zero file storage on any server. Transfers flow directly across your LAN.
         </p>
       </div>
@@ -1050,7 +1050,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">01</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">Direct LAN Path Only</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Direct LAN Path Only</h2>
         </div>
         <p class="mb-guide-body">
           Files, folders, and clipboard snippets travel straight peer-to-peer over DTLS or TLS 1.3. ShareEngine enforces strict <code>host / host</code> candidate pairs and includes zero TURN relays.
@@ -1060,7 +1060,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">02</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">Ephemeral HMAC Room Digests</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Ephemeral HMAC Room Digests</h2>
         </div>
         <p class="mb-guide-body">
           The signaling server hashes IP addresses in memory with <code>HMAC-SHA256</code> strictly to introduce devices on the same Wi&#8209;Fi or 6-digit code room, discarding state when sockets close.
@@ -1070,7 +1070,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">03</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">On-Device IndexedDB Keystore</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">On-Device IndexedDB Keystore</h2>
         </div>
         <p class="mb-guide-body">
           Device keys (<code>Ed25519</code> / <code>P-256</code>), paired devices, transfer history, and resume block bitmaps stay locally in IndexedDB and OPFS until you clear them in History or Settings.
@@ -1080,7 +1080,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">04</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">Strict Browser Security Policy</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Strict Browser Security Policy</h2>
         </div>
         <p class="mb-guide-body">
           Enforces <code>COOP/COEP</code>, <code>Referrer-Policy: no-referrer</code>, strict CSP (<code>frame-ancestors 'none'</code>), and zero third-party analytics or ads.
@@ -1100,7 +1100,7 @@
 
       <div>
         <h1 class="mb-page-title">Terms of Use</h1>
-        <p class="mb-hero-sub" style="margin-top:8px;">
+        <p class="mb-hero-sub mb-hero-sub-mt8">
           Provided as-is for local-network transfers. Inspect incoming manifests, verify peers via SAS, and never auto-trust strangers.
         </p>
       </div>
@@ -1129,7 +1129,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">01</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">Lawful LAN Transfers</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Lawful LAN Transfers</h2>
         </div>
         <p class="mb-guide-body">
           Only transfer files, folders, and links you own or have permission to share on networks you control. Do not flood peers or send harmful payloads.
@@ -1139,7 +1139,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">02</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">Peer &amp; SAS Verification</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Peer &amp; SAS Verification</h2>
         </div>
         <p class="mb-guide-body">
           Compare the 4-word Short Authentication String across both devices before pairing or enabling Always-accept, and block unwanted senders from Devices.
@@ -1149,7 +1149,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">03</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">Safe Storage &amp; Links</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Safe Storage &amp; Links</h2>
         </div>
         <p class="mb-guide-body">
           Filenames strip <code>..</code>, drive prefixes, control characters, and reserved OS names; non-<code>http(s)://</code> URLs stay plain text and received files never auto-open.
@@ -1159,7 +1159,7 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">04</span>
-          <h2 style="margin:0;font-size:17px;font-weight:600;">As-Is Provision &amp; Limits</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">As-Is Provision &amp; Limits</h2>
         </div>
         <p class="mb-guide-body">
           Provided without warranty or SLA. Verify important transfers show <code>BLAKE3 verified</code> before removing original source copies.
@@ -1171,7 +1171,7 @@
   <div class="mb-subpage-stack">
     <section class="mb-surface-card surface-card">
       <h1 class="mb-page-title">ShareEngine</h1>
-      <p style="margin:0;color:var(--ink-2);font-size:14px;">
+      <p class="se-m-0 se-ink-2 se-fs-14">
         Local-only peer-to-peer file transfers.
       </p>
     </section>

@@ -11,28 +11,46 @@
   interface Props {
     transfer: ActiveTransferView;
     unit: SpeedUnit;
+    allowStun?: boolean;
     onChangeUnit: (unit: SpeedUnit) => void;
     onPause: () => void;
     onResume: () => void;
     onCancel: () => void;
     onReset: () => void;
+    onEnableStun?: (() => void) | undefined;
+    onRetryWithStun?: (() => void) | undefined;
     onMarkVerified: () => Promise<void>;
   }
 
   const {
     transfer,
     unit,
+    allowStun = true,
     onChangeUnit,
     onPause,
     onResume,
     onCancel,
     onReset,
+    onEnableStun,
+    onRetryWithStun,
     onMarkVerified,
   }: Props = $props();
   let doctorOpen = $state(false);
   let copied = $state(false);
   const speedLabel = $derived(formatMeasuredSpeed(transfer.speedBytesPerSec, unit) || "Measured live");
   const isActive = $derived(isTransferActive(transfer.status));
+  const showStunFallbackCta = $derived(
+    transfer.mode !== "turbo" &&
+      transfer.status === "failed" &&
+      !allowStun &&
+      (transfer.diagnosis?.code === "isolation" || transfer.diagnosis?.code === "non_host"),
+  );
+  const canDirectRetryWithStun = $derived(
+    showStunFallbackCta && transfer.canRetryWithStun && Boolean(onRetryWithStun),
+  );
+  const canEnableStunOnly = $derived(
+    showStunFallbackCta && !canDirectRetryWithStun && Boolean(onEnableStun),
+  );
 
   const statusKicker = $derived.by(() => {
     if (transfer.status === "done") {
@@ -229,7 +247,7 @@
 
   {#if transfer.offerKind === "text" && transfer.direction === "receive" && transfer.status === "done" && transfer.textPayload !== null}
     <div class="mb-text-payload-card">
-      <div style="white-space:pre-wrap;word-break:break-word;font-size:15px;" data-testid="received-text-body">
+      <div class="se-pre-wrap se-fs-15" data-testid="received-text-body">
         {transfer.textPayload}
       </div>
       <div class="mb-hero-actions">
@@ -253,11 +271,11 @@
 
   {#if transfer.broadcastRecipients.length > 1}
     <div class="mb-transfer-recipients">
-      <strong style="font-size:13px;">Recipients ({transfer.broadcastRecipients.length})</strong>
+      <strong class="se-fs-13">Recipients ({transfer.broadcastRecipients.length})</strong>
       {#each transfer.broadcastRecipients as rec (rec.peerId)}
         <div class="mb-transfer-recipient-row" data-testid={`broadcast-row-${rec.peerId}`}>
           <span>{rec.peerName}</span>
-          <span class="tabular" style="color:var(--ink-2);">{rec.status}</span>
+          <span class="tabular se-ink-2">{rec.status}</span>
         </div>
       {/each}
     </div>
@@ -265,7 +283,7 @@
 
   {#if transfer.error}
     <div class="mb-doctor-box">
-      <p style="margin:0;font-size:13px;font-weight:500;">{transfer.error}</p>
+      <p class="se-m-0 se-fs-13 se-fw-500">{transfer.error}</p>
     </div>
   {/if}
 
@@ -280,10 +298,10 @@
         <span aria-hidden="true">{doctorOpen ? "▴" : "▾"}</span>
       </button>
       {#if doctorOpen}
-        <p style="margin:6px 0 4px;font-size:13px;color:var(--ink-2);line-height:1.45;">
+        <p class="se-m-0 se-mt-6 se-mb-4 se-fs-13 se-ink-2 se-lh-145">
           {transfer.diagnosis.message}
         </p>
-        <div class="tabular" style="display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--ink-3);">
+        <div class="tabular se-flex se-gap-10 se-wrap se-fs-12 se-ink-3">
           {#if transfer.diagnosis.metrics.measuredMbPerS !== null}
             <span>{transfer.diagnosis.metrics.measuredMbPerS.toFixed(1)} MB/s</span>
           {/if}
@@ -312,7 +330,19 @@
           Save file
         </a>
       {/if}
-      <NeumorphicButton variant="primary" onclick={onReset}>Done</NeumorphicButton>
+      {#if canDirectRetryWithStun}
+        <NeumorphicButton variant="primary" testId="retry-with-stun-btn" onclick={() => onRetryWithStun?.()}>
+          Enable STUN &amp; Retry
+        </NeumorphicButton>
+        <NeumorphicButton variant="secondary" onclick={onReset}>Dismiss</NeumorphicButton>
+      {:else if canEnableStunOnly}
+        <NeumorphicButton variant="primary" testId="enable-stun-btn" onclick={() => onEnableStun?.()}>
+          Enable Allow STUN
+        </NeumorphicButton>
+        <NeumorphicButton variant="secondary" onclick={onReset}>Dismiss</NeumorphicButton>
+      {:else}
+        <NeumorphicButton variant="primary" onclick={onReset}>Done</NeumorphicButton>
+      {/if}
     {/if}
   </div>
 

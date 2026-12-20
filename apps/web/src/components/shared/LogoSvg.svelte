@@ -5,7 +5,7 @@
   const { compact = false }: Props = $props();
 </script>
 
-<span style="display:inline-flex;align-items:center;gap:10px;">
+<span class="se-logo-wrap">
   <svg
     width={compact ? 28 : 34}
     height={compact ? 28 : 34}
@@ -28,7 +28,7 @@
       stroke-linejoin="round"
     />
   </svg>
-  <span style="font-weight:700;font-size:{compact ? '18px' : '20px'};letter-spacing:-0.02em;">
+  <span class={compact ? "se-logo-wordmark-compact" : "se-logo-wordmark"}>
     ShareEngine
   </span>
 </span>

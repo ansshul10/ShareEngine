@@ -1345,3 +1345,70 @@
     transform: translateX(0);
   }
 }
+
+/* Mobile cascade modifiers & STUN notice (zero inline styles) */
+.mb-room-card-flush {
+  margin-top: 0;
+}
+
+.mb-settings-group-first {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.mb-hero-sub-mt8 {
+  margin-top: 8px;
+}
+
+.mb-hero-sub-mt10 {
+  margin-top: 10px;
+}
+
+.mb-card-caption-sm {
+  font-size: 12px;
+}
+
+.mb-inline-link-btn {
+  background: transparent;
+  border: 0;
+  text-align: left;
+  padding: 0;
+  min-height: 44px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mb-stun-notice {
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--accent-border);
+  background-color: var(--accent-soft);
+}
+
+.mb-stun-notice-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.mb-stun-notice-body {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.mb-recv-actions-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.mb-recv-actions-stun {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

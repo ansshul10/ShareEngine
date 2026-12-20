@@ -9,30 +9,45 @@
 
   interface Props {
     transfer: ActiveTransferView;
+    allowStun?: boolean;
+    onEnableStun?: (() => void) | undefined;
     onAccept: (pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null) => void;
     onDecline: () => void;
   }
 
-  const { transfer, onAccept, onDecline }: Props = $props();
+  const { transfer, allowStun = true, onEnableStun, onAccept, onDecline }: Props = $props();
+  const showStunMismatchPrompt = $derived(
+    transfer.mode !== "turbo" && transfer.senderAllowStun && !allowStun,
+  );
 
-  function handleAcceptClick(): void {
+  function pickDestinationHandle(): Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null {
     if (transfer.mode === "turbo") {
-      onAccept(null);
-      return;
+      return null;
     }
     // Section 15.2: invoke showDirectoryPicker / showSaveFilePicker synchronously before any await
     const win = window as PickerWindow;
-    let pickerPromise: Promise<FileSystemFileHandle | FileSystemDirectoryHandle> | null = null;
     if (transfer.offerKind !== "text") {
       const isFolder = transfer.manifest?.isFolder === true;
       if (isFolder && typeof win.showDirectoryPicker === "function") {
-        pickerPromise = win.showDirectoryPicker({ mode: "readwrite" });
-      } else if (!isFolder && typeof win.showSaveFilePicker === "function") {
-        pickerPromise = win.showSaveFilePicker({
+        return win.showDirectoryPicker({ mode: "readwrite" });
+      }
+      if (!isFolder && typeof win.showSaveFilePicker === "function") {
+        return win.showSaveFilePicker({
           suggestedName: transfer.file?.name ?? "shareengine-file",
         });
       }
     }
+    return null;
+  }
+
+  function handleAcceptClick(): void {
+    const pickerPromise = pickDestinationHandle();
+    onAccept(pickerPromise);
+  }
+
+  function handleAcceptWithStunClick(): void {
+    const pickerPromise = pickDestinationHandle();
+    onEnableStun?.();
     onAccept(pickerPromise);
   }
 </script>
@@ -46,10 +61,10 @@
     {@attach attachFocusTrap({ onEscape: onDecline })}
   >
     <div>
-      <h2 id="recv-modal-title" style="margin:0;font-size:24px;font-weight:500;">
+      <h2 id="recv-modal-title" class="se-m-0 se-fs-24 se-fw-500">
         Incoming {transfer.offerKind === "text" ? "text snippet" : transfer.manifest?.isFolder ? "folder" : "file"} from {transfer.peer?.name ?? "Nearby Device"}
       </h2>
-      <div class="dt-badges" style="margin-top:8px;">
+      <div class="dt-badges se-mt-8">
         {#if transfer.mode === "turbo"}
           <Badge accent>Mode: Turbo</Badge>
         {:else}
@@ -66,56 +81,81 @@
       </div>
     </div>
 
-    <div
-      style="padding:18px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);"
-    >
-      <div style="font-weight:500;font-size:18px;word-break:break-word;">
+    <div class="se-surface-inset-lg">
+      <div class="se-fw-500 se-fs-18 se-break-word">
         {transfer.manifest?.rootName ?? transfer.file?.name ?? "File"}
       </div>
-      <div class="tabular" style="font-size:14px;color:var(--ink-2);margin-top:4px;">
+      <div class="tabular se-fs-14 se-ink-2 se-mt-4">
         Size: {formatBytes(transfer.totalBytes)}
         {#if transfer.manifest?.isFolder && transfer.manifest.smallFileCount > 0}
           · {transfer.manifest.smallFileCount} packed small files
         {/if}
       </div>
       {#if transfer.sasWords && !transfer.peerTrusted}
-        <div style="margin-top:10px;font-size:13px;color:var(--ink-2);">
-          First-contact SAS: <strong style="color:var(--ink);">{formatSasWords(transfer.sasWords)}</strong>
+        <div class="se-mt-10 se-fs-13 se-ink-2">
+          First-contact SAS: <strong class="se-ink">{formatSasWords(transfer.sasWords)}</strong>
         </div>
       {/if}
       {#if transfer.manifest?.previewNames && transfer.manifest.previewNames.length > 1}
-        <ul style="margin:8px 0 0;padding-left:18px;font-size:12px;color:var(--ink-3);">
+        <ul class="se-m-0 se-mt-8 se-pl-18 se-fs-12 se-ink-3">
           {#each transfer.manifest.previewNames as pName (pName)}
             <li>{pName}</li>
           {/each}
         </ul>
       {/if}
       {#if transfer.verifiedBlocks > 0}
-        <p style="margin:8px 0 0;font-size:14px;font-weight:500;">
+        <p class="se-m-0 se-mt-8 se-fs-14 se-fw-500">
           Resumable: {transfer.verifiedBlocks} of {transfer.totalBlocks} blocks already verified on disk.
         </p>
       {/if}
       {#if transfer.offerKind !== "text" && transfer.storageAvailableBytes !== null}
-        <div class="tabular" style="font-size:14px;color:var(--ink-2);margin-top:4px;">
+        <div class="tabular se-fs-14 se-ink-2 se-mt-4">
           Available browser storage: {formatBytes(transfer.storageAvailableBytes)}
         </div>
       {/if}
       {#if transfer.storageInsufficient}
-        <p style="margin:8px 0 0;font-size:14px;font-weight:500;">
+        <p class="se-m-0 se-mt-8 se-fs-14 se-fw-500">
           Not enough storage available for this transfer.
         </p>
       {/if}
     </div>
 
+    {#if showStunMismatchPrompt}
+      <div class="dt-stun-notice" data-testid="stun-mismatch-notice">
+        <strong class="dt-stun-notice-title">Allow STUN recommended for this peer</strong>
+        <p class="dt-stun-notice-body">
+          The sender has Allow STUN enabled (needed across some mobile hotspots or NAT routers). Never uses TURN.
+        </p>
+      </div>
+    {/if}
+
     <div class="dt-actions-row">
       <NeumorphicButton variant="secondary" onclick={onDecline}>Decline</NeumorphicButton>
-      <NeumorphicButton
-        variant="primary"
-        disabled={transfer.storageInsufficient}
-        onclick={handleAcceptClick}
-      >
-        Accept
-      </NeumorphicButton>
+      {#if showStunMismatchPrompt && onEnableStun}
+        <NeumorphicButton
+          variant="secondary"
+          disabled={transfer.storageInsufficient}
+          onclick={handleAcceptClick}
+        >
+          Accept LAN only
+        </NeumorphicButton>
+        <NeumorphicButton
+          variant="primary"
+          disabled={transfer.storageInsufficient}
+          testId="accept-with-stun-btn"
+          onclick={handleAcceptWithStunClick}
+        >
+          Accept with STUN
+        </NeumorphicButton>
+      {:else}
+        <NeumorphicButton
+          variant="primary"
+          disabled={transfer.storageInsufficient}
+          onclick={handleAcceptClick}
+        >
+          Accept
+        </NeumorphicButton>
+      {/if}
     </div>
   </div>
 </div>

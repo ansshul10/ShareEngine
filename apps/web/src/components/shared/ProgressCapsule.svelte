@@ -9,8 +9,8 @@
   const pct = $derived(max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0);
 </script>
 
-<div style="display:flex;flex-direction:column;gap:8px;width:100%;">
-  <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:500;">
+<div class="se-progress-wrap">
+  <div class="se-progress-head">
     <span>{label}</span>
     <span class="tabular">{pct.toFixed(0)}%</span>
   </div>
@@ -22,7 +22,7 @@
     aria-valuemax={100}
     aria-valuenow={Math.round(pct)}
   >
-    <div class="se-progress-fill" style="width:{pct.toFixed(1)}%;"></div>
+    <div class="se-progress-fill" style:width={`${pct.toFixed(1)}%`}></div>
   </div>
 </div>
 
