@@ -156,6 +156,15 @@ pub struct TransferManifestSummary {
     pub fingerprint: Option<TransferFingerprint>,
 }
 
+/// Kind of payload offered over peer signaling (`bundle` = files/folders, `text` = E2E text/URL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub enum TransferOfferKind {
+    Bundle,
+    Text,
+}
+
 /// Opaque browser-to-browser signaling payloads relayed untouched by `apps/signal`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -167,6 +176,14 @@ pub enum PeerSignalPayload {
         file: TransferFileMeta,
         peer_connections: u8,
         chunk_bytes: u32,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        offer_kind: Option<TransferOfferKind>,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        broadcast_group_id: Option<String>,
         #[serde(default)]
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -198,6 +215,19 @@ pub enum PeerSignalPayload {
     ProbeAccept { probe_id: u32 },
     #[serde(rename_all = "camelCase")]
     ProbeDecline { probe_id: u32 },
+    #[serde(rename_all = "camelCase")]
+    PairRequest {
+        pairing_id: String,
+        initiator_name: String,
+        sas_digest: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    PairConfirm {
+        pairing_id: String,
+        sas_digest: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    PairReject { pairing_id: String },
     #[serde(rename_all = "camelCase")]
     RtcOffer {
         transfer_id: u32,
@@ -261,6 +291,39 @@ mod tests {
     }
 
     #[test]
+    fn peer_signal_phase3_payloads_roundtrip() {
+        let offer = PeerSignalPayload::TransferOffer {
+            transfer_id: 42,
+            file: TransferFileMeta {
+                name: "Shared link".into(),
+                size: 28,
+                mime: "text/plain".into(),
+            },
+            peer_connections: 1,
+            chunk_bytes: 65536,
+            offer_kind: Some(TransferOfferKind::Text),
+            broadcast_group_id: Some("grp-1".into()),
+            manifest: None,
+            resume_of_transfer_id: None,
+        };
+        let encoded = serde_json::to_value(&offer).expect("serialize text offer");
+        assert_eq!(encoded["kind"], "transferOffer");
+        assert_eq!(encoded["offerKind"], "text");
+        assert_eq!(encoded["broadcastGroupId"], "grp-1");
+        let decoded: PeerSignalPayload = serde_json::from_value(encoded).expect("roundtrip");
+        assert_eq!(decoded, offer);
+
+        let pair = PeerSignalPayload::PairRequest {
+            pairing_id: "pair-9".into(),
+            initiator_name: "Pixel".into(),
+            sas_digest: "deadbeef".into(),
+        };
+        let pair_json = serde_json::to_value(&pair).expect("serialize pairRequest");
+        assert_eq!(pair_json["kind"], "pairRequest");
+        assert_eq!(pair_json["pairingId"], "pair-9");
+    }
+
+    #[test]
     fn export_typescript_bindings() {
         // ts-rs runs export_all! during test via export attributes; also write an index barrel.
         DeviceKind::export_all().expect("export DeviceKind");
@@ -272,6 +335,7 @@ mod tests {
         TransferFileMeta::export_all().expect("export TransferFileMeta");
         TransferFingerprint::export_all().expect("export TransferFingerprint");
         TransferManifestSummary::export_all().expect("export TransferManifestSummary");
+        TransferOfferKind::export_all().expect("export TransferOfferKind");
         PeerSignalPayload::export_all().expect("export PeerSignalPayload");
     }
 }

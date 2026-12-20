@@ -7,4 +7,5 @@ export type { ServerMessage } from "./ServerMessage.js";
 export type { TransferFileMeta } from "./TransferFileMeta.js";
 export type { TransferFingerprint } from "./TransferFingerprint.js";
 export type { TransferManifestSummary } from "./TransferManifestSummary.js";
+export type { TransferOfferKind } from "./TransferOfferKind.js";
 export type { TurboCaps } from "./TurboCaps.js";
