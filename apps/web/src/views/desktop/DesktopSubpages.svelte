@@ -6,6 +6,7 @@
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import ToggleSwitch from "../../components/shared/ToggleSwitch.svelte";
   import { detectCapabilityMatrix } from "$lib/engine/capabilities.js";
+  import { MEASURED_BENCHMARKS } from "$lib/data/measured-benchmarks.js";
   import { filterHistoryRecords, type HistoryFilterKind } from "$lib/engine/history-store.js";
   import { formatSasWords } from "$lib/engine/sas.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
@@ -540,23 +541,43 @@
       </table>
     </div>
   {:else if route === "help"}
-    <h1 style="margin:0 0 18px;font-size:32px;font-weight:500;">How ShareEngine Works</h1>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:18px;">
+      <div>
+        <h1 style="margin:0 0 8px;font-size:32px;font-weight:500;">How We Get the Speed</h1>
+        <p style="margin:0;color:var(--ink-2);max-width:68ch;">
+          Every number below comes directly from saved benchmark outputs in <code>bench/results/</code> ({MEASURED_BENCHMARKS.environmentLabel}). Real two-device LAN speed is always measured live for your Wi&#8209;Fi or cable.
+        </p>
+      </div>
+      <NeumorphicButton variant="secondary" onclick={() => onNavigate("/lab")}>
+        Open Speed Lab
+      </NeumorphicButton>
+    </div>
+
     <div class="dt-accordion-row">
-      <strong>1. Local Discovery</strong>
-      <p style="margin:0;color:var(--ink-2);">
-        The signaling server introduces browsers sharing a public network IP or 6-digit code using HMAC room keys without storing IPs or touching file bytes.
+      <strong>1. Parallel WebRTC PeerConnections (Beating Single-Channel SCTP Limits)</strong>
+      <p style="margin:6px 0 0;color:var(--ink-2);">
+        Browser data channels share one SCTP congestion window per PeerConnection. On loopback, 1 connection peaked at <span class="tabular" style="color:var(--ink);font-weight:500;">{MEASURED_BENCHMARKS.webrtcLoopbackSinglePcMbPerS.toFixed(1)} MB/s</span>, while 2 parallel connections inside a Web Worker reached <span class="tabular" style="color:var(--ink);font-weight:500;">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span> (<span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackSustainedMbPerS.toFixed(1)} MB/s</span> sustained) with strict <code>host/host</code> LAN verification.
       </p>
     </div>
+
     <div class="dt-accordion-row">
-      <strong>2. Signed Identity & Verified LAN-Only Path</strong>
-      <p style="margin:0;color:var(--ink-2);">
-        Transfers sign WebRTC DTLS fingerprints with device keys, offer 4-word SAS comparison, and write 4 MiB aligned BLAKE3-verified blocks after host/host validation.
+      <strong>2. 4 MiB Aligned Blocks, Zero-Copy Workers & Credit Flow Control</strong>
+      <p style="margin:6px 0 0;color:var(--ink-2);">
+        Small out-of-order writes stall storage: in browser OPFS benchmarks, 64 KiB writes measured <span class="tabular" style="color:var(--ink);font-weight:500;">{MEASURED_BENCHMARKS.opfs64KibOooMbPerS.toFixed(1)} MB/s</span> versus <span class="tabular" style="color:var(--ink);font-weight:500;">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span> for 4 MiB aligned blocks (<span class="tabular">{MEASURED_BENCHMARKS.fileSliceBlake34MibMbPerS.toFixed(1)} MB/s</span> read + WASM BLAKE3). Receivers grant a 64 MiB (16-block) credit window and enforce 1 MiB / 4 MiB <code>bufferedamountlow</code> watermarks so slow storage never blows up RAM.
       </p>
     </div>
+
     <div class="dt-accordion-row">
-      <strong>3. Speed Doctor</strong>
-      <p style="margin:0;color:var(--ink-2);">
-        If guest Wi&#8209;Fi AP isolation blocks discovery or wireless speeds drop below 15 MB/s, Speed Doctor surfaces the bottleneck in plain language.
+      <strong>3. Native Rust Turbo Agent (Bypassing Browser Limits)</strong>
+      <p style="margin:6px 0 0;color:var(--ink-2);">
+        <code>shareengine-turbo</code> uses multi-stream TCP+TLS 1.3 (with QUIC fallback), 8 MiB socket buffers, pooled 4 MiB buffers, and parallel <code>rayon</code> BLAKE3. On loopback it sustained <span class="tabular" style="color:var(--ink);font-weight:500;">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span> framed stream and <span class="tabular" style="color:var(--ink);font-weight:500;">{MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS.toFixed(1)} MB/s</span> full disk-to-disk verified transfer (raw native lab Multi-TCP+TLS peaked at <span class="tabular">{MEASURED_BENCHMARKS.multiTcpLoopbackRawMbPerS.toFixed(1)} MB/s</span> vs QUIC <span class="tabular">{MEASURED_BENCHMARKS.quicLoopbackRawMbPerS.toFixed(1)} MB/s</span>).
+      </p>
+    </div>
+
+    <div class="dt-accordion-row">
+      <strong>4. Lightweight LAN Discovery & Speed Doctor</strong>
+      <p style="margin:6px 0 0;color:var(--ink-2);">
+        The Rust signaling server relays only signed SDP/ICE handshakes inside ephemeral HMAC rooms—tested to <span class="tabular" style="color:var(--ink);font-weight:500;">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span> concurrent sockets with <span class="tabular">{MEASURED_BENCHMARKS.signalP50ConnectMs.toFixed(1)} ms</span> p50 connect latency—never touching file bytes. Two-device Wi&#8209;Fi and Gigabit Ethernet transfer speeds: <span style="color:var(--ink);font-weight:500;">{MEASURED_BENCHMARKS.lanStatusLabel}</span>.
       </p>
     </div>
   {:else if route === "privacy"}

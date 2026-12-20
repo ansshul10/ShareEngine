@@ -6,6 +6,7 @@
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import ToggleSwitch from "../../components/shared/ToggleSwitch.svelte";
   import { detectCapabilityMatrix } from "$lib/engine/capabilities.js";
+  import { MEASURED_BENCHMARKS } from "$lib/data/measured-benchmarks.js";
   import { filterHistoryRecords, type HistoryFilterKind } from "$lib/engine/history-store.js";
   import { formatSasWords } from "$lib/engine/sas.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
@@ -394,17 +395,40 @@
       </div>
     </div>
 
-    <div style="display:flex;gap:12px;font-size:13px;color:var(--ink-2);padding-top:8px;">
+    <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--ink-2);padding-top:8px;">
       <a href="/lab" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/lab"); }}>Speed Lab</a>
-      <a href="/help" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/help"); }}>Help</a>
+      <a href="/how-it-works" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/how-it-works"); }}>How we get the speed</a>
       <a href="/privacy" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/privacy"); }}>Privacy</a>
       <a href="/terms" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/terms"); }}>Terms</a>
     </div>
   {:else if route === "help"}
-    <h1 style="margin:0;font-size:24px;font-weight:500;">How ShareEngine Works</h1>
+    <h1 style="margin:0;font-size:24px;font-weight:500;">How We Get the Speed</h1>
     <p style="margin:0;color:var(--ink-2);font-size:14px;">
-      ShareEngine discovers nearby devices on the same Wi&#8209;Fi or 6-digit code and transfers signed, BLAKE3-verified encrypted blocks over WebRTC data channels.
+      Measured from <code>bench/results/</code> ({MEASURED_BENCHMARKS.environmentLabel}). Real Wi&#8209;Fi speed is measured live per transfer.
     </p>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <div style="padding:12px 14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);">
+        <strong>Parallel WebRTC Channels</strong>
+        <p style="margin:4px 0 0;color:var(--ink-2);font-size:13px;">
+          2 parallel PeerConnections reached <span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span> loopback vs <span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackSinglePcMbPerS.toFixed(1)} MB/s</span> on 1 PeerConnection, verified <code>host/host</code>.
+        </p>
+      </div>
+      <div style="padding:12px 14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);">
+        <strong>4 MiB Aligned Writes & BLAKE3</strong>
+        <p style="margin:4px 0 0;color:var(--ink-2);font-size:13px;">
+          4 MiB OPFS writes measured <span class="tabular">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span> vs <span class="tabular">{MEASURED_BENCHMARKS.opfs64KibOooMbPerS.toFixed(1)} MB/s</span> for 64 KiB writes, with 64 MiB credit flow control.
+        </p>
+      </div>
+      <div style="padding:12px 14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);">
+        <strong>Signaling & Turbo Headroom</strong>
+        <p style="margin:4px 0 0;color:var(--ink-2);font-size:13px;">
+          Signaling tested to <span class="tabular">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span> concurrent sockets (<span class="tabular">{MEASURED_BENCHMARKS.signalP50ConnectMs.toFixed(1)} ms</span> p50). Desktop Turbo loopback hit <span class="tabular">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span> raw (<span class="tabular">{MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS.toFixed(1)} MB/s</span> disk+BLAKE3).
+        </p>
+      </div>
+    </div>
+    <NeumorphicButton variant="secondary" onclick={() => onNavigate("/lab")}>
+      Open Speed Lab
+    </NeumorphicButton>
   {:else if route === "privacy"}
     <h1 style="margin:0;font-size:24px;font-weight:500;">Privacy</h1>
     <p style="margin:0;color:var(--ink-2);font-size:14px;">

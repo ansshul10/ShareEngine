@@ -1,6 +1,7 @@
 <script lang="ts">
   import Badge from "../../components/shared/Badge.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
+  import { detectCapabilityMatrix } from "$lib/engine/capabilities.js";
   import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type { ProbeStepMeasurement } from "$lib/engine/probe.js";
@@ -8,13 +9,14 @@
   interface Props {
     peers: PeerInfo[];
     unit: SpeedUnit;
+    onNavigate?: (path: string) => void;
     onRunProbe: (
       peer: PeerInfo,
       onStep: (m: ProbeStepMeasurement) => void,
     ) => Promise<{ chosenN: number; probeCapacityBps: number; measurements: ProbeStepMeasurement[] }>;
   }
 
-  const { peers, unit, onRunProbe }: Props = $props();
+  const { peers, unit, onNavigate, onRunProbe }: Props = $props();
   let selectedPeerId = $state("");
   let running = $state(false);
   let error = $state<string | null>(null);
@@ -24,6 +26,18 @@
   const activePeer = $derived(
     peers.find((p) => p.deviceId === selectedPeerId) ?? peers[0] ?? null,
   );
+  const peakStepBps = $derived(
+    steps.reduce((best, s) => Math.max(best, s.goodputBytesPerSec), 1),
+  );
+  const capSummary = $derived(
+    detectCapabilityMatrix().filter((r) =>
+      ["parallel-webrtc", "fsa-save", "sab-blake3", "turbo-agent"].includes(r.id),
+    ),
+  );
+
+  function barWidthPct(bps: number): number {
+    return Math.max(4, Math.round((bps / peakStepBps) * 100));
+  }
 
   async function startProbe(): Promise<void> {
     if (!activePeer || running) return;
@@ -46,8 +60,11 @@
 
   function exportJson(): void {
     const payload = {
+      benchmarkType: "shareengine-speed-lab-probe",
       timestamp: new Date().toISOString(),
       userAgent: navigator.userAgent,
+      crossOriginIsolated: Boolean((globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated),
+      capabilities: capSummary.map((c) => ({ id: c.id, detectedText: c.detectedText })),
       peer: activePeer ? { name: activePeer.name, browser: activePeer.browser, kind: activePeer.kind } : null,
       chosenPeerConnections: summary?.chosenN ?? null,
       probeCapacityBps: summary?.probeCapacityBps ?? null,
@@ -64,10 +81,25 @@
 </script>
 
 <div>
-  <h1 style="margin:0 0 12px;font-size:32px;font-weight:500;">Speed Lab</h1>
-  <p style="margin:0 0 24px;color:var(--ink-2);max-width:62ch;">
-    Measure your live local link across 1, 2, 4, and 8 parallel WebRTC PeerConnections using discardable probe frames. Every speed figure comes solely from live runs on your network.
-  </p>
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:16px;">
+    <div>
+      <h1 style="margin:0 0 8px;font-size:32px;font-weight:500;">Speed Lab</h1>
+      <p style="margin:0;color:var(--ink-2);max-width:62ch;">
+        Measure your live local link across 1, 2, 4, and 8 parallel WebRTC PeerConnections using discardable probe frames. Every speed figure comes strictly from live runs on your network.
+      </p>
+    </div>
+    {#if onNavigate}
+      <NeumorphicButton variant="secondary" onclick={() => onNavigate("/how-it-works")}>
+        How we get the speed
+      </NeumorphicButton>
+    {/if}
+  </div>
+
+  <div class="dt-badges" style="margin-bottom:24px;">
+    {#each capSummary as cap (cap.id)}
+      <Badge>{cap.label}: {cap.detectedText}</Badge>
+    {/each}
+  </div>
 
   {#if peers.length === 0}
     <div
@@ -110,7 +142,8 @@
   {#if summary}
     <div class="dt-badges" style="margin-bottom:18px;">
       <Badge accent>Recommended connections: {summary.chosenN}</Badge>
-      <Badge>Peak capacity: {formatMeasuredSpeed(summary.probeCapacityBps, unit) || "Measured live"}</Badge>
+      <Badge>Measured ceiling: {formatMeasuredSpeed(summary.probeCapacityBps, unit) || "Measured live"}</Badge>
+      <Badge>Selected within 5% of peak</Badge>
     </div>
   {/if}
 
@@ -119,7 +152,8 @@
       <thead>
         <tr style="text-align:left;border-bottom:1px solid var(--hairline);color:var(--ink-2);">
           <th style="padding:10px 8px;">PeerConnections</th>
-          <th style="padding:10px 8px;">Bytes received</th>
+          <th style="padding:10px 8px;">Scaling profile</th>
+          <th style="padding:10px 8px;">Bytes</th>
           <th style="padding:10px 8px;">Duration</th>
           <th style="padding:10px 8px;">Measured goodput</th>
         </tr>
@@ -127,7 +161,21 @@
       <tbody>
         {#each steps as step (step.peerConnections)}
           <tr style="border-bottom:1px solid var(--hairline);" class="tabular">
-            <td style="padding:12px 8px;font-weight:500;">{step.peerConnections}</td>
+            <td style="padding:12px 8px;font-weight:500;">
+              {step.peerConnections}
+              {#if summary && step.peerConnections === summary.chosenN}
+                <span style="margin-left:6px;font-size:12px;color:var(--ink-2);">✓ selected</span>
+              {/if}
+            </td>
+            <td style="padding:12px 8px;min-width:160px;">
+              <div
+                style="height:10px;border-radius:var(--r-pill);box-shadow:var(--shadow-in);overflow:hidden;border:1px solid var(--hairline);"
+              >
+                <div
+                  style={`height:100%;width:${barWidthPct(step.goodputBytesPerSec)}%;background:var(--accent);border-radius:var(--r-pill);`}
+                ></div>
+              </div>
+            </td>
             <td style="padding:12px 8px;">{formatBytes(step.bytesTransferred)}</td>
             <td style="padding:12px 8px;">{step.elapsedMs.toFixed(0)} ms</td>
             <td style="padding:12px 8px;font-weight:500;">
@@ -138,5 +186,11 @@
       </tbody>
     </table>
   {/if}
-</div>
 
+  <div class="dt-accordion-row" style="margin-top:24px;">
+    <strong>Interpreting Link Efficiency %</strong>
+    <p style="margin:6px 0 0;color:var(--ink-2);font-size:14px;max-width:72ch;">
+      Link Efficiency compares live transfer goodput against the best measured probe ceiling for your active session. Readings above 90% mean ShareEngine is saturating the physical link; lower readings with CPU or disk backlog trigger Speed Doctor automatically.
+    </p>
+  </div>
+</div>

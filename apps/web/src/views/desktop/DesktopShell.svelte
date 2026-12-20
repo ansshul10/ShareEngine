@@ -171,7 +171,7 @@
   <div class="dt-utility">
     <div class="dt-container dt-utility-inner">
       <button type="button" class="dt-utility-btn" onclick={() => onNavigate("/help")}>Help</button>
-      <button type="button" class="dt-utility-btn" onclick={() => onNavigate("/help")}>How it works</button>
+      <button type="button" class="dt-utility-btn" onclick={() => onNavigate("/how-it-works")}>How it works</button>
       <button
         type="button"
         role="switch"
@@ -299,7 +299,7 @@
     {:else if route.name === "lab"}
       <section class="dt-surface-card surface-card">
         {#await import("./DesktopLab.svelte") then { default: DesktopLab }}
-          <DesktopLab {peers} unit={settings.unit} onRunProbe={onRunSpeedLabProbe} />
+          <DesktopLab {peers} unit={settings.unit} {onNavigate} onRunProbe={onRunSpeedLabProbe} />
         {/await}
       </section>
     {:else}
@@ -352,7 +352,7 @@
         <div>
           <h3>Help</h3>
           <ul>
-            <li><a href="/help" onclick={(e) => { e.preventDefault(); onNavigate("/help"); }}>How it works</a></li>
+            <li><a href="/how-it-works" onclick={(e) => { e.preventDefault(); onNavigate("/how-it-works"); }}>How we get the speed</a></li>
             <li><a href="/settings" onclick={(e) => { e.preventDefault(); onNavigate("/settings"); }}>Settings</a></li>
           </ul>
         </div>

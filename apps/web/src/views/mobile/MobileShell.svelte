@@ -202,7 +202,7 @@
     {:else if route.name === "lab"}
       <section class="mb-surface-card surface-card">
         {#await import("./MobileLab.svelte") then { default: MobileLab }}
-          <MobileLab {peers} unit={settings.unit} onRunProbe={onRunSpeedLabProbe} />
+          <MobileLab {peers} unit={settings.unit} {onNavigate} onRunProbe={onRunSpeedLabProbe} />
         {/await}
       </section>
     {:else}
