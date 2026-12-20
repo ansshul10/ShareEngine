@@ -2,6 +2,7 @@
   import "../../styles/desktop.css";
   import LogoSvg from "../../components/shared/LogoSvg.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
+  import ThemePillToggle from "../../components/shared/ThemePillToggle.svelte";
   import DesktopHome from "./DesktopHome.svelte";
   import { attachFocusTrap } from "$lib/a11y/focus-trap.js";
   import type { CollectedBundle } from "$lib/engine/file-collector.js";
@@ -94,7 +95,6 @@
     pwaState,
     turbo = INITIAL_TURBO_VIEW,
     onNavigate,
-    onCycleTheme,
     onChangeTheme,
     onUpdateSettings,
     onSendText,
@@ -143,12 +143,6 @@
   const showReceiveModal = $derived(
     transfer.direction === "receive" && transfer.status === "offered",
   );
-  const isLightTheme = $derived(
-    theme === "light" ||
-      (theme === "system" &&
-        typeof window !== "undefined" &&
-        window.matchMedia("(prefers-color-scheme: light)").matches),
-  );
 
   async function openModalWithSharedDraft(targets: PeerInfo[]): Promise<void> {
     modalPeers = targets;
@@ -168,93 +162,84 @@
 </script>
 
 <div class="dt-root">
-  <div class="dt-utility">
-    <div class="dt-container dt-utility-inner">
-      <button type="button" class="dt-utility-btn" onclick={() => onNavigate("/help")}>Help</button>
-      <button type="button" class="dt-utility-btn" onclick={() => onNavigate("/how-it-works")}>How it works</button>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={isLightTheme}
-        aria-label={`Theme: ${theme}`}
-        class="dt-theme-switch"
-        onclick={onCycleTheme}
-      >
-        <span class="dt-theme-track" data-on={isLightTheme ? "true" : "false"}>
-          <span class="dt-theme-knob">
-            {#if isLightTheme}
-              <svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true">
-                <path
-                  d="M3.5 8.5 L6.5 11.5 L12.5 4.5"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            {/if}
-          </span>
-        </span>
-        <span class="dt-theme-label">{theme === "light" ? "Light" : theme === "system" ? "System" : "Dark"}</span>
-      </button>
-    </div>
-  </div>
-
-  <header class="dt-nav">
-    <div class="dt-container dt-nav-inner">
-      <a
-        href="/"
-        aria-label="ShareEngine home"
-        onclick={(ev) => {
-          ev.preventDefault();
-          onNavigate("/");
-        }}
-      >
-        <LogoSvg />
-      </a>
-
-      <nav class="dt-nav-links" aria-label="Primary">
-        {#each [["/", "Send"], ["/devices", "Devices"], ["/history", "History"], ["/lab", "Speed Lab"]] as const as [href, label] (href)}
-          <a
-            {href}
-            class="dt-nav-link"
-            aria-current={route.path === href ? "page" : undefined}
-            onclick={(ev) => {
-              ev.preventDefault();
-              onNavigate(href);
-            }}
-          >
-            {label}
-          </a>
-        {/each}
-      </nav>
-
-      <div class="dt-nav-right">
-        <button
-          type="button"
-          class="se-badge"
-          style="cursor:pointer;min-height:44px;padding:6px 14px;"
-          data-testid="nav-turbo-btn"
-          onclick={() => (showTurboModal = true)}
-        >
-          {turbo.status === "connected" ? "Turbo · Connected" : "Connect Turbo"}
-        </button>
-        <span class="se-badge" role="status">
-          {signalState.connected
-            ? `On your network · ${peers.length} ${peers.length === 1 ? "device" : "devices"}`
-            : "Connecting…"}
-        </span>
-        <NeumorphicButton
-          variant="icon"
-          ariaLabel="Settings"
-          onclick={() => onNavigate("/settings")}
-        >
-          ⚙
-        </NeumorphicButton>
+  <div class="dt-header-wrap">
+    <div class="dt-utility">
+      <div class="dt-container dt-utility-inner">
+        <span class="dt-utility-tagline">LAN-Only · Zero Server File Storage</span>
+        <div class="dt-utility-right">
+          <button type="button" class="dt-utility-btn" onclick={() => onNavigate("/help")}>Help</button>
+          <button type="button" class="dt-utility-btn" onclick={() => onNavigate("/how-it-works")}>How it works</button>
+          <ThemePillToggle {theme} {onChangeTheme} />
+        </div>
       </div>
     </div>
-  </header>
+
+    <header class="dt-nav">
+      <div class="dt-container dt-nav-inner">
+        <a
+          href="/"
+          aria-label="ShareEngine home"
+          onclick={(ev) => {
+            ev.preventDefault();
+            onNavigate("/");
+          }}
+        >
+          <LogoSvg />
+        </a>
+
+        <nav class="dt-nav-links" aria-label="Primary">
+          {#each [["/", "Send"], ["/devices", "Devices"], ["/history", "History"], ["/lab", "Speed Lab"]] as const as [href, label] (href)}
+            <a
+              {href}
+              class="dt-nav-link"
+              aria-current={route.path === href ? "page" : undefined}
+              onclick={(ev) => {
+                ev.preventDefault();
+                onNavigate(href);
+              }}
+            >
+              {label}
+            </a>
+          {/each}
+        </nav>
+
+        <div class="dt-nav-right">
+          <button
+            type="button"
+            class="dt-header-pill"
+            data-active={turbo.status === "connected" ? "true" : "false"}
+            data-testid="nav-turbo-btn"
+            onclick={() => (showTurboModal = true)}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
+            </svg>
+            <span>{turbo.status === "connected" ? "Turbo · Connected" : "Connect Turbo"}</span>
+          </button>
+          <span class="dt-header-pill" role="status">
+            {#if signalState.connected}
+              <span class="se-live-dot" aria-hidden="true"></span>
+            {/if}
+            <span>
+              {signalState.connected
+                ? `On your network · ${peers.length} ${peers.length === 1 ? "device" : "devices"}`
+                : "Connecting…"}
+            </span>
+          </span>
+          <NeumorphicButton
+            variant="icon"
+            ariaLabel="Settings"
+            onclick={() => onNavigate("/settings")}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </NeumorphicButton>
+        </div>
+      </div>
+    </header>
+  </div>
 
   <main class="dt-container dt-main">
     {#if showTransferPanel}
@@ -283,6 +268,7 @@
         {sharedDraft}
         {turbo}
         unit={settings.unit}
+        allowStun={settings.allowStun}
         onSelectPeer={(peer) => void openModalWithSharedDraft([peer])}
         onSelectBroadcastPeers={(targets) => void openModalWithSharedDraft(targets)}
         onDropBundleOnPeer={(peer, bundle) => {
@@ -297,11 +283,9 @@
         onOpenDoctorHelp={() => onNavigate("/help")}
       />
     {:else if route.name === "lab"}
-      <section class="dt-surface-card surface-card">
-        {#await import("./DesktopLab.svelte") then { default: DesktopLab }}
-          <DesktopLab {peers} unit={settings.unit} {onNavigate} onRunProbe={onRunSpeedLabProbe} />
-        {/await}
-      </section>
+      {#await import("./DesktopLab.svelte") then { default: DesktopLab }}
+        <DesktopLab {peers} unit={settings.unit} {onNavigate} onRunProbe={onRunSpeedLabProbe} />
+      {/await}
     {:else}
       {#await import("./DesktopSubpages.svelte") then { default: DesktopSubpages }}
         <DesktopSubpages
@@ -340,40 +324,77 @@
 
   <footer class="dt-footer">
     <div class="dt-container">
-      <div class="dt-footer-cols">
-        <div>
-          <h3>Product</h3>
-          <ul>
-            <li><a href="/" onclick={(e) => { e.preventDefault(); onNavigate("/"); }}>Send</a></li>
-            <li><a href="/devices" onclick={(e) => { e.preventDefault(); onNavigate("/devices"); }}>My Devices</a></li>
-            <li><a href="/lab" onclick={(e) => { e.preventDefault(); onNavigate("/lab"); }}>Speed Lab</a></li>
-          </ul>
+      <div class="dt-footer-panel surface-card">
+        <div class="dt-footer-top">
+          <div class="dt-footer-brand">
+            <a
+              href="/"
+              aria-label="ShareEngine home"
+              onclick={(e) => {
+                e.preventDefault();
+                onNavigate("/");
+              }}
+            >
+              <LogoSvg />
+            </a>
+            <p class="dt-footer-tagline">
+              Direct encrypted transfers across your local Wi&#8209;Fi. File bytes stay off our servers.
+            </p>
+            <div class="dt-footer-pills">
+              <span class="se-badge">
+                <span class="se-live-dot" aria-hidden="true"></span>
+                LAN-Only
+              </span>
+              <span class="se-badge">DTLS / TLS 1.3</span>
+              <span class="se-badge">BLAKE3 Verified</span>
+            </div>
+          </div>
+
+          <div>
+            <h3>Product</h3>
+            <ul>
+              <li><a href="/" onclick={(e) => { e.preventDefault(); onNavigate("/"); }}>Send</a></li>
+              <li><a href="/devices" onclick={(e) => { e.preventDefault(); onNavigate("/devices"); }}>My Devices</a></li>
+              <li><a href="/history" onclick={(e) => { e.preventDefault(); onNavigate("/history"); }}>History</a></li>
+              <li><a href="/lab" onclick={(e) => { e.preventDefault(); onNavigate("/lab"); }}>Speed Lab</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <h3>Help</h3>
+            <ul>
+              <li><a href="/how-it-works" onclick={(e) => { e.preventDefault(); onNavigate("/how-it-works"); }}>How we get the speed</a></li>
+              <li><a href="/help" onclick={(e) => { e.preventDefault(); onNavigate("/help"); }}>Speed Doctor</a></li>
+              <li><a href="/settings" onclick={(e) => { e.preventDefault(); onNavigate("/settings"); }}>Settings</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <h3>Architecture</h3>
+            <ul>
+              <li><span>Multi-PeerConnection WebRTC</span></li>
+              <li><span>Native Turbo Helper</span></li>
+              <li><span>Host / Host LAN Check</span></li>
+            </ul>
+          </div>
+
+          <div>
+            <h3>Legal</h3>
+            <ul>
+              <li><a href="/privacy" onclick={(e) => { e.preventDefault(); onNavigate("/privacy"); }}>Privacy</a></li>
+              <li><a href="/terms" onclick={(e) => { e.preventDefault(); onNavigate("/terms"); }}>Terms</a></li>
+              <li><span>No Accounts · No Cookies</span></li>
+            </ul>
+          </div>
         </div>
-        <div>
-          <h3>Help</h3>
-          <ul>
-            <li><a href="/how-it-works" onclick={(e) => { e.preventDefault(); onNavigate("/how-it-works"); }}>How we get the speed</a></li>
-            <li><a href="/settings" onclick={(e) => { e.preventDefault(); onNavigate("/settings"); }}>Settings</a></li>
-          </ul>
+
+        <div class="dt-fineprint">
+          <span>ShareEngine · Direct peer-to-peer LAN engine</span>
+          <span class="dt-fineprint-status">
+            <span class="se-live-dot" aria-hidden="true"></span>
+            All speeds measured live per link
+          </span>
         </div>
-        <div>
-          <h3>Company</h3>
-          <ul>
-            <li><span>LAN-only Architecture</span></li>
-            <li><span>Zero File Storage</span></li>
-          </ul>
-        </div>
-        <div>
-          <h3>Legal</h3>
-          <ul>
-            <li><a href="/privacy" onclick={(e) => { e.preventDefault(); onNavigate("/privacy"); }}>Privacy</a></li>
-            <li><a href="/terms" onclick={(e) => { e.preventDefault(); onNavigate("/terms"); }}>Terms</a></li>
-          </ul>
-        </div>
-      </div>
-      <div class="dt-fineprint">
-        <span>ShareEngine · Direct LAN transfers</span>
-        <span>All speeds measured live per link</span>
       </div>
     </div>
   </footer>
@@ -455,14 +476,14 @@
       </p>
       {#if turbo.status === "connected"}
         <div
-          style="padding:16px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);font-size:14px;"
+          style="padding:16px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);font-size:14px;"
           data-testid="turbo-connected-box"
         >
           <strong>Connected</strong> · <code>127.0.0.1:{turbo.port}</code> ({turbo.eventChannel?.toUpperCase() ?? "WS"}) · Transport: <code>{turbo.transport === "quic" ? "QUIC" : "Multi-TCP+TLS"}</code>
         </div>
       {:else if turbo.error}
         <div
-          style="padding:16px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);font-size:14px;"
+          style="padding:16px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);font-size:14px;"
           data-testid="turbo-error-box"
         >
           <strong>{turbo.status === "denied" ? "Local Network Access blocked" : "Turbo helper unreachable"}</strong>

@@ -34,6 +34,55 @@
   const speedLabel = $derived(formatMeasuredSpeed(transfer.speedBytesPerSec, unit) || "Measured live");
   const isActive = $derived(isTransferActive(transfer.status));
 
+  const statusKicker = $derived.by(() => {
+    if (transfer.status === "done") {
+      return transfer.direction === "send"
+        ? "✓ Sent"
+        : transfer.offerKind === "text"
+          ? "✓ Received"
+          : "✓ Saved";
+    }
+    if (transfer.status === "offered") return "Waiting";
+    if (transfer.status === "accepted") return "Connecting";
+    if (transfer.status === "probing") return "Probing";
+    if (transfer.status === "verifying") return "Verifying";
+    if (transfer.status === "resumable") return "Resumable";
+    if (transfer.status === "paused") return "Paused";
+    if (transfer.status === "failed") return "Stopped";
+    if (transfer.status === "canceled") return "Canceled";
+    return transfer.direction === "send" ? "Sending" : "Receiving";
+  });
+
+  const transferHeading = $derived.by(() => {
+    const fileName = transfer.file?.name ?? "file";
+    if (transfer.status === "offered" && transfer.direction === "send") {
+      const target =
+        transfer.broadcastRecipients.length > 1
+          ? `${transfer.broadcastRecipients.length} devices`
+          : (transfer.peer?.name ?? "peer");
+      return `Waiting for ${target} to accept…`;
+    }
+    if (transfer.status === "accepted") return `Connecting to ${transfer.peer?.name ?? "peer"}…`;
+    if (transfer.status === "probing") return "Probing optimal LAN connections…";
+    if (transfer.status === "verifying") return "Verifying final BLAKE3 integrity…";
+    if (transfer.status === "resumable") {
+      return `Resumable · ${transfer.verifiedBlocks}/${transfer.totalBlocks} blocks`;
+    }
+    if (transfer.status === "done") {
+      const verb =
+        transfer.direction === "send"
+          ? "Sent"
+          : transfer.offerKind === "text"
+            ? "Received"
+            : "Saved";
+      return `✓ ${verb} ${fileName}`;
+    }
+    if (transfer.status === "failed") return "Transfer stopped";
+    if (transfer.status === "canceled") return "Transfer canceled";
+    if (transfer.status === "paused") return `Paused · ${fileName}`;
+    return `${transfer.direction === "send" ? "Sending" : "Receiving"} ${fileName}`;
+  });
+
   async function copyTextPayload(): Promise<void> {
     if (!transfer.textPayload) return;
     try {
@@ -47,34 +96,34 @@
 </script>
 
 <section class="mb-transfer-card surface-card" aria-label="Active Transfer">
-  <h2 style="margin:0;font-size:20px;font-weight:500;">
-    {#if transfer.status === "offered" && transfer.direction === "send"}
-      Waiting for {transfer.broadcastRecipients.length > 1
-        ? `${transfer.broadcastRecipients.length} devices`
-        : (transfer.peer?.name ?? "peer")} to accept…
-    {:else if transfer.status === "accepted"}
-      Connecting…
-    {:else if transfer.status === "probing"}
-      Probing optimal LAN connections…
-    {:else if transfer.status === "verifying"}
-      Verifying final BLAKE3 integrity…
-    {:else if transfer.status === "resumable"}
-      Resumable · {transfer.verifiedBlocks}/{transfer.totalBlocks} blocks
-    {:else if transfer.status === "done"}
-      ✓ {transfer.direction === "send" ? "Sent" : transfer.offerKind === "text" ? "Received" : "Saved"} {transfer.file?.name ?? "file"}
-    {:else if transfer.status === "failed"}
-      Transfer stopped
-    {:else if transfer.status === "canceled"}
-      Transfer canceled
-    {:else if transfer.status === "paused"}
-      Paused · {transfer.file?.name ?? "file"}
-    {:else}
-      {transfer.direction === "send" ? "Sending" : "Receiving"} {transfer.file?.name ?? "file"}
-    {/if}
-  </h2>
+  <div class="mb-transfer-top">
+    <span class="mb-hero-kicker">
+      <span class="mb-kicker-dot" aria-hidden="true"></span>
+      {statusKicker}
+    </span>
+    <span class="se-badge tabular">
+      {transfer.mode === "turbo" ? "Turbo" : `Web · ${transfer.peerConnections} conn`}
+    </span>
+  </div>
+
+  <div class="mb-transfer-head">
+    <h2 class="mb-transfer-title mb-ellipsis" title={transferHeading}>{transferHeading}</h2>
+
+    <p class="mb-transfer-meta tabular">
+      {#if transfer.broadcastRecipients.length > 1}
+        To {transfer.broadcastRecipients.length} devices
+      {:else if transfer.peer}
+        {transfer.direction === "send" ? "To" : "From"} {transfer.peer.name}
+      {:else}
+        Local peer
+      {/if}
+      {#if transfer.totalBytes > 0}
+        · {formatBytes(transfer.totalBytes)}
+      {/if}
+    </p>
+  </div>
 
   <div class="mb-badges">
-    <Badge>Web · {transfer.peerConnections} conn</Badge>
     {#if transfer.peerTrusted}
       <Badge accent>Trusted</Badge>
     {:else}
@@ -96,25 +145,96 @@
     {/if}
   </div>
 
+  <div class="mb-transfer-hud">
+    <div class="mb-transfer-hud-top">
+      <span class="mb-hero-readout-title">
+        {#if isActive}
+          <span class="se-live-dot" aria-hidden="true"></span>
+        {/if}
+        <span class="mb-hero-readout-label">
+          {transfer.status === "done" ? "Measured Average" : "Live Speed"}
+        </span>
+      </span>
+      <SegmentedToggle
+        value={unit}
+        ariaLabel="Speed unit"
+        options={[
+          { value: "MB/s", label: "MB/s" },
+          { value: "Mbps", label: "Mbps" },
+        ]}
+        onchange={(v) => onChangeUnit(v as SpeedUnit)}
+      />
+    </div>
+
+    <div class="mb-speed-big tabular">{speedLabel}</div>
+
+    <div class="mb-transfer-progress">
+      <ProgressCapsule
+        value={transfer.bytesTransferred}
+        max={Math.max(1, transfer.totalBytes)}
+        label={`${formatBytes(transfer.bytesTransferred)} / ${formatBytes(transfer.totalBytes)} · ETA ${formatEta(transfer.etaSeconds)}`}
+      />
+    </div>
+  </div>
+
   {#if transfer.sasWords && !transfer.peerTrusted && transfer.broadcastRecipients.length <= 1}
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);font-size:13px;">
-      <span>SAS: <strong data-testid="transfer-sas-words">{formatSasWords(transfer.sasWords)}</strong></span>
+    <div class="mb-sas-card">
+      <div class="mb-sas-head">
+        <span class="mb-sas-label">
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          Verify Peer SAS
+        </span>
+        <span class="se-badge">First contact</span>
+      </div>
+
+      <div class="mb-sas-words-row">
+        <strong class="mb-sas-words" data-testid="transfer-sas-words">{formatSasWords(transfer.sasWords)}</strong>
+      </div>
+
       {#if isActive || transfer.status === "done"}
-        <NeumorphicButton variant="secondary" onclick={() => void onMarkVerified()}>
-          Mark Verified
-        </NeumorphicButton>
+        <div class="mb-sas-cta">
+          <NeumorphicButton variant="secondary" onclick={() => void onMarkVerified()}>
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+            Mark Verified
+          </NeumorphicButton>
+        </div>
       {/if}
     </div>
   {/if}
 
   {#if transfer.offerKind === "text" && transfer.direction === "receive" && transfer.status === "done" && transfer.textPayload !== null}
-    <div style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);display:flex;flex-direction:column;gap:10px;">
+    <div class="mb-text-payload-card">
       <div style="white-space:pre-wrap;word-break:break-word;font-size:15px;" data-testid="received-text-body">
         {transfer.textPayload}
       </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <div class="mb-hero-actions">
         <NeumorphicButton variant="secondary" onclick={() => void copyTextPayload()}>
-          {copied ? "Copied" : "Copy"}
+          {copied ? "Copied ✓" : "Copy"}
         </NeumorphicButton>
         {#if transfer.textSafeUrl}
           <a
@@ -131,30 +251,11 @@
     </div>
   {/if}
 
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-    <div class="mb-speed-big tabular">{speedLabel}</div>
-    <SegmentedToggle
-      value={unit}
-      ariaLabel="Speed unit"
-      options={[
-        { value: "MB/s", label: "MB/s" },
-        { value: "Mbps", label: "Mbps" },
-      ]}
-      onchange={(v) => onChangeUnit(v as SpeedUnit)}
-    />
-  </div>
-
-  <ProgressCapsule
-    value={transfer.bytesTransferred}
-    max={Math.max(1, transfer.totalBytes)}
-    label={`${formatBytes(transfer.bytesTransferred)} / ${formatBytes(transfer.totalBytes)} · ETA ${formatEta(transfer.etaSeconds)}`}
-  />
-
   {#if transfer.broadcastRecipients.length > 1}
-    <div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--hairline);padding-top:10px;font-size:13px;">
-      <strong>Recipients ({transfer.broadcastRecipients.length})</strong>
+    <div class="mb-transfer-recipients">
+      <strong style="font-size:13px;">Recipients ({transfer.broadcastRecipients.length})</strong>
       {#each transfer.broadcastRecipients as rec (rec.peerId)}
-        <div style="display:flex;justify-content:space-between;gap:8px;" data-testid={`broadcast-row-${rec.peerId}`}>
+        <div class="mb-transfer-recipient-row" data-testid={`broadcast-row-${rec.peerId}`}>
           <span>{rec.peerName}</span>
           <span class="tabular" style="color:var(--ink-2);">{rec.status}</span>
         </div>
@@ -163,21 +264,25 @@
   {/if}
 
   {#if transfer.error}
-    <p style="margin:0;font-size:14px;font-weight:500;">{transfer.error}</p>
+    <div class="mb-doctor-box">
+      <p style="margin:0;font-size:13px;font-weight:500;">{transfer.error}</p>
+    </div>
   {/if}
 
   {#if transfer.diagnosis}
-    <div>
+    <div class="mb-doctor-box">
       <button
         type="button"
-        class="inline-link"
-        style="background:transparent;border:0;padding:0;min-height:44px;font-size:14px;font-weight:500;"
+        class="inline-link mb-doctor-toggle"
         onclick={() => (doctorOpen = !doctorOpen)}
       >
-        Speed Doctor: {transfer.diagnosis.title}
+        <span>Speed Doctor: {transfer.diagnosis.title}</span>
+        <span aria-hidden="true">{doctorOpen ? "▴" : "▾"}</span>
       </button>
       {#if doctorOpen}
-        <p style="margin:6px 0 4px;font-size:14px;color:var(--ink-2);">{transfer.diagnosis.message}</p>
+        <p style="margin:6px 0 4px;font-size:13px;color:var(--ink-2);line-height:1.45;">
+          {transfer.diagnosis.message}
+        </p>
         <div class="tabular" style="display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--ink-3);">
           {#if transfer.diagnosis.metrics.measuredMbPerS !== null}
             <span>{transfer.diagnosis.metrics.measuredMbPerS.toFixed(1)} MB/s</span>
@@ -193,7 +298,7 @@
     </div>
   {/if}
 
-  <div style="display:flex;gap:10px;flex-wrap:wrap;">
+  <div class="mb-transfer-actions">
     {#if transfer.status === "transferring"}
       <NeumorphicButton variant="secondary" onclick={onPause}>Pause</NeumorphicButton>
     {:else if transfer.status === "paused"}

@@ -122,7 +122,7 @@
   </div>
 
   {#if transfer.sasWords && !transfer.peerTrusted && transfer.broadcastRecipients.length <= 1}
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);">
       <div style="font-size:14px;">
         SAS verification words: <strong data-testid="transfer-sas-words">{formatSasWords(transfer.sasWords)}</strong>
       </div>
@@ -136,7 +136,7 @@
 
   {#if transfer.offerKind === "text" && transfer.direction === "receive" && transfer.status === "done" && transfer.textPayload !== null}
     <div
-      style="padding:18px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);display:flex;flex-direction:column;gap:12px;"
+      style="padding:18px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);display:flex;flex-direction:column;gap:12px;"
     >
       <div style="white-space:pre-wrap;word-break:break-word;font-size:16px;" data-testid="received-text-body">
         {transfer.textPayload}

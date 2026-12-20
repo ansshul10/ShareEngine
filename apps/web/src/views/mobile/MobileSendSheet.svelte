@@ -2,6 +2,7 @@
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import { attachFocusTrap } from "$lib/a11y/focus-trap.js";
+  import { attachSwipeDismiss } from "$lib/a11y/swipe-dismiss.js";
   import { collectFromFileList, type CollectedBundle } from "$lib/engine/file-collector.js";
   import { formatBytes } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
@@ -72,22 +73,41 @@
   );
 </script>
 
-<div class="mb-backdrop" role="presentation">
+<div
+  class="mb-backdrop"
+  role="presentation"
+  onpointerdown={(ev) => {
+    if (ev.target === ev.currentTarget) onClose();
+  }}
+>
   <div
     class="mb-sheet sheet-card"
     role="dialog"
     aria-modal="true"
     aria-labelledby="mb-send-title"
     {@attach attachFocusTrap({ onEscape: onClose })}
+    {@attach attachSwipeDismiss({ onDismiss: onClose })}
   >
-    <div style="display:flex;justify-content:space-between;align-items:center;">
-      <div>
-        <h2 id="mb-send-title" style="margin:0;font-size:20px;font-weight:500;">
-          {isBroadcast ? `Broadcast to ${peers.length} devices` : `Send to ${peers[0]?.name ?? "Peer"}`}
-        </h2>
-        <p style="margin:2px 0 0;font-size:13px;color:var(--ink-2);">
-          {isBroadcast ? peers.map((p) => p.name).join(", ") : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E`}
-        </p>
+    <div class="mb-sheet-handle" aria-hidden="true">
+      <div class="mb-sheet-handle-bar"></div>
+    </div>
+
+    <div class="mb-sheet-head">
+      <div class="mb-sheet-peer">
+        <div class="se-icon-chip" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 2 11 13" />
+            <path d="m22 2-7 20-4-9-9-4Z" />
+          </svg>
+        </div>
+        <div>
+          <h2 id="mb-send-title" style="margin:0;font-size:20px;font-weight:500;">
+            {isBroadcast ? `Broadcast to ${peers.length} devices` : `Send to ${peers[0]?.name ?? "Peer"}`}
+          </h2>
+          <p style="margin:2px 0 0;font-size:13px;color:var(--ink-2);">
+            {isBroadcast ? peers.map((p) => p.name).join(", ") : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E`}
+          </p>
+        </div>
       </div>
       <NeumorphicButton variant="icon" ariaLabel="Close send sheet" onclick={onClose}>
         ✕
@@ -125,25 +145,41 @@
         onchange={onFolderPick}
       />
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-        <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
-          {activeBundle ? "Change files" : "Choose files"}
-        </NeumorphicButton>
-        <NeumorphicButton variant="secondary" onclick={() => folderInput?.click()}>
-          Choose folder
-        </NeumorphicButton>
-      </div>
-
-      {#if activeBundle}
-        <div
-          style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);"
-        >
-          <div style="font-weight:500;word-break:break-word;">{activeBundle.rootName}</div>
-          <div class="tabular" style="font-size:14px;color:var(--ink-2);margin-top:4px;">
-            {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"} · {formatBytes(activeBundle.totalBytes)}
-          </div>
+      <div class="mb-picker-card">
+        <div class="se-icon-chip" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
         </div>
-      {/if}
+
+        {#if activeBundle}
+          <div class="mb-ellipsis" style="font-weight:600;font-size:16px;" title={activeBundle.rootName}>
+            {activeBundle.rootName}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+            <span class="se-badge tabular">
+              {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"}
+            </span>
+            <span class="se-badge tabular">{formatBytes(activeBundle.totalBytes)}</span>
+          </div>
+        {:else}
+          <div>
+            <strong style="font-size:15px;font-weight:500;">Pick files or a folder to send</strong>
+            <p style="margin:4px 0 0;font-size:12px;color:var(--ink-2);">Speed is measured live once accepted.</p>
+          </div>
+        {/if}
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%;">
+          <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
+            {activeBundle ? "Change files" : "Choose files"}
+          </NeumorphicButton>
+          <NeumorphicButton variant="secondary" onclick={() => folderInput?.click()}>
+            Choose folder
+          </NeumorphicButton>
+        </div>
+      </div>
     {:else}
       <div style="display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">

@@ -131,57 +131,71 @@
     aria-labelledby="send-modal-title"
     {@attach attachFocusTrap({ onEscape: onClose })}
   >
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-      <div>
-        <h2 id="send-modal-title" style="margin:0;font-size:24px;font-weight:500;">
+    <div class="dt-modal-head">
+      <div class="dt-modal-peer">
+        <div class="se-icon-chip" aria-hidden="true">
           {#if isBroadcast}
-            Broadcast to {peers.length} devices
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="2" />
+              <path d="M16.24 7.76a6 6 0 0 1 0 8.49" />
+              <path d="M7.76 16.24a6 6 0 0 1 0-8.49" />
+            </svg>
           {:else}
-            Send to {peers[0]?.name ?? "Peer"}
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 2 11 13" />
+              <path d="m22 2-7 20-4-9-9-4Z" />
+            </svg>
           {/if}
-        </h2>
-        <p style="margin:4px 0 0;font-size:14px;color:var(--ink-2);">
-          {isBroadcast
-            ? peers.map((p) => p.name).join(", ")
-            : transportChoice === "turbo" && targetSupportsTurbo
-              ? `${peers[0]?.browser ?? "Desktop"} · Native Turbo (mTLS / QUIC)`
-              : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E encrypted`}
-        </p>
+        </div>
+        <div>
+          <h2 id="send-modal-title" style="margin:0;font-size:24px;font-weight:500;">
+            {#if isBroadcast}
+              Broadcast to {peers.length} devices
+            {:else}
+              Send to {peers[0]?.name ?? "Peer"}
+            {/if}
+          </h2>
+          <p style="margin:4px 0 0;font-size:14px;color:var(--ink-2);">
+            {isBroadcast
+              ? peers.map((p) => p.name).join(", ")
+              : transportChoice === "turbo" && targetSupportsTurbo
+                ? `${peers[0]?.browser ?? "Desktop"} · Native Turbo (mTLS / QUIC)`
+                : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E encrypted`}
+          </p>
+        </div>
       </div>
       <NeumorphicButton variant="icon" ariaLabel="Close send dialog" onclick={onClose}>
         ✕
       </NeumorphicButton>
     </div>
 
-    {#if targetSupportsTurbo && mode === "files"}
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-        <span style="font-size:14px;font-weight:500;">Transfer Engine</span>
-        <SegmentedToggle
-          value={transportChoice}
-          ariaLabel="Transfer mode selection"
-          options={[
-            { value: "turbo", label: "Turbo Native" },
-            { value: "web", label: "WebRTC" },
-          ]}
-          onchange={(v) => {
-            transportChosenByUser = true;
-            transportChoice = v as "turbo" | "web";
-          }}
-        />
-      </div>
-    {/if}
-
-    {#if !isBroadcast}
-      <div>
-        <SegmentedToggle
-          value={mode}
-          ariaLabel="Payload type"
-          options={[
-            { value: "files", label: "Files / Folder" },
-            { value: "text", label: "Text / Link" },
-          ]}
-          onchange={(v) => (mode = v as "files" | "text")}
-        />
+    {#if !isBroadcast || (targetSupportsTurbo && mode === "files")}
+      <div class="dt-modal-controls">
+        {#if !isBroadcast}
+          <SegmentedToggle
+            value={mode}
+            ariaLabel="Payload type"
+            options={[
+              { value: "files", label: "Files / Folder" },
+              { value: "text", label: "Text / Link" },
+            ]}
+            onchange={(v) => (mode = v as "files" | "text")}
+          />
+        {/if}
+        {#if targetSupportsTurbo && mode === "files"}
+          <SegmentedToggle
+            value={transportChoice}
+            ariaLabel="Transfer mode selection"
+            options={[
+              { value: "turbo", label: "Turbo Native" },
+              { value: "web", label: "WebRTC" },
+            ]}
+            onchange={(v) => {
+              transportChosenByUser = true;
+              transportChoice = v as "turbo" | "web";
+            }}
+          />
+        {/if}
       </div>
     {/if}
 
@@ -215,13 +229,23 @@
           class="sr-only"
           onchange={onFolderPick}
         />
+        <div class="se-icon-chip" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
+        </div>
         {#if activeBundle}
           <strong style="font-size:18px;">{activeBundle.rootName}</strong>
-          <span class="tabular" style="color:var(--ink-2);font-size:14px;">
-            {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"} · {formatBytes(activeBundle.totalBytes)}
-          </span>
+          <div class="dt-bundle-summary">
+            <span class="se-badge tabular">
+              {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"}
+            </span>
+            <span class="se-badge tabular">{formatBytes(activeBundle.totalBytes)}</span>
+          </div>
           <span style="font-size:12px;color:var(--ink-3);">{compressionHint}</span>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:4px;">
             <NeumorphicButton variant="secondary" onclick={() => fileInput?.click()}>
               Choose files
             </NeumorphicButton>

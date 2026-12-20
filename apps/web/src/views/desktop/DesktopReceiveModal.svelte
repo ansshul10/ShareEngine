@@ -67,7 +67,7 @@
     </div>
 
     <div
-      style="padding:18px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);"
+      style="padding:18px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);"
     >
       <div style="font-weight:500;font-size:18px;word-break:break-word;">
         {transfer.manifest?.rootName ?? transfer.file?.name ?? "File"}

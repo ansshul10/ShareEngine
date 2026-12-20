@@ -2,6 +2,34 @@ export interface FocusTrapOptions {
   onEscape?: () => void;
 }
 
+let activeModalLockCount = 0;
+let prevHtmlOverflow = "";
+let prevBodyOverflow = "";
+let prevBodyOverscroll = "";
+
+function lockBackgroundScroll(): void {
+  if (typeof document === "undefined") return;
+  if (activeModalLockCount === 0) {
+    prevHtmlOverflow = document.documentElement.style.overflow;
+    prevBodyOverflow = document.body.style.overflow;
+    prevBodyOverscroll = document.body.style.overscrollBehavior;
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.overflow = "hidden";
+    document.body.style.overscrollBehavior = "none";
+  }
+  activeModalLockCount += 1;
+}
+
+function unlockBackgroundScroll(): void {
+  if (typeof document === "undefined") return;
+  activeModalLockCount = Math.max(0, activeModalLockCount - 1);
+  if (activeModalLockCount === 0) {
+    document.documentElement.style.overflow = prevHtmlOverflow;
+    document.body.style.overflow = prevBodyOverflow;
+    document.body.style.overscrollBehavior = prevBodyOverscroll;
+  }
+}
+
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
@@ -28,6 +56,7 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 export function attachFocusTrap(options: FocusTrapOptions = {}): (node: HTMLElement) => () => void {
   return (node: HTMLElement) => {
     const previousFocus = document.activeElement as HTMLElement | null;
+    lockBackgroundScroll();
 
     queueMicrotask(() => {
       const items = getFocusableElements(node);
@@ -71,6 +100,7 @@ export function attachFocusTrap(options: FocusTrapOptions = {}): (node: HTMLElem
     document.addEventListener("keydown", handleKeyDown, true);
 
     return () => {
+      unlockBackgroundScroll();
       document.removeEventListener("keydown", handleKeyDown, true);
       if (previousFocus && typeof previousFocus.focus === "function" && previousFocus.isConnected) {
         previousFocus.focus({ preventScroll: true });

@@ -2,6 +2,7 @@
   import Badge from "../../components/shared/Badge.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import { attachFocusTrap } from "$lib/a11y/focus-trap.js";
+  import { attachSwipeDismiss } from "$lib/a11y/swipe-dismiss.js";
   import { formatSasWords } from "$lib/engine/sas.js";
   import type { PendingPairingPrompt } from "$lib/state/stores.js";
 
@@ -15,14 +16,24 @@
   let busy = $state(false);
 </script>
 
-<div class="mb-backdrop" role="presentation">
+<div
+  class="mb-backdrop"
+  role="presentation"
+  onpointerdown={(ev) => {
+    if (ev.target === ev.currentTarget) onReject();
+  }}
+>
   <div
     class="mb-sheet sheet-card"
     role="dialog"
     aria-modal="true"
     aria-labelledby="mb-pair-title"
     {@attach attachFocusTrap({ onEscape: onReject })}
+    {@attach attachSwipeDismiss({ onDismiss: onReject })}
   >
+    <div class="mb-sheet-handle" aria-hidden="true">
+      <div class="mb-sheet-handle-bar"></div>
+    </div>
     <div>
       <h2 id="mb-pair-title" style="margin:0;font-size:20px;font-weight:500;">
         Verify Device Pairing
@@ -33,7 +44,7 @@
     </div>
 
     <div
-      style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);display:flex;flex-direction:column;gap:8px;align-items:flex-start;"
+      style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);display:flex;flex-direction:column;gap:8px;align-items:flex-start;"
     >
       <div class="mb-badges">
         <Badge>{prompt.peer.browser}</Badge>

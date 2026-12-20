@@ -2,6 +2,7 @@
   import Badge from "../../components/shared/Badge.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import { attachFocusTrap } from "$lib/a11y/focus-trap.js";
+  import { attachSwipeDismiss } from "$lib/a11y/swipe-dismiss.js";
   import { formatSasWords } from "$lib/engine/sas.js";
   import { formatBytes } from "$lib/state/format.js";
   import type { PickerWindow } from "$lib/engine/webrtc-transfer.js";
@@ -40,7 +41,11 @@
     aria-modal="true"
     aria-labelledby="mb-recv-title"
     {@attach attachFocusTrap({ onEscape: onDecline })}
+    {@attach attachSwipeDismiss({ onDismiss: onDecline })}
   >
+    <div class="mb-sheet-handle" aria-hidden="true">
+      <div class="mb-sheet-handle-bar"></div>
+    </div>
     <div>
       <h2 id="mb-recv-title" style="margin:0;font-size:20px;font-weight:500;">
         Incoming {transfer.offerKind === "text" ? "text snippet" : transfer.manifest?.isFolder ? "folder" : "file"} from {transfer.peer?.name ?? "Nearby Device"}
@@ -59,9 +64,13 @@
     </div>
 
     <div
-      style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);"
+      style="padding:14px;border-radius:var(--r-md);border:1px solid var(--hairline);background-color:var(--surface-2);min-width:0;"
     >
-      <div style="font-weight:500;word-break:break-word;">
+      <div
+        class="mb-ellipsis"
+        style="font-weight:500;"
+        title={transfer.manifest?.rootName ?? transfer.file?.name ?? "File"}
+      >
         {transfer.manifest?.rootName ?? transfer.file?.name ?? "File"}
       </div>
       <div class="tabular" style="font-size:14px;color:var(--ink-2);margin-top:4px;">

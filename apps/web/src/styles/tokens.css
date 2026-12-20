@@ -1,36 +1,54 @@
-/* ShareEngine Design System Tokens — Obsidian Dark & Arctic White + #F86939 */
+/* ShareEngine Design System Tokens — Obsidian Dark & Arctic White + #F86939
+   Refined subtle soft neumorphism + vibrant orange accents with crisp pure-orange toggles. */
 
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #111111;
+  --header-bg: rgba(17, 17, 17, 0.86);
+  --surface: #151515;
+  --surface-2: #1B1B1B;
   --ink: #F5F4EB;
   --ink-2: #B9B8AE;
   --ink-3: #8F8E85;
   --accent: #F86939;
   --on-accent: #111111;
-  --hairline: rgba(245, 244, 235, 0.10);
+  --accent-soft: rgba(248, 105, 57, 0.08);
+  --accent-border: rgba(248, 105, 57, 0.42);
+  --hairline: rgba(245, 244, 235, 0.11);
 
-  --shadow-out: 8px 8px 18px rgba(0, 0, 0, 0.70), -6px -6px 16px rgba(255, 255, 255, 0.045);
-  --shadow-out-sm: 4px 4px 10px rgba(0, 0, 0, 0.65), -3px -3px 8px rgba(255, 255, 255, 0.040);
-  --shadow-in: inset 5px 5px 12px rgba(0, 0, 0, 0.75), inset -4px -4px 10px rgba(255, 255, 255, 0.040);
-  --backdrop: rgba(17, 17, 17, 0.60);
+  /* Soft balanced neumorphism + crisp toggle elevation */
+  --shadow-soft: 5px 5px 14px rgba(0, 0, 0, 0.56), -4px -4px 12px rgba(255, 255, 255, 0.036);
+  --shadow-soft-sm: 3px 3px 9px rgba(0, 0, 0, 0.52), -2px -2px 7px rgba(255, 255, 255, 0.034);
+  --shadow-soft-in: inset 3px 3px 7px rgba(0, 0, 0, 0.58), inset -2px -2px 6px rgba(255, 255, 255, 0.032);
+  --shadow-toggle-in: inset 3px 3px 7px rgba(0, 0, 0, 0.72), inset -2px -2px 5px rgba(255, 255, 255, 0.05);
+  --shadow-toggle-knob: 2px 3px 6px rgba(0, 0, 0, 0.55), -1px -1px 3px rgba(255, 255, 255, 0.10);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.65);
+  --backdrop: rgba(17, 17, 17, 0.65);
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #F5F4EB;
+  --header-bg: rgba(245, 244, 235, 0.88);
+  --surface: #F8F7F0;
+  --surface-2: #EFEEE4;
   --ink: #111111;
   --ink-2: #4F4E48;
-  --ink-3: #6A6962;
+  --ink-3: #5E5D57;
   --accent: #F86939;
   --on-accent: #111111;
+  --accent-soft: rgba(248, 105, 57, 0.08);
+  --accent-border: rgba(248, 105, 57, 0.44);
   --hairline: rgba(17, 17, 17, 0.10);
 
-  --shadow-out: 9px 9px 20px rgba(139, 134, 110, 0.35), -9px -9px 20px rgba(255, 255, 255, 0.95);
-  --shadow-out-sm: 5px 5px 12px rgba(139, 134, 110, 0.32), -5px -5px 12px rgba(255, 255, 255, 0.90);
-  --shadow-in: inset 6px 6px 13px rgba(139, 134, 110, 0.32), inset -6px -6px 13px rgba(255, 255, 255, 0.90);
-  --backdrop: rgba(245, 244, 235, 0.60);
+  --shadow-soft: 6px 6px 15px rgba(139, 134, 110, 0.23), -5px -5px 14px rgba(255, 255, 255, 0.88);
+  --shadow-soft-sm: 3px 3px 9px rgba(139, 134, 110, 0.21), -3px -3px 8px rgba(255, 255, 255, 0.86);
+  --shadow-soft-in: inset 3px 3px 7px rgba(139, 134, 110, 0.22), inset -3px -3px 7px rgba(255, 255, 255, 0.82);
+  --shadow-toggle-in: inset 3px 3px 7px rgba(139, 134, 110, 0.34), inset -2px -2px 6px rgba(255, 255, 255, 0.88);
+  --shadow-toggle-knob: 2px 3px 6px rgba(139, 134, 110, 0.34), -1px -1px 4px rgba(255, 255, 255, 0.92);
+  --shadow-modal: 0 20px 56px rgba(17, 17, 17, 0.14);
+  --backdrop: rgba(245, 244, 235, 0.68);
 }
 
 :root {
@@ -177,20 +195,33 @@ textarea {
   transition:
     transform var(--t-fast) var(--ease-spring),
     box-shadow var(--t-med) var(--ease-spring),
-    background-color var(--t-med) var(--ease-spring);
+    background-color var(--t-med) var(--ease-spring),
+    border-color var(--t-med) var(--ease-spring),
+    filter var(--t-fast) var(--ease-spring);
 }
 
 .se-btn-primary {
   background-color: var(--accent);
   color: var(--on-accent);
-  box-shadow: var(--shadow-out-sm);
-  border-color: rgba(17, 17, 17, 0.16);
+  box-shadow: var(--shadow-soft-sm);
+  border-color: rgba(17, 17, 17, 0.14);
+  font-weight: 600;
+}
+
+.se-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
 }
 
 .se-btn-secondary {
-  background-color: var(--bg);
+  background-color: var(--surface);
   color: var(--ink);
-  box-shadow: var(--shadow-out-sm);
+  box-shadow: var(--shadow-soft-sm);
+  border-color: var(--hairline);
+}
+
+.se-btn-secondary:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background-color: var(--accent-soft);
 }
 
 .se-btn-icon {
@@ -200,17 +231,24 @@ textarea {
   min-height: 44px;
   padding: 0;
   border-radius: var(--r-pill);
-  background-color: var(--bg);
+  background-color: var(--surface);
   color: var(--ink);
   border: 1px solid var(--hairline);
-  box-shadow: var(--shadow-out-sm);
+  box-shadow: var(--shadow-soft-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   transition:
     transform var(--t-fast) var(--ease-spring),
-    box-shadow var(--t-med) var(--ease-spring);
+    box-shadow var(--t-med) var(--ease-spring),
+    border-color var(--t-med) var(--ease-spring),
+    background-color var(--t-med) var(--ease-spring);
+}
+
+.se-btn-icon:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background-color: var(--accent-soft);
 }
 
 .se-btn:hover:not(:disabled),
@@ -221,7 +259,7 @@ textarea {
 .se-btn:active:not(:disabled),
 .se-btn-icon:active:not(:disabled) {
   transform: scale(0.97);
-  box-shadow: var(--shadow-in);
+  box-shadow: var(--shadow-soft-in);
 }
 
 .se-btn:disabled,
@@ -232,10 +270,11 @@ textarea {
 
 .se-btn-primary:disabled {
   opacity: 1;
-  background-color: var(--bg);
+  background-color: var(--surface-2);
   color: var(--ink-3);
   border-color: var(--hairline);
-  box-shadow: var(--shadow-in);
+  box-shadow: none;
+  font-weight: 500;
 }
 
 .se-input-pill {
@@ -243,10 +282,10 @@ textarea {
   min-height: 48px;
   padding: 12px 20px;
   border-radius: var(--r-pill);
-  background-color: var(--bg);
+  background-color: var(--surface-2);
   color: var(--ink);
   border: 1px solid var(--hairline);
-  box-shadow: var(--shadow-in);
+  box-shadow: var(--shadow-soft-in);
   font-size: 16px;
 }
 
@@ -255,9 +294,8 @@ textarea {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   box-shadow:
-    var(--shadow-in),
-    0 0 0 2px var(--ink),
-    0 0 12px rgba(248, 105, 57, 0.25);
+    var(--shadow-soft-in),
+    0 0 0 2px var(--ink);
 }
 
 .se-textarea {
@@ -265,10 +303,10 @@ textarea {
   min-height: 112px;
   padding: 14px 18px;
   border-radius: var(--r-md);
-  background-color: var(--bg);
+  background-color: var(--surface-2);
   color: var(--ink);
   border: 1px solid var(--hairline);
-  box-shadow: var(--shadow-in);
+  box-shadow: var(--shadow-soft-in);
   font-size: 16px;
   line-height: 1.5;
   resize: vertical;
@@ -281,8 +319,9 @@ textarea {
   padding: 4px 12px;
   border-radius: var(--r-sm);
   border: 1px solid var(--hairline);
-  background-color: var(--bg);
+  background-color: var(--surface);
   color: var(--ink-2);
+  box-shadow: var(--shadow-soft-sm);
   font-size: 12px;
   font-weight: 500;
   line-height: 1.5;
@@ -291,9 +330,94 @@ textarea {
 .se-badge-accent {
   background-color: var(--accent);
   color: var(--on-accent);
-  border-color: rgba(17, 17, 17, 0.16);
+  border-color: rgba(17, 17, 17, 0.14);
+  font-weight: 600;
 }
 
+.se-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  background-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.se-icon-chip {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-sm);
+  background-color: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid rgba(17, 17, 17, 0.12);
+  box-shadow: var(--shadow-soft-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* 3-way Light / System / Dark Header Theme Toggle (Neumorphic track + orange active pill) */
+.se-theme-track {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--r-pill);
+  background-color: var(--surface-2);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-toggle-in);
+}
+
+.se-theme-seg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  min-width: 26px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease-spring),
+    color var(--t-fast) var(--ease-spring),
+    padding var(--t-fast) var(--ease-spring);
+}
+
+.se-theme-seg:hover:not([aria-pressed="true"]) {
+  color: var(--ink);
+}
+
+.se-theme-seg[aria-pressed="true"] {
+  background-color: var(--accent);
+  color: var(--on-accent);
+  border-color: rgba(17, 17, 17, 0.14);
+  box-shadow: var(--shadow-toggle-knob);
+  padding: 0 10px;
+  font-weight: 600;
+}
+
+.se-theme-track[data-compact="true"] {
+  padding: 3px;
+}
+
+.se-theme-track[data-compact="true"] .se-theme-seg {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.se-theme-track[data-compact="true"] .se-theme-seg[aria-pressed="true"] {
+  padding: 0 9px;
+}
+
+/* Tactile Toggle Switches & Segmented Toggles */
 .se-toggle-wrap {
   display: inline-flex;
   align-items: center;
@@ -308,14 +432,16 @@ textarea {
   height: 32px;
   border-radius: var(--r-pill);
   border: 1px solid var(--hairline);
-  background-color: var(--bg);
-  box-shadow: var(--shadow-in);
-  transition: background-color var(--t-med) var(--ease-spring);
+  background-color: var(--surface-2);
+  box-shadow: var(--shadow-toggle-in);
+  transition: background-color var(--t-med) var(--ease-spring), border-color var(--t-med) var(--ease-spring);
 }
 
+/* Pure saturated orange track when ON (no muddy dark inset shadow fading orange) */
 .se-toggle-track[data-on="true"] {
   background-color: var(--accent);
-  border-color: rgba(17, 17, 17, 0.22);
+  border-color: rgba(17, 17, 17, 0.18);
+  box-shadow: none;
 }
 
 .se-toggle-knob {
@@ -325,10 +451,10 @@ textarea {
   width: 24px;
   height: 24px;
   border-radius: var(--r-pill);
-  background-color: var(--bg);
-  color: var(--ink);
-  box-shadow: var(--shadow-out-sm);
-  border: 1px solid var(--hairline);
+  background-color: #F5F4EB;
+  color: #111111;
+  box-shadow: var(--shadow-toggle-knob);
+  border: 1px solid rgba(17, 17, 17, 0.14);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -347,9 +473,9 @@ textarea {
   padding: 4px;
   gap: 4px;
   border-radius: var(--r-pill);
-  background-color: var(--bg);
+  background-color: var(--surface-2);
   border: 1px solid var(--hairline);
-  box-shadow: var(--shadow-in);
+  box-shadow: var(--shadow-toggle-in);
 }
 
 .se-seg-item {
@@ -363,22 +489,26 @@ textarea {
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease-spring),
+    color var(--t-fast) var(--ease-spring);
 }
 
 .se-seg-item[aria-pressed="true"] {
-  background-color: var(--bg);
-  color: var(--ink);
-  border-color: var(--hairline);
-  box-shadow: var(--shadow-out-sm);
+  background-color: var(--accent);
+  color: var(--on-accent);
+  border-color: rgba(17, 17, 17, 0.16);
+  box-shadow: var(--shadow-toggle-knob);
+  font-weight: 600;
 }
 
 .se-progress-track {
   width: 100%;
   height: 16px;
   border-radius: var(--r-pill);
-  background-color: var(--bg);
+  background-color: var(--surface-2);
   border: 1px solid var(--hairline);
-  box-shadow: var(--shadow-in);
+  box-shadow: var(--shadow-soft-in);
   overflow: hidden;
 }
 
@@ -397,10 +527,10 @@ textarea {
   max-width: min(440px, calc(100vw - 32px));
   padding: 14px 18px;
   border-radius: var(--r-md);
-  background-color: var(--bg);
+  background-color: var(--surface);
   color: var(--ink);
-  border: 1px solid var(--hairline);
-  box-shadow: var(--shadow-out);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-modal);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -429,8 +559,8 @@ textarea {
 
 /* Radar ambient pulse on Home empty state */
 @keyframes radar-pulse {
-  0% { transform: scale(0.88); opacity: 0.55; }
-  70% { transform: scale(1.18); opacity: 0.10; }
+  0% { transform: scale(0.88); opacity: 0.65; }
+  70% { transform: scale(1.18); opacity: 0.14; }
   100% { transform: scale(1.22); opacity: 0; }
 }
 
@@ -442,9 +572,12 @@ textarea {
   :root,
   :root[data-theme="dark"],
   :root[data-theme="light"] {
-    --shadow-out: none;
-    --shadow-out-sm: none;
-    --shadow-in: none;
+    --shadow-soft: none;
+    --shadow-soft-sm: none;
+    --shadow-soft-in: none;
+    --shadow-toggle-in: none;
+    --shadow-toggle-knob: none;
+    --shadow-modal: none;
   }
 
   .se-btn,
@@ -452,6 +585,7 @@ textarea {
   .se-input-pill,
   .se-textarea,
   .se-badge,
+  .se-theme-track,
   .se-toggle-track,
   .se-toggle-knob,
   .se-segmented,
@@ -476,7 +610,7 @@ textarea {
   }
 }
 
-/* Prerendered static shell classes matching Desktop/Mobile geometry to avoid FOUC & CLS */
+/* Prerendered static shell matching soft neumorphic surface geometry */
 .ssr-root {
   min-height: 100vh;
   display: flex;
@@ -484,21 +618,21 @@ textarea {
 }
 
 .ssr-utility {
-  height: 36px;
+  height: 38px;
   border-bottom: 1px solid var(--hairline);
 }
 
 .ssr-nav {
-  height: 64px;
+  height: 68px;
   border-bottom: 1px solid var(--hairline);
 }
 
 .ssr-nav-inner {
   width: 100%;
-  max-width: 1440px;
+  max-width: none;
   height: 100%;
   margin-inline: auto;
-  padding-inline: clamp(24px, 4vw, 80px);
+  padding-inline: clamp(16px, 1.8vw, 28px);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -515,9 +649,9 @@ textarea {
 
 .ssr-main {
   width: 100%;
-  max-width: 1440px;
+  max-width: none;
   margin-inline: auto;
-  padding: 48px clamp(24px, 4vw, 80px);
+  padding: 48px clamp(16px, 1.8vw, 28px);
   display: flex;
   flex-direction: column;
   gap: 48px;
@@ -526,9 +660,9 @@ textarea {
 .ssr-hero {
   padding: 48px;
   border-radius: var(--r-xl);
-  background-color: var(--bg);
-  border: 1px solid var(--hairline);
-  box-shadow: var(--shadow-out);
+  background: linear-gradient(135deg, rgba(248, 105, 57, 0.035) 0%, transparent 28%), var(--surface);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-soft);
   display: grid;
   grid-template-columns: 1fr auto;
   align-items: center;
@@ -572,11 +706,11 @@ textarea {
 }
 
 .ssr-empty {
-  padding: 36px;
+  padding: 48px;
   border-radius: var(--r-xl);
-  background-color: var(--bg);
+  background-color: var(--surface);
   border: 1px solid var(--hairline);
-  box-shadow: var(--shadow-out);
+  box-shadow: var(--shadow-soft);
   color: var(--ink-2);
 }
 
@@ -636,4 +770,3 @@ textarea {
     font-size: 24px;
   }
 }
-

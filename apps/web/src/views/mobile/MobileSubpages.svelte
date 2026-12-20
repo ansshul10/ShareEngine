@@ -1,5 +1,6 @@
 <script lang="ts">
   import Badge from "../../components/shared/Badge.svelte";
+  import DeviceIcon from "../../components/shared/DeviceIcon.svelte";
   import InputPill from "../../components/shared/InputPill.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import QrCodeBox from "../../components/shared/QrCodeBox.svelte";
@@ -61,6 +62,7 @@
 
   let draftName = $derived(settings.deviceName);
   let joinCodeInput = $state("");
+  let copiedPairingLink = $state(false);
   let nicknameDrafts = $state<Record<string, string>>({});
   let historySearch = $state("");
   let historyFilter = $state<HistoryFilterKind>("all");
@@ -71,11 +73,37 @@
   const nearbyRows = $derived(
     peers.map((peer) => ({ peer, rec: trustedMap.get(peer.deviceId) })),
   );
+  const verifiedSavedCount = $derived(
+    trustedDevices.filter((d) => d.verified && !d.blocked).length,
+  );
   const filteredHistory = $derived(filterHistoryRecords(history, historySearch, historyFilter));
+  const historySummary = $derived.by(() => {
+    let sent = 0;
+    let received = 0;
+    let verified = 0;
+    let totalBytes = 0;
+    for (const h of history) {
+      if (h.direction === "send") sent++;
+      else received++;
+      if (h.checksumStatus === "verified") verified++;
+      totalBytes += h.fileSize;
+    }
+    return { sent, received, verified, totalBytes };
+  });
   const capabilityRows = $derived(detectCapabilityMatrix());
   const roomUrl = $derived(
     signalState.roomCode ? `${window.location.origin}/j/${signalState.roomCode}` : window.location.origin,
   );
+
+  async function copyRoomUrl(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(roomUrl);
+      copiedPairingLink = true;
+      window.setTimeout(() => (copiedPairingLink = false), 2200);
+    } catch {
+      copiedPairingLink = false;
+    }
+  }
 
   async function refreshStorageEstimate(): Promise<void> {
     if (!navigator.storage?.estimate) return;
@@ -123,321 +151,1029 @@
   });
 </script>
 
-<section class="mb-surface-card surface-card">
-  {#if route === "devices"}
-    <h1 style="margin:0;font-size:24px;font-weight:500;">My Devices</h1>
-    <form
-      class="mb-code-row"
-      onsubmit={(ev) => {
-        ev.preventDefault();
-        onJoinCode(joinCodeInput);
-      }}
-    >
-      <InputPill
-        bind:value={joinCodeInput}
-        placeholder="6-digit pairing code"
-        ariaLabel="Pairing 6-digit code"
-        maxlength={6}
-        inputmode="numeric"
-      />
-      <NeumorphicButton
-        type="submit"
-        variant="primary"
-        disabled={joinCodeInput.replace(/\D/g, "").length !== 6}
-      >
-        Join
-      </NeumorphicButton>
-    </form>
-    <NeumorphicButton variant="secondary" onclick={onCreateCode}>
-      {signalState.roomCode ? `Code: ${signalState.roomCode}` : "Create pairing code"}
-    </NeumorphicButton>
-    {#if signalState.roomCode}
-      <div class="mb-qr-wrap">
-        <QrCodeBox url={roomUrl} sizePx={140} />
+{#if route === "devices"}
+  <div class="mb-subpage-stack">
+    <section class="mb-hero hero-block" aria-label="Device Trust and Pairing">
+      <div>
+        <span class="mb-hero-kicker">
+          <span class="mb-kicker-dot" aria-hidden="true"></span>
+          Trust &amp; Pairing
+        </span>
       </div>
-    {/if}
 
-    <h2 style="margin:8px 0 0;font-size:18px;font-weight:500;">Nearby</h2>
-    {#if peers.length === 0}
-      <p style="margin:0;color:var(--ink-2);font-size:14px;">No other devices visible right now.</p>
-    {:else}
-      {#each nearbyRows as { peer, rec } (peer.deviceId)}
-        <div class="mb-device-card" style="cursor:default;">
-          <p class="mb-card-title">{rec?.nickname ?? peer.name}</p>
-          <p class="mb-card-caption">{peer.browser} · {peer.kind}</p>
-          <div class="mb-badges">
-            <Badge>Web</Badge>
-            {#if rec?.blocked}
-              <Badge>Blocked</Badge>
-            {:else if rec?.verified}
-              <Badge accent>Trusted</Badge>
-            {:else}
-              <Badge>Unverified</Badge>
-            {/if}
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            {#if !rec?.verified && !rec?.blocked}
-              <NeumorphicButton variant="secondary" onclick={() => void onInitiatePairing(peer)}>
-                Pair SAS
-              </NeumorphicButton>
-            {/if}
-            {#if !rec?.blocked}
-              <NeumorphicButton variant="secondary" onclick={() => onSelectPeer(peer)}>
-                Send
-              </NeumorphicButton>
-            {/if}
-            <NeumorphicButton variant="secondary" onclick={() => void onTogglePeerBlocked(peer, !rec?.blocked)}>
-              {rec?.blocked ? "Unblock" : "Block"}
+      <div>
+        <h1 class="mb-page-title">My Devices &amp; Pairing</h1>
+        <p class="mb-hero-sub" style="margin-top:8px;">
+          Pair trusted local devices via QR, 6-digit code, and 4-word SAS confirmation. Auto-accept applies only to verified devices.
+        </p>
+      </div>
+
+      <div class="mb-metric-row">
+        <span class="mb-metric-pill tabular">
+          <span class="se-live-dot" aria-hidden="true"></span>
+          Nearby <strong>{peers.length}</strong>
+        </span>
+        <span class="mb-metric-pill tabular">
+          Verified <strong>{verifiedSavedCount}</strong>
+        </span>
+        <span class="mb-metric-pill">
+          Keys <strong>Local Only</strong>
+        </span>
+      </div>
+    </section>
+
+    <div class="mb-room-card surface-card" style="margin-top:0;">
+      <div class="mb-room-head">
+        <strong style="font-size:17px;font-weight:600;">Pair via Code &amp; QR</strong>
+        <button
+          type="button"
+          class="mb-room-code-btn tabular"
+          data-active={signalState.roomCode ? "true" : "false"}
+          onclick={onCreateCode}
+        >
+          {signalState.roomCode ? `Code: ${signalState.roomCode}` : "Create pairing code"}
+        </button>
+      </div>
+
+      <form
+        class="mb-code-row"
+        onsubmit={(ev) => {
+          ev.preventDefault();
+          onJoinCode(joinCodeInput);
+        }}
+      >
+        <InputPill
+          bind:value={joinCodeInput}
+          placeholder="6-digit pairing code"
+          ariaLabel="Pairing 6-digit code"
+          maxlength={6}
+          inputmode="numeric"
+        />
+        <NeumorphicButton
+          type="submit"
+          variant="primary"
+          disabled={joinCodeInput.replace(/\D/g, "").length !== 6}
+        >
+          Join
+        </NeumorphicButton>
+      </form>
+
+      <div class="mb-qr-split">
+        <div class="mb-qr-info">
+          <strong style="font-size:14px;font-weight:600;">Cross-subnet pairing</strong>
+          <p style="margin:0;font-size:12px;color:var(--ink-2);line-height:1.45;">
+            Scan with another device camera or share the room link when routers isolate LAN discovery.
+          </p>
+          <div class="mb-qr-actions">
+            <NeumorphicButton variant="secondary" onclick={() => void copyRoomUrl()}>
+              {copiedPairingLink ? "Copied ✓" : "Copy link"}
             </NeumorphicButton>
           </div>
         </div>
-      {/each}
-    {/if}
 
-    <h2 style="margin:8px 0 0;font-size:18px;font-weight:500;">Saved & Paired</h2>
-    {#if trustedDevices.length === 0}
-      <p style="margin:0;color:var(--ink-2);font-size:14px;">No paired devices yet.</p>
-    {:else}
-      {#each trustedDevices as dev (dev.deviceId)}
-        <div
-          style="padding-top:12px;border-top:1px solid var(--hairline);display:flex;flex-direction:column;gap:8px;"
-          data-testid={`saved-device-${dev.deviceId}`}
-        >
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <strong>{dev.nickname}</strong>
-            {#if dev.verified}
-              <Badge accent>{formatSasWords(dev.sasWords)}</Badge>
-            {/if}
+        <div class="mb-qr-wrap">
+          <QrCodeBox url={roomUrl} sizePx={110} />
+          <span style="font-size:11px;font-weight:600;" class="tabular">
+            {signalState.roomCode ? `Room ${signalState.roomCode}` : "Scan to pair"}
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <section aria-labelledby="mb-nearby-devices-heading">
+      <div class="mb-section-head">
+        <div class="mb-section-meta">
+          <span class="mb-section-eyebrow">Live Discovery</span>
+          <span class="se-badge tabular">
+            {peers.length > 0 ? `${peers.length} online` : "Scanning"}
+          </span>
+        </div>
+        <h2 id="mb-nearby-devices-heading" class="mb-section-title">Nearby Devices</h2>
+      </div>
+
+      {#if peers.length === 0}
+        <div class="mb-empty-card surface-card">
+          <div class="mb-discovery-head">
+            <div class="se-icon-chip" aria-hidden="true">
+              <DeviceIcon kind="desktop" size={20} />
+            </div>
+            <strong style="font-size:16px;font-weight:500;">
+              No other devices visible right now.
+            </strong>
           </div>
-          <form
-            style="display:flex;gap:8px;"
-            onsubmit={(ev) => {
-              ev.preventDefault();
-              const val = nicknameDrafts[dev.deviceId] ?? dev.nickname;
-              if (val.trim()) void onRenamePairedDevice(dev.deviceId, val);
-            }}
-          >
-            <InputPill
-              value={nicknameDrafts[dev.deviceId] ?? dev.nickname}
-              ariaLabel={`Nickname for ${dev.nickname}`}
-              maxlength={48}
-              oninput={(val) => {
-                nicknameDrafts = {
-                  ...nicknameDrafts,
-                  [dev.deviceId]: val,
-                };
-              }}
-            />
-            <NeumorphicButton type="submit" variant="secondary">Rename</NeumorphicButton>
-          </form>
-          {#if dev.verified && !dev.blocked}
-            <ToggleSwitch
-              checked={dev.autoAccept}
-              label={`Always accept from ${dev.nickname}`}
-              onchange={(next) => void onTogglePairedAutoAccept(dev.deviceId, next)}
-            />
-          {/if}
-          <NeumorphicButton variant="secondary" onclick={() => void onForgetPairedDevice(dev.deviceId)}>
-            Forget
+          <p style="margin:0;color:var(--ink-2);font-size:13px;line-height:1.5;">
+            Open ShareEngine on another phone or computer on this Wi&#8209;Fi, or share the pairing code above.
+          </p>
+          <div>
+            <NeumorphicButton variant="secondary" onclick={() => onNavigate("/")}>
+              Open Send Radar
+            </NeumorphicButton>
+          </div>
+        </div>
+      {:else}
+        <div class="mb-device-list">
+          {#each nearbyRows as { peer, rec } (peer.deviceId)}
+            <div class="mb-peer-manage-card surface-card">
+              <div class="mb-card-head">
+                <div class="se-icon-chip" aria-hidden="true">
+                  <DeviceIcon kind={peer.kind} size={20} />
+                </div>
+                <div class="mb-card-info">
+                  <p class="mb-card-title">{rec?.nickname ?? peer.name}</p>
+                  <p class="mb-card-caption">{peer.browser} · {peer.kind}</p>
+                </div>
+              </div>
+
+              <div class="mb-badges">
+                <Badge>Web</Badge>
+                {#if rec?.blocked}
+                  <Badge>Blocked</Badge>
+                {:else if rec?.verified}
+                  <Badge accent>Trusted</Badge>
+                {:else}
+                  <Badge>Unverified</Badge>
+                {/if}
+              </div>
+
+              {#if rec?.verified}
+                <div style="font-size:12px;color:var(--ink-3);">
+                  Verified SAS: <strong style="color:var(--ink);">{formatSasWords(rec.sasWords)}</strong>
+                </div>
+              {/if}
+
+              <div class="mb-peer-actions">
+                {#if !rec?.verified && !rec?.blocked}
+                  <NeumorphicButton variant="secondary" onclick={() => void onInitiatePairing(peer)}>
+                    Pair SAS
+                  </NeumorphicButton>
+                {/if}
+                {#if !rec?.blocked}
+                  <NeumorphicButton variant="secondary" onclick={() => onSelectPeer(peer)}>
+                    Send
+                  </NeumorphicButton>
+                {/if}
+                <NeumorphicButton variant="secondary" onclick={() => void onTogglePeerBlocked(peer, !rec?.blocked)}>
+                  {rec?.blocked ? "Unblock" : "Block"}
+                </NeumorphicButton>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    <section aria-labelledby="mb-saved-devices-heading">
+      <div class="mb-section-head">
+        <div class="mb-section-meta">
+          <span class="mb-section-eyebrow">Local Keystore</span>
+          <span class="se-badge tabular">{trustedDevices.length} saved</span>
+        </div>
+        <h2 id="mb-saved-devices-heading" class="mb-section-title">Saved &amp; Paired</h2>
+      </div>
+
+      {#if trustedDevices.length === 0}
+        <div class="mb-empty-card surface-card">
+          <div class="mb-discovery-head">
+            <div class="se-icon-chip" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              </svg>
+            </div>
+            <strong style="font-size:16px;font-weight:500;">No paired devices yet.</strong>
+          </div>
+          <p style="margin:0;color:var(--ink-2);font-size:13px;line-height:1.5;">
+            Pair a nearby peer via 4-word SAS to save its identity key and unlock optional auto-accept.
+          </p>
+        </div>
+      {:else}
+        <div class="mb-device-list">
+          {#each trustedDevices as dev (dev.deviceId)}
+            <div class="mb-saved-card surface-card" data-testid={`saved-device-${dev.deviceId}`}>
+              <div class="mb-card-head">
+                <div class="se-icon-chip" aria-hidden="true">
+                  <DeviceIcon kind={dev.kind} size={20} />
+                </div>
+                <div class="mb-card-info">
+                  <strong style="font-size:17px;font-weight:600;display:block;">{dev.nickname}</strong>
+                  <span class="mb-card-caption">{dev.browser} · {dev.kind}</span>
+                </div>
+              </div>
+
+              <div class="mb-badges">
+                {#if dev.verified}
+                  <Badge accent>{formatSasWords(dev.sasWords)}</Badge>
+                {/if}
+                {#if dev.blocked}
+                  <Badge>Blocked</Badge>
+                {/if}
+              </div>
+
+              <form
+                class="mb-saved-rename"
+                onsubmit={(ev) => {
+                  ev.preventDefault();
+                  const val = nicknameDrafts[dev.deviceId] ?? dev.nickname;
+                  if (val.trim()) void onRenamePairedDevice(dev.deviceId, val);
+                }}
+              >
+                <div class="mb-saved-rename-input">
+                  <InputPill
+                    value={nicknameDrafts[dev.deviceId] ?? dev.nickname}
+                    ariaLabel={`Nickname for ${dev.nickname}`}
+                    maxlength={48}
+                    oninput={(val) => {
+                      nicknameDrafts = {
+                        ...nicknameDrafts,
+                        [dev.deviceId]: val,
+                      };
+                    }}
+                  />
+                </div>
+                <NeumorphicButton type="submit" variant="secondary">Rename</NeumorphicButton>
+              </form>
+
+              <div class="mb-saved-foot">
+                {#if dev.verified && !dev.blocked}
+                  <ToggleSwitch
+                    checked={dev.autoAccept}
+                    label={`Always accept from ${dev.nickname}`}
+                    onchange={(next) => void onTogglePairedAutoAccept(dev.deviceId, next)}
+                  />
+                {/if}
+                <NeumorphicButton variant="secondary" onclick={() => void onForgetPairedDevice(dev.deviceId)}>
+                  Forget
+                </NeumorphicButton>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  </div>
+{:else if route === "history"}
+  <div class="mb-subpage-stack">
+    <section class="mb-hero hero-block" aria-label="Transfer History Overview">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span class="mb-hero-kicker">
+          <span class="mb-kicker-dot" aria-hidden="true"></span>
+          Local Ledger
+        </span>
+        <span class="se-badge tabular">
+          {filteredHistory.length} / {history.length}
+        </span>
+      </div>
+
+      <div>
+        <h1 class="mb-page-title">Transfer History</h1>
+        <p class="mb-hero-sub" style="margin-top:8px;">
+          Sent and received sessions saved strictly in local IndexedDB on this device. Zero server logs.
+        </p>
+      </div>
+
+      <div class="mb-stats-grid" aria-label="Transfer summary">
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Sessions</span>
+          <span class="mb-stat-val tabular">{history.length}</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Sent / Recv</span>
+          <span class="mb-stat-val tabular">{historySummary.sent} / {historySummary.received}</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Verified</span>
+          <span class="mb-stat-val tabular">{historySummary.verified}</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Volume</span>
+          <span class="mb-stat-val tabular">{formatBytes(historySummary.totalBytes)}</span>
+        </div>
+      </div>
+
+      {#if history.length > 0}
+        <div class="mb-hero-cta">
+          <NeumorphicButton variant="secondary" onclick={onClearHistory}>
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6" />
+              <path d="M14 11v6" />
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+            </svg>
+            Clear history
           </NeumorphicButton>
         </div>
-      {/each}
-    {/if}
-  {:else if route === "history"}
-    <div style="display:flex;justify-content:space-between;align-items:center;">
-      <h1 style="margin:0;font-size:24px;font-weight:500;">History</h1>
-      {#if history.length > 0}
-        <NeumorphicButton variant="secondary" onclick={onClearHistory}>Clear history</NeumorphicButton>
       {/if}
+    </section>
+
+    <div class="mb-history-toolbar surface-card">
+      <InputPill bind:value={historySearch} placeholder="Search file or peer…" ariaLabel="Search history" />
+      <SegmentedToggle
+        value={historyFilter}
+        ariaLabel="Filter history"
+        options={[
+          { value: "all", label: "All" },
+          { value: "send", label: "Sent" },
+          { value: "receive", label: "Recv" },
+          { value: "text", label: "Text" },
+        ]}
+        onchange={(v) => (historyFilter = v as HistoryFilterKind)}
+      />
     </div>
-    <InputPill bind:value={historySearch} placeholder="Search file or peer…" ariaLabel="Search history" />
-    <SegmentedToggle
-      value={historyFilter}
-      ariaLabel="Filter history"
-      options={[
-        { value: "all", label: "All" },
-        { value: "send", label: "Sent" },
-        { value: "receive", label: "Recv" },
-        { value: "text", label: "Text" },
-      ]}
-      onchange={(v) => (historyFilter = v as HistoryFilterKind)}
-    />
-    {#if filteredHistory.length === 0}
-      <p style="margin:0;color:var(--ink-2);font-size:14px;">
-        {history.length === 0 ? "No transfers recorded yet." : "No matching transfers."}
-      </p>
-    {:else}
-      {#each filteredHistory as item (item.id)}
-        <div style="padding-top:12px;border-top:1px solid var(--hairline);">
-          <div style="font-weight:500;">
-            {item.direction === "send" ? "Sent" : "Received"} · {item.fileName}
-            {#if item.fileCount > 1}
-              ({item.fileCount} files)
-            {/if}
+
+    <section aria-labelledby="mb-history-entries-heading">
+      <div class="mb-section-head">
+        <div class="mb-section-meta">
+          <span class="mb-section-eyebrow">Recorded Sessions</span>
+          <span class="se-badge tabular">{filteredHistory.length} shown</span>
+        </div>
+        <h2 id="mb-history-entries-heading" class="mb-section-title">Activity Log</h2>
+      </div>
+
+      {#if filteredHistory.length === 0}
+        <div class="mb-empty-card surface-card">
+          <div class="mb-discovery-head">
+            <div class="se-icon-chip" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <polyline points="12 7 12 12 15 15" />
+              </svg>
+            </div>
+            <strong style="font-size:16px;font-weight:500;">
+              {history.length === 0 ? "No transfers recorded yet." : "No matching transfers."}
+            </strong>
           </div>
-          <div class="tabular" style="font-size:13px;color:var(--ink-2);">
-            {item.peerName} · {formatBytes(item.fileSize)} · {item.status}
-            {#if item.avgBytesPerSec}
-              · {formatMeasuredSpeed(item.avgBytesPerSec, settings.unit)}
+          <p style="margin:0;color:var(--ink-2);font-size:13px;line-height:1.5;">
+            {history.length === 0
+              ? "Complete or cancel a transfer on the Send tab to see verified local records here."
+              : "Adjust your search text or switch filter tabs to view all local sessions."}
+          </p>
+          <div>
+            {#if history.length === 0}
+              <NeumorphicButton variant="secondary" onclick={() => onNavigate("/")}>
+                Open Send Radar
+              </NeumorphicButton>
+            {:else}
+              <NeumorphicButton
+                variant="secondary"
+                onclick={() => {
+                  historySearch = "";
+                  historyFilter = "all";
+                }}
+              >
+                Reset filters
+              </NeumorphicButton>
             {/if}
-            · {item.checksumStatus}
           </div>
         </div>
-      {/each}
-    {/if}
-  {:else if route === "settings"}
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <h1 style="margin:0;font-size:24px;font-weight:500;">Settings</h1>
-      <NeumorphicButton variant="primary" onclick={() => onNavigate("/lab")}>
-        Run Speed Lab
-      </NeumorphicButton>
-    </div>
-    <form
-      style="display:flex;gap:8px;"
-      onsubmit={(ev) => {
-        ev.preventDefault();
-        if (draftName.trim()) onUpdateSettings({ deviceName: draftName.trim() });
-      }}
-    >
-      <InputPill bind:value={draftName} ariaLabel="Device name" maxlength={48} />
-      <NeumorphicButton type="submit" variant="secondary">Save</NeumorphicButton>
-    </form>
+      {:else}
+        <div class="mb-device-list">
+          {#each filteredHistory as item (item.id)}
+            <div class="mb-history-card surface-card">
+              <div class="mb-card-head">
+                <div class="se-icon-chip" aria-hidden="true">
+                  {#if item.direction === "send"}
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <line x1="7" y1="17" x2="17" y2="7" />
+                      <polyline points="7 7 17 7 17 17" />
+                    </svg>
+                  {:else}
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <line x1="17" y1="7" x2="7" y2="17" />
+                      <polyline points="17 17 7 17 7 7" />
+                    </svg>
+                  {/if}
+                </div>
 
-    <div>
-      <div style="font-weight:500;margin-bottom:8px;">Theme</div>
-      <SegmentedToggle
-        value={theme}
-        ariaLabel="Theme selection"
-        options={[
-          { value: "dark", label: "Dark" },
-          { value: "light", label: "Light" },
-          { value: "system", label: "System" },
-        ]}
-        onchange={(v) => onChangeTheme(v as ThemeChoice)}
-      />
-    </div>
+                <div class="mb-card-info">
+                  <p class="mb-card-title mb-ellipsis" title={item.fileName}>{item.fileName}</p>
+                  <p class="mb-card-caption tabular">
+                    {item.direction === "send" ? "Sent" : "Received"} · {item.peerName}
+                  </p>
+                  <p class="mb-card-caption tabular" style="font-size:12px;">
+                    {new Date(item.timestamp).toLocaleString()}
+                  </p>
+                </div>
+              </div>
 
-    <div>
-      <div style="font-weight:500;margin-bottom:8px;">Speed unit</div>
-      <SegmentedToggle
-        value={settings.unit}
-        ariaLabel="Speed display unit"
-        options={[
-          { value: "MB/s", label: "MB/s" },
-          { value: "Mbps", label: "Mbps" },
-        ]}
-        onchange={(v) => onUpdateSettings({ unit: v as SpeedUnit })}
-      />
-    </div>
-
-    <div>
-      <div style="font-weight:500;margin-bottom:8px;">Adaptive compression (zstd)</div>
-      <SegmentedToggle
-        value={settings.compression}
-        ariaLabel="Compression mode"
-        options={[
-          { value: "auto", label: "Auto" },
-          { value: "off", label: "Off" },
-          { value: "on", label: "On" },
-        ]}
-        onchange={(v) => onUpdateSettings({ compression: v as "auto" | "off" | "on" })}
-      />
-    </div>
-
-    <div style="padding-top:12px;border-top:1px solid var(--hairline);">
-      <div style="font-weight:500;">Allow STUN (router NAT)</div>
-      <p style="margin:4px 0 10px;font-size:13px;color:var(--ink-2);">
-        Off by default. Shows "Router NAT path" instead of "Verified on your network".
-      </p>
-      <ToggleSwitch
-        checked={settings.allowStun}
-        label="Allow STUN"
-        onchange={(next) => onUpdateSettings({ allowStun: next })}
-      />
-    </div>
-
-    <div style="padding-top:12px;border-top:1px solid var(--hairline);display:flex;flex-direction:column;gap:8px;">
-      <div style="font-weight:500;">Browser storage & cache</div>
-      <p class="tabular" style="margin:0;font-size:13px;color:var(--ink-2);">
-        {#if storageUsage}
-          Using {formatBytes(storageUsage.used)} of {formatBytes(storageUsage.quota)}.
-        {:else}
-          IndexedDB & OPFS storage active.
-        {/if}
-      </p>
-      {#if cacheStatusMsg}
-        <p style="margin:0;font-size:13px;">{cacheStatusMsg}</p>
+              <div class="mb-history-foot tabular">
+                <span class="se-badge">{formatBytes(item.fileSize)}</span>
+                {#if item.fileCount > 1}
+                  <span class="se-badge">{item.fileCount} files</span>
+                {/if}
+                {#if item.avgBytesPerSec}
+                  <span class="se-badge">{formatMeasuredSpeed(item.avgBytesPerSec, settings.unit)}</span>
+                {/if}
+                <span class="se-badge">{item.status}</span>
+                <Badge accent={item.checksumStatus === "verified"}>
+                  {item.checksumStatus === "verified" ? "BLAKE3 verified" : item.checksumStatus}
+                </Badge>
+              </div>
+            </div>
+          {/each}
+        </div>
       {/if}
-      <NeumorphicButton variant="secondary" onclick={() => void clearCachedData()}>
-        Clear cache
-      </NeumorphicButton>
-    </div>
+    </section>
+  </div>
+{:else if route === "settings"}
+  <div class="mb-subpage-stack">
+    <section class="mb-hero hero-block" aria-label="Settings Overview">
+      <div class="mb-hero-top">
+        <span class="mb-hero-kicker">
+          <span class="mb-kicker-dot" aria-hidden="true"></span>
+          Preferences
+        </span>
+        <span class="se-badge">{settings.unit} · {theme}</span>
+      </div>
 
-    <div style="padding-top:12px;border-top:1px solid var(--hairline);">
-      <h2 style="margin:0 0 8px;font-size:18px;font-weight:500;">Capability Matrix</h2>
-      <div class="mb-cap-scroll">
-        <table class="mb-cap-table">
-          <thead>
-            <tr>
-              <th>Capability</th>
-              <th>This browser</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each capabilityRows as row (row.id)}
-              <tr>
-                <td>{row.label}</td>
-                <td style="color:var(--ink-2);">{row.detectedText}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+      <div>
+        <h1 class="mb-page-title">Settings</h1>
+        <p class="mb-hero-sub" style="margin-top:8px;">
+          Manage device name, theme appearance, speed units, LAN security policy, and local storage.
+        </p>
       </div>
-    </div>
 
-    <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--ink-2);padding-top:8px;">
-      <a href="/lab" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/lab"); }}>Speed Lab</a>
-      <a href="/how-it-works" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/how-it-works"); }}>How we get the speed</a>
-      <a href="/privacy" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/privacy"); }}>Privacy</a>
-      <a href="/terms" class="inline-link" onclick={(e) => { e.preventDefault(); onNavigate("/terms"); }}>Terms</a>
+      <div class="mb-hero-cta">
+        <NeumorphicButton variant="primary" onclick={() => onNavigate("/lab")}>
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
+          </svg>
+          Run Speed Lab
+        </NeumorphicButton>
+      </div>
+    </section>
+
+    <section class="mb-settings-card surface-card" aria-label="Identity and Display">
+      <div class="mb-settings-head">
+        <div class="se-icon-chip" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+            <circle cx="12" cy="7" r="4" />
+          </svg>
+        </div>
+        <div>
+          <h2 style="margin:0;font-size:18px;font-weight:600;">Identity &amp; Display</h2>
+          <p style="margin:2px 0 0;font-size:12px;color:var(--ink-2);">Shown to peers on your Wi&#8209;Fi</p>
+        </div>
+      </div>
+
+      <div class="mb-settings-group" style="padding-top:0;border-top:0;">
+        <label for="mb-device-name" style="font-weight:500;font-size:14px;">Device name</label>
+        <form
+          class="mb-saved-rename"
+          onsubmit={(ev) => {
+            ev.preventDefault();
+            if (draftName.trim()) onUpdateSettings({ deviceName: draftName.trim() });
+          }}
+        >
+          <div class="mb-saved-rename-input">
+            <InputPill id="mb-device-name" bind:value={draftName} ariaLabel="Device name" maxlength={48} />
+          </div>
+          <NeumorphicButton type="submit" variant="secondary">Save</NeumorphicButton>
+        </form>
+      </div>
+
+      <div class="mb-settings-group">
+        <div style="font-weight:500;font-size:14px;">Theme</div>
+        <SegmentedToggle
+          value={theme}
+          ariaLabel="Theme selection"
+          options={[
+            { value: "dark", label: "Dark" },
+            { value: "light", label: "Light" },
+            { value: "system", label: "System" },
+          ]}
+          onchange={(v) => onChangeTheme(v as ThemeChoice)}
+        />
+      </div>
+
+      <div class="mb-settings-group">
+        <div style="font-weight:500;font-size:14px;">Speed unit</div>
+        <SegmentedToggle
+          value={settings.unit}
+          ariaLabel="Speed display unit"
+          options={[
+            { value: "MB/s", label: "MB/s" },
+            { value: "Mbps", label: "Mbps" },
+          ]}
+          onchange={(v) => onUpdateSettings({ unit: v as SpeedUnit })}
+        />
+      </div>
+    </section>
+
+    <section class="mb-settings-card surface-card" aria-label="Engine and LAN Policy">
+      <div class="mb-settings-head">
+        <div class="se-icon-chip" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+        </div>
+        <div>
+          <h2 style="margin:0;font-size:18px;font-weight:600;">Engine &amp; LAN Rules</h2>
+          <p style="margin:2px 0 0;font-size:12px;color:var(--ink-2);">Compression and candidate verification</p>
+        </div>
+      </div>
+
+      <div class="mb-settings-group" style="padding-top:0;border-top:0;">
+        <div>
+          <div style="font-weight:500;font-size:14px;">Adaptive compression (zstd)</div>
+          <p style="margin:4px 0 0;font-size:12px;color:var(--ink-2);line-height:1.45;">
+            Samples 256 KiB at level 1 and enables compression only when ratio &lt; 0.80 and CPU beats link speed.
+          </p>
+        </div>
+        <SegmentedToggle
+          value={settings.compression}
+          ariaLabel="Compression mode"
+          options={[
+            { value: "auto", label: "Auto" },
+            { value: "off", label: "Off" },
+            { value: "on", label: "On" },
+          ]}
+          onchange={(v) => onUpdateSettings({ compression: v as "auto" | "off" | "on" })}
+        />
+      </div>
+
+      <div class="mb-settings-group">
+        <div>
+          <div style="font-weight:500;font-size:14px;">Allow STUN (router NAT)</div>
+          <p style="margin:4px 0 0;font-size:12px;color:var(--ink-2);line-height:1.45;">
+            Off by default. Allows <code>srflx</code> NAT hairpinning; badges show "Router NAT path" instead of "Verified on your network". Never uses TURN.
+          </p>
+        </div>
+        <ToggleSwitch
+          checked={settings.allowStun}
+          label="Allow STUN"
+          onchange={(next) => onUpdateSettings({ allowStun: next })}
+        />
+      </div>
+    </section>
+
+    <section class="mb-settings-card surface-card" aria-label="Storage and Browser Capabilities">
+      <div class="mb-settings-head">
+        <div class="se-icon-chip" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="5" rx="9" ry="3" />
+            <path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5" />
+            <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3" />
+          </svg>
+        </div>
+        <div>
+          <h2 style="margin:0;font-size:18px;font-weight:600;">Storage &amp; Capabilities</h2>
+          <p style="margin:2px 0 0;font-size:12px;color:var(--ink-2);">IndexedDB, OPFS, and browser features</p>
+        </div>
+      </div>
+
+      <div class="mb-storage-box">
+        <div style="font-weight:500;font-size:14px;">Browser storage &amp; cache</div>
+        <p class="tabular" style="margin:0;font-size:13px;color:var(--ink-2);">
+          {#if storageUsage}
+            Using {formatBytes(storageUsage.used)} of {formatBytes(storageUsage.quota)} available quota.
+          {:else}
+            IndexedDB &amp; OPFS storage active locally.
+          {/if}
+        </p>
+        {#if cacheStatusMsg}
+          <p style="margin:0;font-size:12px;font-weight:500;">{cacheStatusMsg}</p>
+        {/if}
+        <div class="mb-storage-cta">
+          <NeumorphicButton variant="secondary" onclick={() => void clearCachedData()}>
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6" />
+              <path d="M14 11v6" />
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+            </svg>
+            Clear cache
+          </NeumorphicButton>
+        </div>
+      </div>
+
+      <div class="mb-settings-group">
+        <h3 style="margin:0;font-size:16px;font-weight:600;">Capability Matrix</h3>
+        <div class="mb-cap-list">
+          {#each capabilityRows as row (row.id)}
+            <div class="mb-cap-item">
+              <span class="mb-cap-item-label">{row.label}</span>
+              <span class="mb-cap-item-val">{row.detectedText}</span>
+            </div>
+          {/each}
+        </div>
+      </div>
+
+      <div class="mb-settings-links">
+        <a href="/lab" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/lab"); }}>Speed Lab</a>
+        <a href="/how-it-works" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/how-it-works"); }}>How we get the speed</a>
+        <a href="/help" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/help"); }}>Help</a>
+        <a href="/privacy" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/privacy"); }}>Privacy</a>
+        <a href="/terms" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/terms"); }}>Terms</a>
+      </div>
+    </section>
+  </div>
+{:else if route === "help"}
+  <div class="mb-subpage-stack">
+    <section class="mb-hero hero-block" aria-label="Help and Speed Doctor">
+      <div>
+        <span class="mb-hero-kicker">
+          <span class="mb-kicker-dot" aria-hidden="true"></span>
+          Support &amp; Speed Doctor
+        </span>
+      </div>
+
+      <div>
+        <h1 class="mb-page-title">Help &amp; Troubleshooting</h1>
+        <p class="mb-hero-sub" style="margin-top:8px;">
+          Fix Wi&#8209;Fi discovery issues, understand slow radio speeds, and recover interrupted transfers safely.
+        </p>
+      </div>
+
+      <div class="mb-stats-grid" aria-label="Quick start checklist">
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">1 · Network</span>
+          <span class="mb-stat-val">Shared Wi&#8209;Fi</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">2 · Pairing</span>
+          <span class="mb-stat-val">Auto or Code</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">3 · Security</span>
+          <span class="mb-stat-val">4-Word SAS</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">4 · Throughput</span>
+          <span class="mb-stat-val">5 GHz / LAN</span>
+        </div>
+      </div>
+
+      <div class="mb-hero-actions">
+        <NeumorphicButton variant="primary" onclick={() => onNavigate("/lab")}>
+          Open Speed Lab
+        </NeumorphicButton>
+        <NeumorphicButton variant="secondary" onclick={() => onNavigate("/how-it-works")}>
+          How We Get the Speed
+        </NeumorphicButton>
+      </div>
+    </section>
+
+    <section aria-labelledby="mb-help-workflow-heading">
+      <div class="mb-section-head">
+        <span class="mb-section-eyebrow">Workflow</span>
+        <h2 id="mb-help-workflow-heading" class="mb-section-title">Three Steps to Transfer</h2>
+      </div>
+
+      <div class="mb-device-list">
+        <article class="mb-guide-card surface-card">
+          <div class="mb-guide-head">
+            <span class="mb-step-chip tabular" aria-hidden="true">01</span>
+            <h3 style="margin:0;font-size:16px;font-weight:600;">Discover or Join with Code</h3>
+          </div>
+          <p class="mb-guide-body">
+            Open ShareEngine on both devices on the same Wi&#8209;Fi. On isolated guest networks, generate a 5-minute <strong>6-digit room code</strong> or scan the QR card on Send.
+          </p>
+        </article>
+
+        <article class="mb-guide-card surface-card">
+          <div class="mb-guide-head">
+            <span class="mb-step-chip tabular" aria-hidden="true">02</span>
+            <h3 style="margin:0;font-size:16px;font-weight:600;">Pick Files, Folders or Text</h3>
+          </div>
+          <p class="mb-guide-body">
+            Tap any nearby peer card to open the bottom sheet and pick files, folders, clipboard links, or text. Small files pack into 8 MiB streams automatically.
+          </p>
+        </article>
+
+        <article class="mb-guide-card surface-card">
+          <div class="mb-guide-head">
+            <span class="mb-step-chip tabular" aria-hidden="true">03</span>
+            <h3 style="margin:0;font-size:16px;font-weight:600;">Verify SAS &amp; Resume Safely</h3>
+          </div>
+          <p class="mb-guide-body">
+            Nothing writes before clicking Accept. Every 4 MiB block is <code>BLAKE3</code>-verified before saving, and dropped sessions save a local resume bitmap.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="mb-help-fixes-heading">
+      <div class="mb-section-head">
+        <span class="mb-section-eyebrow">Speed Doctor Fixes</span>
+        <h2 id="mb-help-fixes-heading" class="mb-section-title">Common Network Issues</h2>
+      </div>
+
+      <div class="mb-device-list">
+        <article class="mb-guide-card surface-card">
+          <h3 style="margin:0;font-size:16px;font-weight:600;">Devices don’t appear within 3 s</h3>
+          <p class="mb-guide-body">
+            Your Wi&#8209;Fi router or guest SSID likely enables <strong>AP / Client Isolation</strong> or blocks local discovery. Switch both devices to main Wi&#8209;Fi or pair via 6-digit code.
+          </p>
+        </article>
+
+        <article class="mb-guide-card surface-card">
+          <h3 style="margin:0;font-size:16px;font-weight:600;">“Devices are not on the same local network”</h3>
+          <p class="mb-guide-body">
+            Non-host relays are blocked by design. Turn off VPNs or mobile hotspots so both peers share a local subnet. Allow STUN in Settings only if router NAT hairpinning is needed.
+          </p>
+        </article>
+
+        <article class="mb-guide-card surface-card">
+          <h3 style="margin:0;font-size:16px;font-weight:600;">Mobile speed feels low</h3>
+          <p class="mb-guide-body">
+            Move closer to the router and switch from 2.4 GHz to 5 GHz / 6 GHz. Keep this tab open and the phone screen awake — backgrounding pauses transfers.
+          </p>
+        </article>
+
+        <article class="mb-guide-card surface-card">
+          <h3 style="margin:0;font-size:16px;font-weight:600;">Firefox / Safari saving space</h3>
+          <p class="mb-guide-body">
+            Mobile Safari and Firefox stage aligned 4 MiB blocks into browser OPFS before triggering download, so keep temporary storage space available for large files.
+          </p>
+        </article>
+      </div>
+    </section>
+  </div>
+{:else if route === "how-it-works"}
+  <div class="mb-subpage-stack">
+    <section class="mb-hero hero-block" aria-label="Measured Engineering Benchmarks">
+      <div>
+        <span class="mb-hero-kicker">
+          <span class="mb-kicker-dot" aria-hidden="true"></span>
+          Engineering &amp; Benchmarks
+        </span>
+      </div>
+
+      <div>
+        <h1 class="mb-page-title">How We Get the Speed</h1>
+        <p class="mb-hero-sub" style="margin-top:8px;">
+          Measured from <code>bench/results/</code> ({MEASURED_BENCHMARKS.environmentLabel}). Real Wi&#8209;Fi speed is always measured live per link.
+        </p>
+      </div>
+
+      <div class="mb-stats-grid" aria-label="Loopback benchmark baselines">
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">WebRTC 2× Peak</span>
+          <span class="mb-stat-val tabular">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">OPFS 4 MiB</span>
+          <span class="mb-stat-val tabular">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Turbo Framed</span>
+          <span class="mb-stat-val tabular">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Signaling Load</span>
+          <span class="mb-stat-val tabular">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span>
+        </div>
+      </div>
+
+      <div class="mb-hero-actions">
+        <NeumorphicButton variant="primary" onclick={() => onNavigate("/lab")}>
+          Open Speed Lab
+        </NeumorphicButton>
+        <NeumorphicButton variant="secondary" onclick={() => onNavigate("/help")}>
+          Help &amp; Fixes
+        </NeumorphicButton>
+      </div>
+    </section>
+
+    <div class="mb-device-list">
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">01</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">Parallel WebRTC PeerConnections</h2>
+        </div>
+        <p class="mb-guide-body">
+          One PeerConnection stalls around <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackSinglePcMbPerS.toFixed(1)} MB/s</span> due to shared SCTP windows. Running 2 parallel connections inside a Web Worker hit <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span> peak (<span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackSustainedMbPerS.toFixed(1)} MB/s</span> sustained) with strict <code>host/host</code> checks.
+        </p>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">02</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">4 MiB Blocks &amp; Credit Window</h2>
+        </div>
+        <p class="mb-guide-body">
+          In OPFS disk tests, 64 KiB random writes measured <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.opfs64KibOooMbPerS.toFixed(1)} MB/s</span> vs <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span> for aligned 4 MiB blocks (<span class="tabular">{MEASURED_BENCHMARKS.fileSliceBlake34MibMbPerS.toFixed(1)} MB/s</span> read + WASM BLAKE3), bounded by a 64 MiB receiver credit window.
+        </p>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">03</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">Signaling &amp; Desktop Turbo Agent</h2>
+        </div>
+        <p class="mb-guide-body">
+          Rust signaling scales to <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span> concurrent sockets (<span class="tabular">{MEASURED_BENCHMARKS.signalP50ConnectMs.toFixed(1)} ms</span> p50). Desktop <code>shareengine-turbo</code> sustained <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span> framed and <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS.toFixed(1)} MB/s</span> disk+BLAKE3.
+        </p>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">04</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">Binary Framing &amp; Physical Links</h2>
+        </div>
+        <p class="mb-guide-body">
+          24-byte little-endian frames (<code>0x53</code> magic) skip JSON overhead over unordered channels with adaptive zstd sampling. Two-device real Wi&#8209;Fi hardware results: <span class="mb-guide-metric">{MEASURED_BENCHMARKS.lanStatusLabel}</span>.
+        </p>
+      </article>
     </div>
-  {:else if route === "help"}
-    <h1 style="margin:0;font-size:24px;font-weight:500;">How We Get the Speed</h1>
-    <p style="margin:0;color:var(--ink-2);font-size:14px;">
-      Measured from <code>bench/results/</code> ({MEASURED_BENCHMARKS.environmentLabel}). Real Wi&#8209;Fi speed is measured live per transfer.
-    </p>
-    <div style="display:flex;flex-direction:column;gap:10px;">
-      <div style="padding:12px 14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);">
-        <strong>Parallel WebRTC Channels</strong>
-        <p style="margin:4px 0 0;color:var(--ink-2);font-size:13px;">
-          2 parallel PeerConnections reached <span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span> loopback vs <span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackSinglePcMbPerS.toFixed(1)} MB/s</span> on 1 PeerConnection, verified <code>host/host</code>.
+  </div>
+{:else if route === "privacy"}
+  <div class="mb-subpage-stack">
+    <section class="mb-hero hero-block" aria-label="Privacy Overview">
+      <div>
+        <span class="mb-hero-kicker">
+          <span class="mb-kicker-dot" aria-hidden="true"></span>
+          Zero Data Harvesting
+        </span>
+      </div>
+
+      <div>
+        <h1 class="mb-page-title">Privacy Policy</h1>
+        <p class="mb-hero-sub" style="margin-top:8px;">
+          No accounts, no tracking cookies, and zero file storage on any server. Transfers flow directly across your LAN.
         </p>
       </div>
-      <div style="padding:12px 14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);">
-        <strong>4 MiB Aligned Writes & BLAKE3</strong>
-        <p style="margin:4px 0 0;color:var(--ink-2);font-size:13px;">
-          4 MiB OPFS writes measured <span class="tabular">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span> vs <span class="tabular">{MEASURED_BENCHMARKS.opfs64KibOooMbPerS.toFixed(1)} MB/s</span> for 64 KiB writes, with 64 MiB credit flow control.
-        </p>
+
+      <div class="mb-stats-grid" aria-label="Privacy metrics">
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Server File Bytes</span>
+          <span class="mb-stat-val tabular">0 bytes</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">User Accounts</span>
+          <span class="mb-stat-val">None</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Tracking Cookies</span>
+          <span class="mb-stat-val">Zero</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">IP Logs Stored</span>
+          <span class="mb-stat-val">None</span>
+        </div>
       </div>
-      <div style="padding:12px 14px;border-radius:var(--r-md);border:1px solid var(--hairline);box-shadow:var(--shadow-in);">
-        <strong>Signaling & Turbo Headroom</strong>
-        <p style="margin:4px 0 0;color:var(--ink-2);font-size:13px;">
-          Signaling tested to <span class="tabular">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span> concurrent sockets (<span class="tabular">{MEASURED_BENCHMARKS.signalP50ConnectMs.toFixed(1)} ms</span> p50). Desktop Turbo loopback hit <span class="tabular">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span> raw (<span class="tabular">{MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS.toFixed(1)} MB/s</span> disk+BLAKE3).
+    </section>
+
+    <div class="mb-device-list">
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">01</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">Direct LAN Path Only</h2>
+        </div>
+        <p class="mb-guide-body">
+          Files, folders, and clipboard snippets travel straight peer-to-peer over DTLS or TLS 1.3. ShareEngine enforces strict <code>host / host</code> candidate pairs and includes zero TURN relays.
         </p>
-      </div>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">02</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">Ephemeral HMAC Room Digests</h2>
+        </div>
+        <p class="mb-guide-body">
+          The signaling server hashes IP addresses in memory with <code>HMAC-SHA256</code> strictly to introduce devices on the same Wi&#8209;Fi or 6-digit code room, discarding state when sockets close.
+        </p>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">03</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">On-Device IndexedDB Keystore</h2>
+        </div>
+        <p class="mb-guide-body">
+          Device keys (<code>Ed25519</code> / <code>P-256</code>), paired devices, transfer history, and resume block bitmaps stay locally in IndexedDB and OPFS until you clear them in History or Settings.
+        </p>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">04</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">Strict Browser Security Policy</h2>
+        </div>
+        <p class="mb-guide-body">
+          Enforces <code>COOP/COEP</code>, <code>Referrer-Policy: no-referrer</code>, strict CSP (<code>frame-ancestors 'none'</code>), and zero third-party analytics or ads.
+        </p>
+      </article>
     </div>
-    <NeumorphicButton variant="secondary" onclick={() => onNavigate("/lab")}>
-      Open Speed Lab
-    </NeumorphicButton>
-  {:else if route === "privacy"}
-    <h1 style="margin:0;font-size:24px;font-weight:500;">Privacy</h1>
-    <p style="margin:0;color:var(--ink-2);font-size:14px;">
-      No accounts, no cookies, no server-side file storage, snippets, or IP logs.
-    </p>
-  {:else}
-    <h1 style="margin:0;font-size:24px;font-weight:500;">ShareEngine</h1>
-    <p style="margin:0;color:var(--ink-2);font-size:14px;">
-      Local-only peer-to-peer file transfers.
-    </p>
-  {/if}
-</section>
+  </div>
+{:else if route === "terms"}
+  <div class="mb-subpage-stack">
+    <section class="mb-hero hero-block" aria-label="Terms Overview">
+      <div>
+        <span class="mb-hero-kicker">
+          <span class="mb-kicker-dot" aria-hidden="true"></span>
+          Usage Guidelines
+        </span>
+      </div>
+
+      <div>
+        <h1 class="mb-page-title">Terms of Use</h1>
+        <p class="mb-hero-sub" style="margin-top:8px;">
+          Provided as-is for local-network transfers. Inspect incoming manifests, verify peers via SAS, and never auto-trust strangers.
+        </p>
+      </div>
+
+      <div class="mb-stats-grid" aria-label="Safety summary">
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Incoming Files</span>
+          <span class="mb-stat-val">Consent First</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Filenames</span>
+          <span class="mb-stat-val">Sanitised Paths</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Execution</span>
+          <span class="mb-stat-val">Never Auto-Run</span>
+        </div>
+        <div class="mb-stat-cell">
+          <span class="mb-stat-label">Integrity</span>
+          <span class="mb-stat-val">4 MiB BLAKE3</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="mb-device-list">
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">01</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">Lawful LAN Transfers</h2>
+        </div>
+        <p class="mb-guide-body">
+          Only transfer files, folders, and links you own or have permission to share on networks you control. Do not flood peers or send harmful payloads.
+        </p>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">02</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">Peer &amp; SAS Verification</h2>
+        </div>
+        <p class="mb-guide-body">
+          Compare the 4-word Short Authentication String across both devices before pairing or enabling Always-accept, and block unwanted senders from Devices.
+        </p>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">03</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">Safe Storage &amp; Links</h2>
+        </div>
+        <p class="mb-guide-body">
+          Filenames strip <code>..</code>, drive prefixes, control characters, and reserved OS names; non-<code>http(s)://</code> URLs stay plain text and received files never auto-open.
+        </p>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">04</span>
+          <h2 style="margin:0;font-size:17px;font-weight:600;">As-Is Provision &amp; Limits</h2>
+        </div>
+        <p class="mb-guide-body">
+          Provided without warranty or SLA. Verify important transfers show <code>BLAKE3 verified</code> before removing original source copies.
+        </p>
+      </article>
+    </div>
+  </div>
+{:else}
+  <div class="mb-subpage-stack">
+    <section class="mb-surface-card surface-card">
+      <h1 class="mb-page-title">ShareEngine</h1>
+      <p style="margin:0;color:var(--ink-2);font-size:14px;">
+        Local-only peer-to-peer file transfers.
+      </p>
+    </section>
+  </div>
+{/if}

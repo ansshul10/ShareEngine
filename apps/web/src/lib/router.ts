@@ -6,6 +6,7 @@ export type RouteName =
   | "settings"
   | "join"
   | "help"
+  | "how-it-works"
   | "privacy"
   | "terms";
 
@@ -22,7 +23,8 @@ export function parseRoute(pathname: string): ParsedRoute {
   if (clean === "/history") return { name: "history", path: "/history" };
   if (clean === "/lab") return { name: "lab", path: "/lab" };
   if (clean === "/settings") return { name: "settings", path: "/settings" };
-  if (clean === "/help" || clean === "/how-it-works") return { name: "help", path: clean };
+  if (clean === "/help") return { name: "help", path: "/help" };
+  if (clean === "/how-it-works") return { name: "how-it-works", path: "/how-it-works" };
   if (clean === "/privacy") return { name: "privacy", path: "/privacy" };
   if (clean === "/terms") return { name: "terms", path: "/terms" };
   const joinMatch = clean.match(/^\/j\/(\d{6})$/);
