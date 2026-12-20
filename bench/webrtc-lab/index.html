@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ShareEngine — WebRTC Matrix Lab</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 24px; background: #111; color: #f5f4eb; }
+      button { padding: 10px 18px; border-radius: 9999px; border: 1px solid #444; cursor: pointer; font-weight: 600; }
+      button.primary { background: #f86939; color: #111; border-color: #f86939; }
+      button.secondary { background: #222; color: #f5f4eb; }
+      .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 16px 0; }
+      table { width: 100%; border-collapse: collapse; margin-top: 16px; font-variant-numeric: tabular-nums; }
+      th, td { border-bottom: 1px solid #333; padding: 6px 8px; text-align: left; font-size: 13px; }
+      pre { background: #1a1a1a; padding: 12px; border-radius: 12px; max-height: 220px; overflow: auto; }
+    </style>
+  </head>
+  <body>
+    <h1>ShareEngine Phase 0 — WebRTC DataChannel Matrix Lab</h1>
+    <p id="status">Initializing...</p>
+    <div class="row">
+      <label>Role: <strong id="role-label">auto</strong></label>
+      <label>Room: <input id="room-input" value="lab" /></label>
+      <label>Target Duration (ms): <input id="duration-input" type="number" value="2000" min="500" max="15000" step="500" /></label>
+      <label>Target Bytes (MiB): <input id="bytes-input" type="number" value="192" min="16" max="2048" step="16" /></label>
+      <button id="btn-sender" class="primary">Start Matrix as Sender</button>
+      <button id="btn-receiver" class="secondary">Join as Receiver</button>
+    </div>
+    <pre id="log"></pre>
+    <table>
+      <thead>
+        <tr>
+          <th>N</th>
+          <th>C</th>
+          <th>Chunk (KiB)</th>
+          <th>Ordered</th>
+          <th>Buffer (Lo/Hi)</th>
+          <th>Mode</th>
+          <th>Connect (ms)</th>
+          <th>Host/Host</th>
+          <th>MaxMsg</th>
+          <th>MB/s</th>
+          <th>Mbps</th>
+        </tr>
+      </thead>
+      <tbody id="results-body"></tbody>
+    </table>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
+

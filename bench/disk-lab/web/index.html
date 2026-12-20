@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ShareEngine — Browser Disk Lab</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 24px; background: #111; color: #f5f4eb; }
+      button { padding: 10px 16px; border-radius: 9999px; border: 1px solid #444; cursor: pointer; font-weight: 600; }
+      button.primary { background: #f86939; color: #111; border-color: #f86939; }
+      button.secondary { background: #222; color: #f5f4eb; }
+      table { width: 100%; border-collapse: collapse; margin-top: 16px; font-variant-numeric: tabular-nums; }
+      th, td { border-bottom: 1px solid #333; padding: 8px; text-align: left; font-size: 14px; }
+      .controls { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 16px 0; }
+      pre { background: #1a1a1a; padding: 12px; border-radius: 12px; overflow: auto; }
+    </style>
+  </head>
+  <body>
+    <h1>ShareEngine Phase 0 — Browser Disk Lab</h1>
+    <p id="env-status">Checking browser capabilities...</p>
+    <div class="controls">
+      <label>
+        Payload (MiB):
+        <input id="bytes-mib" type="number" value="256" min="32" max="2048" step="32" />
+      </label>
+      <button id="run-opfs" class="primary">Run OPFS + BLAKE3 Suite</button>
+      <button id="run-fsa" class="secondary">Run FSA vs OPFS (Pick File)</button>
+    </div>
+    <pre id="log"></pre>
+    <table>
+      <thead>
+        <tr>
+          <th>Backend</th>
+          <th>Operation</th>
+          <th>Pattern</th>
+          <th>Write Size</th>
+          <th>Write MB/s (pre-flush)</th>
+          <th>Effective MB/s (with flush/close)</th>
+        </tr>
+      </thead>
+      <tbody id="results-body"></tbody>
+    </table>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
+

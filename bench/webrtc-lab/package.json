@@ -1,0 +1,16 @@
+{
+  "name": "@shareengine/webrtc-lab",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 4173",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json",
+    "bench:loopback": "node scripts/run-loopback.mjs"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0"
+  }
+}
+

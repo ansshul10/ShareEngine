@@ -1,0 +1,65 @@
+export const FRAME_MAGIC = 0x53;
+export const FRAME_VERSION = 1;
+export const FRAME_HEADER_LEN = 24;
+
+export const FrameType = {
+  Data: 0x01,
+  DataZstd: 0x02,
+} as const;
+
+export type FrameTypeValue = (typeof FrameType)[keyof typeof FrameType];
+
+export interface FrameHeader {
+  frameType: FrameTypeValue;
+  flags: number;
+  transferId: number;
+  fileIndex: number;
+  offset: bigint;
+  payloadLen: number;
+}
+
+export function encodeFrameHeaderInto(
+  dst: Uint8Array,
+  hdr: FrameHeader,
+): void {
+  if (dst.byteLength < FRAME_HEADER_LEN) {
+    throw new RangeError(`Expected at least ${FRAME_HEADER_LEN} bytes, got ${dst.byteLength}`);
+  }
+  const view = new DataView(dst.buffer, dst.byteOffset, FRAME_HEADER_LEN);
+  view.setUint8(0, FRAME_MAGIC);
+  view.setUint8(1, FRAME_VERSION);
+  view.setUint8(2, hdr.frameType);
+  view.setUint8(3, hdr.flags & 0xff);
+  view.setUint32(4, hdr.transferId >>> 0, true);
+  view.setUint32(8, hdr.fileIndex >>> 0, true);
+  view.setBigUint64(12, hdr.offset, true);
+  view.setUint32(20, hdr.payloadLen >>> 0, true);
+}
+
+export function decodeFrameHeader(src: Uint8Array): FrameHeader {
+  if (src.byteLength < FRAME_HEADER_LEN) {
+    throw new RangeError(`Expected at least ${FRAME_HEADER_LEN} bytes, got ${src.byteLength}`);
+  }
+  const view = new DataView(src.buffer, src.byteOffset, FRAME_HEADER_LEN);
+  const magic = view.getUint8(0);
+  if (magic !== FRAME_MAGIC) {
+    throw new Error(`Invalid magic byte: 0x${magic.toString(16)}`);
+  }
+  const version = view.getUint8(1);
+  if (version !== FRAME_VERSION) {
+    throw new Error(`Unsupported version: ${version}`);
+  }
+  const frameType = view.getUint8(2);
+  if (frameType !== FrameType.Data && frameType !== FrameType.DataZstd) {
+    throw new Error(`Unsupported frame type: 0x${frameType.toString(16)}`);
+  }
+  return {
+    frameType,
+    flags: view.getUint8(3),
+    transferId: view.getUint32(4, true),
+    fileIndex: view.getUint32(8, true),
+    offset: view.getBigUint64(12, true),
+    payloadLen: view.getUint32(20, true),
+  };
+}
+
