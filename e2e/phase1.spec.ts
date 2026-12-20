@@ -239,7 +239,7 @@ test("captures Desktop (1440x900) and Mobile (390x844) screenshots in dark and l
   await dtPage.waitForTimeout(400);
   await dtPage.screenshot({ path: path.join(screenshotsDir, "desktop-dark-1440x900.png"), fullPage: true });
 
-  await dtPage.getByRole("switch", { name: /Theme:/ }).click();
+  await dtPage.getByRole("button", { name: "Light theme" }).click();
   await expect(dtPage.locator("html")).toHaveAttribute("data-theme", "light");
   await dtPage.waitForTimeout(250);
   await dtPage.screenshot({ path: path.join(screenshotsDir, "desktop-light-1440x900.png"), fullPage: true });
@@ -254,7 +254,7 @@ test("captures Desktop (1440x900) and Mobile (390x844) screenshots in dark and l
   await mbPage.waitForTimeout(400);
   await mbPage.screenshot({ path: path.join(screenshotsDir, "mobile-dark-390x844.png"), fullPage: true });
 
-  await mbPage.getByRole("button", { name: "Switch theme" }).click();
+  await mbPage.getByRole("button", { name: "Light theme" }).click();
   await expect(mbPage.locator("html")).toHaveAttribute("data-theme", "light");
   await mbPage.waitForTimeout(250);
   await mbPage.screenshot({ path: path.join(screenshotsDir, "mobile-light-390x844.png"), fullPage: true });

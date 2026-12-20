@@ -392,7 +392,7 @@ test("persists searchable IndexedDB history, renders Settings Capability Matrix,
     await sender.reload();
     await sender.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "History" }).click();
     await expect(sender.getByText("history-check.dat")).toBeVisible();
-    await expect(sender.getByText("BLAKE3 verified")).toBeVisible();
+    await expect(sender.getByText("BLAKE3 verified", { exact: true })).toBeVisible();
 
     const hasLegacyLs = await sender.evaluate(() => localStorage.getItem("se_history") !== null);
     expect(hasLegacyLs).toBe(false);
@@ -430,7 +430,7 @@ test("captures Phase 3 Desktop and Mobile view screenshots in dark and light the
   await dtPage.waitForTimeout(300);
   await dtPage.screenshot({ path: path.join(screenshotsDir, "desktop-dark-devices-1440x900.png"), fullPage: true });
 
-  await dtPage.getByRole("switch", { name: /Theme:/ }).click();
+  await dtPage.getByRole("button", { name: "Light theme" }).click();
   await expect(dtPage.locator("html")).toHaveAttribute("data-theme", "light");
   await dtPage.getByRole("button", { name: "Settings" }).click();
   await expect(dtPage.getByRole("heading", { name: "Browser Capability Matrix" })).toBeVisible();
@@ -447,7 +447,7 @@ test("captures Phase 3 Desktop and Mobile view screenshots in dark and light the
   await mbPage.waitForTimeout(300);
   await mbPage.screenshot({ path: path.join(screenshotsDir, "mobile-dark-devices-390x844.png"), fullPage: true });
 
-  await mbPage.getByRole("button", { name: "Switch theme" }).click();
+  await mbPage.getByRole("button", { name: "Light theme" }).click();
   await expect(mbPage.locator("html")).toHaveAttribute("data-theme", "light");
   await mbPage.getByRole("navigation", { name: "Mobile navigation" }).getByRole("button", { name: "History" }).click();
   await expect(mbPage.getByRole("heading", { name: /History/ })).toBeVisible();

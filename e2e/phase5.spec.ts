@@ -79,10 +79,10 @@ test("renders How We Get the Speed explainer and polished Speed Lab across Deskt
     await dtPage.goto(`${ORIGIN}/?signal=ws://127.0.0.1:${SIGNAL_PORT}/ws`);
     await dtPage.getByRole("button", { name: "How it works" }).click();
     await expect(dtPage.getByRole("heading", { name: "How We Get the Speed" })).toBeVisible();
-    await expect(dtPage.getByText("32.0 MB/s")).toBeVisible();
-    await expect(dtPage.getByText("673.9 MB/s")).toBeVisible();
-    await expect(dtPage.getByText("3575.9 MB/s")).toBeVisible();
-    await expect(dtPage.getByText(/5,000/)).toBeVisible();
+    await expect(dtPage.getByText("32.0 MB/s").first()).toBeVisible();
+    await expect(dtPage.getByText("673.9 MB/s").first()).toBeVisible();
+    await expect(dtPage.getByText("3575.9 MB/s").first()).toBeVisible();
+    await expect(dtPage.getByText(/5,000/).first()).toBeVisible();
 
     await dtPage.screenshot({
       path: path.join(screenshotsDir, "desktop-dark-speed-1440x900.png"),
@@ -102,7 +102,7 @@ test("renders How We Get the Speed explainer and polished Speed Lab across Deskt
     // Return to explainer and capture Light theme
     await dtPage.getByRole("button", { name: "How we get the speed", exact: true }).click();
     await expect(dtPage.getByRole("heading", { name: "How We Get the Speed" })).toBeVisible();
-    await dtPage.locator(".dt-theme-switch").click();
+    await dtPage.getByRole("button", { name: "Light theme" }).click();
     await expect(dtPage.locator("html")).toHaveAttribute("data-theme", "light");
     await dtPage.screenshot({
       path: path.join(screenshotsDir, "desktop-light-speed-1440x900.png"),
@@ -113,13 +113,13 @@ test("renders How We Get the Speed explainer and polished Speed Lab across Deskt
     const mbPage = await mbCtx.newPage();
     await mbPage.goto(`${ORIGIN}/how-it-works?signal=ws://127.0.0.1:${SIGNAL_PORT}/ws`);
     await expect(mbPage.getByRole("heading", { name: "How We Get the Speed" })).toBeVisible();
-    await expect(mbPage.getByText("32.0 MB/s")).toBeVisible();
+    await expect(mbPage.getByText("32.0 MB/s").first()).toBeVisible();
     await mbPage.screenshot({
       path: path.join(screenshotsDir, "mobile-dark-speed-390x844.png"),
       fullPage: true,
     });
 
-    await mbPage.getByRole("button", { name: "Switch theme" }).click();
+    await mbPage.getByRole("button", { name: "Light theme" }).click();
     await expect(mbPage.locator("html")).toHaveAttribute("data-theme", "light");
     await mbPage.screenshot({
       path: path.join(screenshotsDir, "mobile-light-speed-390x844.png"),
