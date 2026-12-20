@@ -122,6 +122,40 @@ pub struct TransferFileMeta {
     pub mime: String,
 }
 
+/// Deterministic file/bundle fingerprint used to match resumable transfers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TransferFingerprint {
+    pub name: String,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    pub mtime_ms: f64,
+    pub first_block_hash: String,
+    pub last_block_hash: String,
+}
+
+/// Compact summary included inside `transferOffer` (stays well below 8 KiB signal limit).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/web/src/lib/proto/")]
+pub struct TransferManifestSummary {
+    pub is_folder: bool,
+    pub root_name: String,
+    pub entry_count: u32,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    pub block_size: u32,
+    pub total_blocks: u32,
+    pub pack_count: u32,
+    pub small_file_count: u32,
+    pub preview_names: Vec<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fingerprint: Option<TransferFingerprint>,
+}
+
 /// Opaque browser-to-browser signaling payloads relayed untouched by `apps/signal`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -133,13 +167,37 @@ pub enum PeerSignalPayload {
         file: TransferFileMeta,
         peer_connections: u8,
         chunk_bytes: u32,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        manifest: Option<Box<TransferManifestSummary>>,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        resume_of_transfer_id: Option<u32>,
     },
     #[serde(rename_all = "camelCase")]
-    TransferAccept { transfer_id: u32 },
+    TransferAccept {
+        transfer_id: u32,
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        max_peer_connections: Option<u8>,
+    },
     #[serde(rename_all = "camelCase")]
     TransferDecline { transfer_id: u32 },
     #[serde(rename_all = "camelCase")]
     TransferCancel { transfer_id: u32 },
+    #[serde(rename_all = "camelCase")]
+    ProbeOffer {
+        probe_id: u32,
+        max_peer_connections: u8,
+        duration_ms: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    ProbeAccept { probe_id: u32 },
+    #[serde(rename_all = "camelCase")]
+    ProbeDecline { probe_id: u32 },
     #[serde(rename_all = "camelCase")]
     RtcOffer {
         transfer_id: u32,
@@ -212,6 +270,8 @@ mod tests {
         ClientMessage::export_all().expect("export ClientMessage");
         ServerMessage::export_all().expect("export ServerMessage");
         TransferFileMeta::export_all().expect("export TransferFileMeta");
+        TransferFingerprint::export_all().expect("export TransferFingerprint");
+        TransferManifestSummary::export_all().expect("export TransferManifestSummary");
         PeerSignalPayload::export_all().expect("export PeerSignalPayload");
     }
 }

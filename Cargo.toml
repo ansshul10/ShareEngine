@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/se-core",
     "crates/se-proto",
+    "crates/se-wasm",
     "apps/signal",
     "bench/quic-lab",
     "bench/disk-lab/native",
