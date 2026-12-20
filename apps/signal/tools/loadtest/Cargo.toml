@@ -1,0 +1,20 @@
+[package]
+name = "signal-loadtest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+ipnet.workspace = true
+se-proto = { path = "../../../../crates/se-proto" }
+serde.workspace = true
+serde_json.workspace = true
+signal = { path = "../.." }
+tokio.workspace = true
+tokio-tungstenite = "0.26"
+tracing-subscriber.workspace = true
+

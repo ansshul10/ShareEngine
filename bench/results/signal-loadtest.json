@@ -1,0 +1,25 @@
+{
+  "os": "windows",
+  "arch": "x86_64",
+  "mode": "in-process",
+  "targetConnections": 5000,
+  "connectedSockets": 5000,
+  "failedConnections": 0,
+  "peakActiveConnections": 5000,
+  "serverRelayedMessages": 10000,
+  "rateLimitedMessages": 0,
+  "clientMessagesSent": 15000,
+  "clientMessagesReceived": 37541,
+  "connectLatencyMs": {
+    "p50": 19.130100000000002,
+    "p95": 523.107,
+    "p99": 527.0591999999999,
+    "max": 532.0453
+  },
+  "setupElapsedMs": 13241.4496,
+  "signalElapsedMs": 1515.0366,
+  "totalElapsedMs": 15072.1787,
+  "connectionsPerSec": 377.6021622285222,
+  "messagesPerSec": 3485.9591997804537,
+  "firstError": null
+}

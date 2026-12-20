@@ -2061,6 +2061,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "signal-loadtest"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "futures-util",
+ "ipnet",
+ "se-proto",
+ "serde",
+ "serde_json",
+ "signal",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
