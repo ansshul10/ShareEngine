@@ -128,3 +128,14 @@ Every non-trivial technical choice made where the specification leaves options o
   2. Build lazy slice descriptors (`VirtualPack`, `readPackSlice`) + chunked `64`-entry control manifests (`PackUnpackStream`), verified block-by-block with `BLAKE3` (`4 MiB`), streamed sequentially via `Zip64Writer` onto an OPFS `FileSystemSyncAccessHandle`.
 - **Decision:** Option 2 — zero-buffer streaming packing and ZIP64 archive emission backed by OPFS random-access positional writes.
 - **Consequence:** Memory remains bounded to the `16`-block (`64 MiB`) receiver credit window even across `5,000+` file packs and `1 GB+` transfers, with instant fallback to `showDirectoryPicker()` hierarchical writes where supported.
+
+---
+
+## ADR-0013: Signed DTLS Fingerprints, Canonical SAS Pairing, IndexedDB Stores & Non-Blocking Broadcast Fan-Out
+- **Date:** 2026-12-20
+- **Context:** Phase 3 introduces identity-bound trust (DTLS fingerprint signing, 4-word SAS pairing, trusted device key pinning, device blocking, local history), encrypted text/link snippets, one-to-many broadcast transfers, and full WCAG 2.2 AA accessibility across strict lazy-loaded Desktop/Mobile shells.
+- **Options:**
+  1. Treat SDP signatures as best-effort, persist pairing/history in `localStorage`, and block the broadcast reader on the slowest receiver.
+  2. Enforce fail-closed `Ed25519` (automatic `ECDSA P-256` fallback) DTLS `a=fingerprint:` verification with deterministic canonical 4-word SAS (`sas.ts`), store paired devices (`se_devices_v1`) and transfer history (`se_history_v1`) exclusively in IndexedDB, read/hash each `4 MiB` block once into an `8`-block `BoundedBroadcastRing` that paces producer reads to `fastestCursor + 5` and transparently re-reads evicted blocks from disk for slower receivers, buffer early `expected-block-hash`/`verify-root` worker messages across async OPFS startup, and enforce dialog/sheet focus trapping via Svelte 5 `{@attach attachFocusTrap}`.
+- **Decision:** Option 2 — fail-closed identity/pinning verification, zero `localStorage` metadata persistence, non-blocking broadcast fan-out, pre-init worker hash queuing, and Svelte 5 attachment focus traps.
+- **Consequence:** Tampered signaling offers and key-pin mismatches fail before WebRTC data channels transfer bytes, slow peers never stall faster peers during room broadcasts, early broadcast hashes are never lost during async OPFS handle creation, and `svelte-check` stays warning-free while satisfying WCAG 2.2 AA keyboard navigation.

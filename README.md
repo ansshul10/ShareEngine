@@ -2,7 +2,7 @@
 
 **LAN-only file, folder, text, and link transfer — built to saturate your local network.**
 
-> **Phase 2 Status:** Engine Depth + PWA + Speed Lab complete (`apps/web`, `apps/signal`, `crates/se-core`, `crates/se-proto`, `crates/se-wasm`, `infra/`). Includes `4 MiB` `BLAKE3` WASM block integrity, receiver credit flow control (`16`-block window), folder & `8 MiB` small-file packing with synchronous `showDirectoryPicker` / store-only `ZIP64` OPFS fallback, adaptive `zstd` WASM compression, IndexedDB bitmap resume, `N ∈ {1,2,4,8}` Speed Probe + Link Efficiency % + `/lab` JSON export, full Speed Doctor rules, and PWA manifest/Service Worker (`share_target` & offline shell). All speed claims and defaults are backed by Phase 0 loopback measurements in [bench/results/REPORT.md](bench/results/REPORT.md); LAN hardware tests remain `pending-lan-run` via `pnpm bench:lan`.
+> **Phase 3 Status:** Trust & Daily Use complete (`apps/web`, `apps/signal`, `crates/se-core`, `crates/se-proto`, `crates/se-wasm`, `infra/`). Builds on Phase 1–2 with fail-closed `Ed25519`/`ECDSA P-256` DTLS `a=fingerprint:` signatures, deterministic 4-word SAS pairing, `/devices` trust/auto-accept/pinning/blocking/rate-limiting (`se_devices_v1`), local-only searchable `/history` (`se_history_v1`), 2-tap E2E encrypted text/link/clipboard transfers, non-blocking one-to-many `BoundedBroadcastRing` fan-out, `/settings` live Capability Matrix & storage controls, and WCAG 2.2 AA dialog focus traps. All speed claims and defaults remain backed by Phase 0 loopback measurements in [bench/results/REPORT.md](bench/results/REPORT.md); LAN hardware tests remain `pending-lan-run` via `pnpm bench:lan`.
 
 ---
 
@@ -25,7 +25,7 @@ shareengine/
     disk-lab/              # Native Rust + Browser OPFS/FSA disk & hashing benchmarks
     scripts/               # Single-command LAN coordinator & SVG/REPORT.md generator
     results/               # Saved CSV/JSON benchmark outputs, charts/, and REPORT.md
-  e2e/                     # Playwright E2E tests (phase1 + phase2: 1 GB BLAKE3, resume, folder, 5k files, /lab)
+  e2e/                     # Playwright E2E tests (phase1 + phase2 + phase3: 1 GB BLAKE3, resume, folder, 5k files, SAS/pairing, text, broadcast, /history)
   infra/
     cloudflare/            # Cloudflare Pages _headers, _redirects, wrangler.toml
     oracle/                # Oracle Cloud VM setup.sh, systemd unit, Caddyfile, CF firewall refresh, deploy.sh
