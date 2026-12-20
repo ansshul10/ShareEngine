@@ -1,5 +1,6 @@
 import type { PeerInfo, PeerSignalPayload, TransferFileMeta } from "$lib/proto/index.js";
-import { DEFAULT_CHUNK_SIZE, FRAME_HEADER_LEN, MAX_CHUNK_SIZE } from "./frame.js";
+import { sanitizeFileName } from "./sanitize.js";
+export { sanitizeFileName };
 import { extractSdpFingerprints, signText, verifyText, type DeviceIdentity } from "./identity.js";
 import type { SignalingClient } from "./signaling.js";
 import { diagnoseSpeed } from "$lib/state/speed-doctor.js";
@@ -956,20 +957,7 @@ async function verifyCandidatePairs(
   return { ok: false, badge: null };
 }
 
-export function sanitizeFileName(raw: string): string {
-  // Strip drive prefixes, directory traversal, control chars, and Windows reserved names
-  let clean = raw.replace(/^[a-zA-Z]:/, "").replace(/\\/g, "/");
-  const parts = clean.split("/").filter((s) => s !== "" && s !== "." && s !== "..");
-  clean = parts.at(-1) ?? "received-file";
-  clean = [...clean].filter((ch) => ch.charCodeAt(0) >= 32).join("");
-  clean = clean.replace(/[<>:"/|?*]/g, "_").trim();
-  if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i.test(clean)) {
-    clean = `_${clean}`;
-  }
-  if (!clean) return "received-file";
-  return clean.slice(0, 200);
-}
-
+import { DEFAULT_CHUNK_SIZE, FRAME_HEADER_LEN, MAX_CHUNK_SIZE } from "./frame.js";
 import { peersStore } from "$lib/state/stores.js";
 
 function findKnownPeer(deviceId: string): PeerInfo | undefined {

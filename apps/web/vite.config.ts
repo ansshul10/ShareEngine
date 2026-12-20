@@ -19,6 +19,9 @@ const httpsCfg = loadLocalHttps();
 
 export default defineConfig({
   plugins: [svelte()],
+  worker: {
+    format: "es",
+  },
   resolve: {
     alias: {
       $lib: path.resolve(__dirname, "./src/lib"),
