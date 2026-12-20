@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>ShareEngine Mobile — Native Wi-Fi Direct</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="mob-shell">
+      <header class="mob-topbar">
+        <div class="mob-brand">
+          <svg width="28" height="28" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="18" fill="#F86939" />
+            <path
+              d="M36 13 L18 30.5 H35 Z"
+              fill="#F5F4EB"
+              stroke="#F5F4EB"
+              stroke-width="2"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M28 51 L46 33.5 H29 Z"
+              fill="#F5F4EB"
+              stroke="#F5F4EB"
+              stroke-width="2"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <div>
+            <strong>ShareEngine</strong>
+            <span class="mob-badge-inline">Turbo Native Core</span>
+          </div>
+        </div>
+        <button id="theme-toggle" type="button" class="mob-pill-btn mob-pill-muted">
+          Light
+        </button>
+      </header>
+
+      <main class="mob-main">
+        <section class="mob-hero">
+          <span class="mob-kicker">Wi&#8209;Fi Direct · Multi&#8209;TCP+TLS</span>
+          <h1>WIRE&#8209;SPEED MOBILE TRANSFER.</h1>
+          <p class="mob-sub">
+            Native 4&nbsp;MiB BLAKE3 pipeline powered by <code>crates/se-mobile-core</code>, Android <code>WifiP2pManager</code>, and Apple <code>NWBrowser</code>.
+          </p>
+        </section>
+
+        <section id="tab-send" class="mob-panel" aria-label="Nearby Devices">
+          <div class="mob-row-between">
+            <h2 class="mob-sec-title">Nearby Devices</h2>
+            <button id="btn-discover" type="button" class="mob-pill-btn mob-pill-accent">
+              Scan Direct
+            </button>
+          </div>
+          <div id="peer-list" class="mob-stack"></div>
+        </section>
+
+        <section id="tab-direct" class="mob-panel mob-hidden" aria-label="Wi-Fi Direct Hotspot Handoff">
+          <h2 class="mob-sec-title">Wi&#8209;Fi Direct &amp; QR Handoff</h2>
+          <p class="mob-sub">
+            Create an offline SoftAP / Group Owner session when routers isolate clients, or scan a desktop <code>shareengine://direct</code> QR code.
+          </p>
+          <button id="btn-hotspot" type="button" class="mob-pill-btn mob-pill-accent">
+            Start Group Owner Hotspot
+          </button>
+          <pre id="handoff-out" class="mob-code-box">Not initialized</pre>
+        </section>
+
+        <section id="tab-history" class="mob-panel mob-hidden" aria-label="Mobile Transfer Receipts">
+          <h2 class="mob-sec-title">Verified Receipts</h2>
+          <p class="mob-sub">Root BLAKE3 verification receipts stay local on-device.</p>
+        </section>
+
+        <section id="tab-settings" class="mob-panel mob-hidden" aria-label="Native Core Identity">
+          <h2 class="mob-sec-title">Native Engine Identity</h2>
+          <pre id="identity-out" class="mob-code-box">Loading Tauri runtime…</pre>
+        </section>
+      </main>
+
+      <nav class="mob-tabbar" aria-label="Mobile navigation">
+        <button type="button" class="mob-tab" data-tab="tab-send" aria-current="page">Send</button>
+        <button type="button" class="mob-tab" data-tab="tab-direct">Direct</button>
+        <button type="button" class="mob-tab" data-tab="tab-history">History</button>
+        <button type="button" class="mob-tab" data-tab="tab-settings">Settings</button>
+      </nav>
+    </div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
+

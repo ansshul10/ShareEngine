@@ -1,0 +1,23 @@
+[package]
+name = "shareengine-mobile"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "shareengine_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1.0"
+se-core = { path = "../../../crates/se-core" }
+se-mobile-core = { path = "../../../crates/se-mobile-core" }
+se-proto = { path = "../../../crates/se-proto" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2", features = [] }
+tokio = { version = "1.44", features = ["full"] }
+

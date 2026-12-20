@@ -17,11 +17,13 @@ shareengine/
     se-core/               # Binary framing header, block size constants, BLAKE3 helpers
     se-proto/              # Wire protocol types (serde + ts-rs -> apps/web/src/lib/proto)
     se-wasm/               # Pure-Rust BLAKE3 wasm32-unknown-unknown kernel (no C glue)
+    se-mobile-core/        # Shared Android/iOS Rust transfer core (Multi-TCP+TLS, BLAKE3, mDNS, C FFI)
   apps/
     signal/                # Rust axum/tokio WebSocket signaling server + tools/loadtest
     turbo/                 # Rust Turbo agent (Multi-TCP+TLS/QUIC, mDNS, tray + loopback API, LAN HTTP/HTTPS)
     web/                   # Svelte 5 + Vite + TS PWA (strict Desktop/Mobile split, /lab, /how-it-works, SW)
     extension/             # Manifest V3 browser extension (dist/chrome + dist/firefox)
+    mobile/                # Tauri 2 Mobile + Android Wi-Fi Direct / iOS Network scaffold (see apps/mobile/README.md)
   fuzz/                    # libFuzzer targets + adversarial seed corpus (cargo +nightly fuzz)
   bench/
     webrtc-lab/            # Browser WebRTC DataChannel matrix lab (loopback + LAN HTTPS)

@@ -1,10 +1,11 @@
 [workspace]
 resolver = "2"
-exclude = ["fuzz"]
+exclude = ["fuzz", "apps/mobile/src-tauri"]
 members = [
     "crates/se-core",
     "crates/se-proto",
     "crates/se-wasm",
+    "crates/se-mobile-core",
     "apps/signal",
     "apps/signal/tools/loadtest",
     "apps/turbo",

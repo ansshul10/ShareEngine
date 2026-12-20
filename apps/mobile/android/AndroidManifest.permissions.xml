@@ -1,0 +1,15 @@
+<!-- Merge into generated Android Tauri src-tauri/gen/android/app/src/main/AndroidManifest.xml -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+  <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+  <!-- Android 13+ permission without physical GPS location requirement -->
+  <uses-permission
+      android:name="android.permission.NEARBY_WIFI_DEVICES"
+      android:usesPermissionFlags="neverForLocation" />
+  <!-- Android 12 and earlier requirement for Wi-Fi P2P service discovery -->
+  <uses-permission
+      android:name="android.permission.ACCESS_FINE_LOCATION"
+      android:maxSdkVersion="32" />
+</manifest>
+

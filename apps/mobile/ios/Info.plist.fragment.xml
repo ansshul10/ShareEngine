@@ -1,0 +1,10 @@
+<!-- Merge into generated iOS src-tauri/gen/apple/ShareEngine_iOS/Info.plist -->
+<dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>ShareEngine discovers devices on your Wi-Fi or peer-to-peer link and sends encrypted files directly without cloud relays.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_shareengine._tcp</string>
+  </array>
+</dict>
+

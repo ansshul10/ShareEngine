@@ -59,4 +59,12 @@ export default tseslint.config(
       },
     },
   },
+  {
+    files: ["apps/mobile/ui/**/*.js"],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+      },
+    },
+  },
 );

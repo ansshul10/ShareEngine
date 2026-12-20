@@ -173,3 +173,25 @@ Every non-trivial technical choice made where the specification leaves options o
   2. Default `allowStun` to `true` (never TURN; `host` candidates still win whenever available on standard home Wi-Fi so direct LANs still get `"Verified on your network"` while hotspot/NAT links get `"Router NAT path"`), keep a toggle + clear explanation in Settings, include `allowStun` in `TransferOffer` signaling, show a one-click **"Accept with STUN"** option on Receive when sender has STUN enabled while receiver disabled it, and show a one-click **"Enable STUN & Retry"** recovery CTA on failed connections when disabled.
 - **Decision:** Option 2 — default `allowStun` to `true` with transparent `"Verified on your network"` vs `"Router NAT path"` badges, zero TURN support, and zero-friction recovery prompts whenever a user disables STUN manually.
 - **Consequence:** Hotspot transfers succeed out-of-the-box without silent relay fallback (TURN remains impossible), while strict `host`-only users can still disable STUN in Settings and resolve peer mismatches with one tap without losing synchronous user-gesture file pickers.
+
+---
+
+## ADR-0017: One-Sided Turbo LAN HTTP/HTTPS & Least-Privilege MV3 Extension Bridge
+- **Date:** 2026-12-21
+- **Context:** Phase 6A unlocks 100+ MB/s Mobile ↔ Desktop browser speeds without installing a mobile app by exposing parallel TCP HTTP/HTTPS endpoints (`/lan/v1/*`) on desktop `apps/turbo`. Phase 6B adds a Chrome/Edge/Firefox MV3 extension with zero broad host permissions.
+- **Options:**
+  1. Have the ShareEngine web control plane proxy or escrow TLS private keys for LAN HTTPS certs, and request `<all_urls>` + `tabs` permissions in the MV3 extension.
+  2. Keep private key custody strictly local on the desktop Turbo agent (`mkcert` / user-provided cert or local `--lan-http` mode for LAN/loopback tests + ACME DNS-01 `<ip-dash>.lan.<domain>` pattern), protect LAN transfers with signed 256-bit ephemeral per-transfer bearer tokens, `CORP: cross-origin`, `PNA: true`, and transparent WebRTC fallback; build the MV3 extension strictly with `["activeTab", "contextMenus", "storage"]`, `#se-ext=` URL-fragment local payload handoff (`focus-existing` tab reuse), and explicit tray consent for `chrome-extension://` / `moz-extension://` loopback sessions.
+- **Decision:** Option 2 — zero server key custody, strict capability auth + transparent WebRTC fallback, and least-privilege MV3 permissions (`activeTab`, `contextMenus`, `storage` only).
+- **Consequence:** Browser download from `apps/turbo` measured **371.9 MB/s** (`11.63×` Chromium WebRTC loopback peak of `32.0 MB/s`) with `BLAKE3` verification, unsupported/blocked LAN endpoints degrade seamlessly to `host/host` WebRTC, and Chrome/Firefox MV3 builds ship cleanly in `apps/extension/dist/{chrome,firefox}` without over-broad host permissions.
+
+---
+
+## ADR-0018: Tauri 2 Mobile + Shared `crates/se-mobile-core` (Multi-TCP+TLS, BLAKE3, mDNS)
+- **Date:** 2026-12-21
+- **Context:** Phase 6C establishes ShareEngine's native mobile foundation across Android (Wi-Fi Direct `WifiP2pManager`) and iOS (`Network.framework` `NWBrowser` / `NWListener`), reusing `se-core`, `se-proto`, and `apps/turbo`'s `Multi-TCP+TLS` + `BLAKE3` transfer engine.
+- **Options:**
+  1. Flutter UI + `flutter_rust_bridge` C/Dart glue, rewriting ShareEngine's Mobile UI tokens, sliding bottom dock, and QR/transfer screens in Dart.
+  2. **Tauri 2 Mobile** (`apps/mobile`) wired to a desktop-free Rust library crate (`crates/se-mobile-core`, compiled as `rlib` + `staticlib` + `cdylib` with `ring` crypto) alongside thin Kotlin (`WifiP2pManager`) and Swift (`NWBrowser`/`NWListener`) plugins plus canonical `WIFI:T:WPA;...` + `shareengine://direct` QR handoff.
+- **Decision:** Option 2 — Tauri 2 Mobile + shared `crates/se-mobile-core` Rust crate (with `apps/mobile/src-tauri` kept outside root Cargo default workspace members so headless Linux/Windows CI validates `se-mobile-core` without requiring Android NDK/Xcode SDKs on every CI host).
+- **Consequence:** Mobile UI reuses ShareEngine's exact CSS custom properties (`#111111`, `#F5F4EB`, `#F86939`), `crates/se-mobile-core` shares verbatim framing (`se-core`), protocol DTOs (`se-proto`), canonical SAS derivation, mDNS, and Multi-TCP+TLS + parallel BLAKE3 code, while compiling and passing `cargo clippy` / `cargo test` natively in workspace CI.

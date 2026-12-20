@@ -1900,6 +1900,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "se-mobile-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "libc",
+ "mdns-sd",
+ "rcgen",
+ "rustls",
+ "se-core",
+ "se-proto",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2 0.5.10",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "se-proto"
 version = "0.1.0"
 dependencies = [
