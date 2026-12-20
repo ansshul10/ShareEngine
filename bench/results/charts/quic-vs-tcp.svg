@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="538" viewBox="0 0 820 538">
+<rect width="100%" height="100%" rx="16" fill="#111111" />
+<text x="24" y="30" fill="#F5F4EB" font-size="16" font-weight="700" font-family="system-ui, sans-serif">Native Loopback: QUIC vs Multi-TCP+TLS</text>
+<line x1="379.7" y1="44" x2="379.7" y2="516" stroke="#F86939" stroke-dasharray="5 4" stroke-width="1.5" />
+<text x="379.7" y="40" text-anchor="middle" fill="#F86939" font-size="11" font-family="system-ui, sans-serif">Section 3 Target (1500 MB/s)</text>
+<text x="258" y="72" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">QUIC cubic S=1</text>
+<rect x="270" y="58" width="19.1" height="20" rx="6" fill="#B9B8AE" />
+<text x="297.1" y="72" fill="#F5F4EB" font-size="12" font-family="monospace">260.5 MB/s</text>
+<text x="258" y="104" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">QUIC cubic S=2</text>
+<rect x="270" y="90" width="20.1" height="20" rx="6" fill="#B9B8AE" />
+<text x="298.1" y="104" fill="#F5F4EB" font-size="12" font-family="monospace">274.4 MB/s</text>
+<text x="258" y="136" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">QUIC cubic S=4</text>
+<rect x="270" y="122" width="19.7" height="20" rx="6" fill="#B9B8AE" />
+<text x="297.7" y="136" fill="#F5F4EB" font-size="12" font-family="monospace">269.2 MB/s</text>
+<text x="258" y="168" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">QUIC cubic S=8</text>
+<rect x="270" y="154" width="19.3" height="20" rx="6" fill="#B9B8AE" />
+<text x="297.3" y="168" fill="#F5F4EB" font-size="12" font-family="monospace">263.7 MB/s</text>
+<text x="258" y="200" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">QUIC cubic S=16</text>
+<rect x="270" y="186" width="19.6" height="20" rx="6" fill="#B9B8AE" />
+<text x="297.6" y="200" fill="#F5F4EB" font-size="12" font-family="monospace">268.3 MB/s</text>
+<text x="258" y="232" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">QUIC bbr S=1</text>
+<rect x="270" y="218" width="19.2" height="20" rx="6" fill="#B9B8AE" />
+<text x="297.2" y="232" fill="#F5F4EB" font-size="12" font-family="monospace">263.2 MB/s</text>
+<text x="258" y="264" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">QUIC bbr S=2</text>
+<rect x="270" y="250" width="19.6" height="20" rx="6" fill="#B9B8AE" />
+<text x="297.6" y="264" fill="#F5F4EB" font-size="12" font-family="monospace">267.6 MB/s</text>
+<text x="258" y="296" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">QUIC bbr S=4</text>
+<rect x="270" y="282" width="19.4" height="20" rx="6" fill="#B9B8AE" />
+<text x="297.4" y="296" fill="#F5F4EB" font-size="12" font-family="monospace">265.1 MB/s</text>
+<text x="258" y="328" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">QUIC bbr S=8</text>
+<rect x="270" y="314" width="19.2" height="20" rx="6" fill="#B9B8AE" />
+<text x="297.2" y="328" fill="#F5F4EB" font-size="12" font-family="monospace">263.2 MB/s</text>
+<text x="258" y="360" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">QUIC bbr S=16</text>
+<rect x="270" y="346" width="18.7" height="20" rx="6" fill="#B9B8AE" />
+<text x="296.7" y="360" fill="#F5F4EB" font-size="12" font-family="monospace">256.1 MB/s</text>
+<text x="258" y="392" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">TCP_TLS cubic S=1</text>
+<rect x="270" y="378" width="158.3" height="20" rx="6" fill="#F86939" />
+<text x="436.3" y="392" fill="#F5F4EB" font-size="12" font-family="monospace">2163.9 MB/s</text>
+<text x="258" y="424" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">TCP_TLS cubic S=2</text>
+<rect x="270" y="410" width="265.9" height="20" rx="6" fill="#F86939" />
+<text x="543.9" y="424" fill="#F5F4EB" font-size="12" font-family="monospace">3636.2 MB/s</text>
+<text x="258" y="456" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">TCP_TLS cubic S=4</text>
+<rect x="270" y="442" width="391.8" height="20" rx="6" fill="#F86939" />
+<text x="669.8" y="456" fill="#F5F4EB" font-size="12" font-family="monospace">5357.5 MB/s</text>
+<text x="258" y="488" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">TCP_TLS cubic S=8</text>
+<rect x="270" y="474" width="460.0" height="20" rx="6" fill="#F86939" />
+<text x="738.0" y="488" fill="#F5F4EB" font-size="12" font-family="monospace">6289.9 MB/s</text>
+</svg>

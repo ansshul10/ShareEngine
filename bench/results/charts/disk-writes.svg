@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="730" viewBox="0 0 820 730">
+<rect width="100%" height="100%" rx="16" fill="#111111" />
+<text x="24" y="30" fill="#F5F4EB" font-size="16" font-weight="700" font-family="system-ui, sans-serif">Storage Write &amp; BLAKE3 Pipeline Throughput (Small vs 4 MiB Aligned)</text>
+
+<text x="258" y="72" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native sequential 16 KiB (flush)</text>
+<rect x="270" y="58" width="103.1" height="20" rx="6" fill="#B9B8AE" />
+<text x="381.1" y="72" fill="#F5F4EB" font-size="12" font-family="monospace">889.2 MB/s</text>
+<text x="258" y="104" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native sequential 64 KiB (flush)</text>
+<rect x="270" y="90" width="140.0" height="20" rx="6" fill="#B9B8AE" />
+<text x="418.0" y="104" fill="#F5F4EB" font-size="12" font-family="monospace">1207.6 MB/s</text>
+<text x="258" y="136" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native sequential 256 KiB (flush)</text>
+<rect x="270" y="122" width="123.1" height="20" rx="6" fill="#B9B8AE" />
+<text x="401.1" y="136" fill="#F5F4EB" font-size="12" font-family="monospace">1062.0 MB/s</text>
+<text x="258" y="168" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native out_of_order 64 KiB (flush)</text>
+<rect x="270" y="154" width="24.6" height="20" rx="6" fill="#B9B8AE" />
+<text x="302.6" y="168" fill="#F5F4EB" font-size="12" font-family="monospace">212.3 MB/s</text>
+<text x="258" y="200" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native out_of_order 256 KiB (flush)</text>
+<rect x="270" y="186" width="102.7" height="20" rx="6" fill="#B9B8AE" />
+<text x="380.7" y="200" fill="#F5F4EB" font-size="12" font-family="monospace">885.9 MB/s</text>
+<text x="258" y="232" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native sequential 1 MiB (flush)</text>
+<rect x="270" y="218" width="168.5" height="20" rx="6" fill="#B9B8AE" />
+<text x="446.5" y="232" fill="#F5F4EB" font-size="12" font-family="monospace">1453.2 MB/s</text>
+<text x="258" y="264" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native out_of_order 1 MiB (flush)</text>
+<rect x="270" y="250" width="121.8" height="20" rx="6" fill="#B9B8AE" />
+<text x="399.8" y="264" fill="#F5F4EB" font-size="12" font-family="monospace">1050.7 MB/s</text>
+<text x="258" y="296" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native sequential 4 MiB (flush)</text>
+<rect x="270" y="282" width="137.8" height="20" rx="6" fill="#F86939" />
+<text x="415.8" y="296" fill="#F5F4EB" font-size="12" font-family="monospace">1188.4 MB/s</text>
+<text x="258" y="328" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native out_of_order 4 MiB (flush)</text>
+<rect x="270" y="314" width="90.3" height="20" rx="6" fill="#F86939" />
+<text x="368.3" y="328" fill="#F5F4EB" font-size="12" font-family="monospace">779.0 MB/s</text>
+<text x="258" y="360" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native sequential 8 MiB (flush)</text>
+<rect x="270" y="346" width="55.5" height="20" rx="6" fill="#B9B8AE" />
+<text x="333.5" y="360" fill="#F5F4EB" font-size="12" font-family="monospace">478.9 MB/s</text>
+<text x="258" y="392" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native read+BLAKE3 1 MiB</text>
+<rect x="270" y="378" width="417.8" height="20" rx="6" fill="#F86939" />
+<text x="695.8" y="392" fill="#F5F4EB" font-size="12" font-family="monospace">3603.7 MB/s</text>
+<text x="258" y="424" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Native read+BLAKE3 4 MiB</text>
+<rect x="270" y="410" width="460.0" height="20" rx="6" fill="#F86939" />
+<text x="738.0" y="424" fill="#F5F4EB" font-size="12" font-family="monospace">3967.2 MB/s</text>
+<text x="258" y="456" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write seq 64 KiB</text>
+<rect x="270" y="442" width="24.3" height="20" rx="6" fill="#B9B8AE" />
+<text x="302.3" y="456" fill="#F5F4EB" font-size="12" font-family="monospace">209.5 MB/s</text>
+<text x="258" y="488" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write ooo 64 KiB</text>
+<rect x="270" y="474" width="26.2" height="20" rx="6" fill="#B9B8AE" />
+<text x="304.2" y="488" fill="#F5F4EB" font-size="12" font-family="monospace">225.8 MB/s</text>
+<text x="258" y="520" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write seq 256 KiB</text>
+<rect x="270" y="506" width="46.6" height="20" rx="6" fill="#B9B8AE" />
+<text x="324.6" y="520" fill="#F5F4EB" font-size="12" font-family="monospace">401.9 MB/s</text>
+<text x="258" y="552" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write seq 1 MiB</text>
+<rect x="270" y="538" width="62.7" height="20" rx="6" fill="#B9B8AE" />
+<text x="340.7" y="552" fill="#F5F4EB" font-size="12" font-family="monospace">540.5 MB/s</text>
+<text x="258" y="584" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write seq 4 MiB</text>
+<rect x="270" y="570" width="75.9" height="20" rx="6" fill="#F86939" />
+<text x="353.9" y="584" fill="#F5F4EB" font-size="12" font-family="monospace">654.8 MB/s</text>
+<text x="258" y="616" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write ooo 4 MiB</text>
+<rect x="270" y="602" width="78.1" height="20" rx="6" fill="#F86939" />
+<text x="356.1" y="616" fill="#F5F4EB" font-size="12" font-family="monospace">673.9 MB/s</text>
+<text x="258" y="648" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser file_slice read_only seq 4 MiB</text>
+<rect x="270" y="634" width="127.4" height="20" rx="6" fill="#F86939" />
+<text x="405.4" y="648" fill="#F5F4EB" font-size="12" font-family="monospace">1098.5 MB/s</text>
+<text x="258" y="680" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser file_slice read_blake3 seq 4 MiB</text>
+<rect x="270" y="666" width="47.8" height="20" rx="6" fill="#F86939" />
+<text x="325.8" y="680" fill="#F5F4EB" font-size="12" font-family="monospace">412.4 MB/s</text>
+</svg>
