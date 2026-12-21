@@ -178,7 +178,7 @@ async fn two_clients_discover_and_relay_opaque_signals() {
         other => panic!("expected codeIssued, got {other:?}"),
     };
     tx2.send(Message::Text(
-        serde_json::to_string(&ClientMessage::CodeJoin { code })
+        serde_json::to_string(&ClientMessage::CodeJoin { code: code.clone() })
             .unwrap()
             .into(),
     ))
@@ -187,6 +187,34 @@ async fn two_clients_discover_and_relay_opaque_signals() {
     match recv_server_msg(&mut rx2).await {
         ServerMessage::PeerJoined { peer } => assert_eq!(peer.device_id, "dev-a"),
         other => panic!("expected peerJoined on codeJoin, got {other:?}"),
+    }
+    match recv_server_msg(&mut rx2).await {
+        ServerMessage::CodeIssued {
+            code: joined_code,
+            expires_at,
+        } => {
+            assert_eq!(joined_code, code);
+            assert!(expires_at > 0);
+        }
+        other => panic!("expected codeIssued confirmation on codeJoin, got {other:?}"),
+    }
+
+    // Invalid/unknown 6-digit code must return a clear structured error
+    let missing_code = if code == "000000" {
+        "000001".to_string()
+    } else {
+        "000000".to_string()
+    };
+    tx2.send(Message::Text(
+        serde_json::to_string(&ClientMessage::CodeJoin { code: missing_code })
+            .unwrap()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    match recv_server_msg(&mut rx2).await {
+        ServerMessage::Error { code, .. } => assert_eq!(code, "invalid_or_expired_code"),
+        other => panic!("expected invalid_or_expired_code error, got {other:?}"),
     }
 }
 

@@ -3,7 +3,6 @@
   import DeviceIcon from "../../components/shared/DeviceIcon.svelte";
   import InputPill from "../../components/shared/InputPill.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
-  import QrCodeBox from "../../components/shared/QrCodeBox.svelte";
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import ToggleSwitch from "../../components/shared/ToggleSwitch.svelte";
   import { detectCapabilityMatrix } from "$lib/engine/capabilities.js";
@@ -25,7 +24,6 @@
     INITIAL_TURBO_VIEW,
     type HistoryEntry,
     type SettingsState,
-    type SignalConnectionState,
     type ThemeChoice,
     type TurboViewState,
   } from "$lib/state/stores.js";
@@ -34,7 +32,6 @@
     route: RouteName;
     peers: PeerInfo[];
     trustedDevices: TrustedDeviceRecord[];
-    signalState: SignalConnectionState;
     history: HistoryEntry[];
     settings: SettingsState;
     theme: ThemeChoice;
@@ -46,8 +43,6 @@
     onTogglePairedAutoAccept: (deviceId: string, enabled: boolean) => Promise<void>;
     onTogglePeerBlocked: (peer: PeerInfo, blocked: boolean) => Promise<void>;
     onForgetPairedDevice: (deviceId: string) => Promise<void>;
-    onCreateCode: () => void;
-    onJoinCode: (code: string) => void;
     onChangeTheme: (choice: ThemeChoice) => void;
     onUpdateSettings: (patch: Partial<SettingsState>) => void;
     onClearHistory: () => void;
@@ -60,7 +55,6 @@
     route,
     peers,
     trustedDevices,
-    signalState,
     history,
     settings,
     theme,
@@ -72,8 +66,6 @@
     onTogglePairedAutoAccept,
     onTogglePeerBlocked,
     onForgetPairedDevice,
-    onCreateCode,
-    onJoinCode,
     onChangeTheme,
     onUpdateSettings,
     onClearHistory,
@@ -83,7 +75,6 @@
   }: Props = $props();
 
   let draftName = $derived(settings.deviceName);
-  let joinCodeInput = $state("");
   let nicknameDrafts = $state<Record<string, string>>({});
   let historySearch = $state("");
   let historyFilter = $state<HistoryFilterKind>("all");
@@ -122,9 +113,6 @@
     return { sent, received, verified, totalBytes };
   });
   const capabilityRows = $derived(detectCapabilityMatrix());
-  const roomUrl = $derived(
-    signalState.roomCode ? `${window.location.origin}/j/${signalState.roomCode}` : window.location.origin,
-  );
 
   async function refreshStorageEstimate(): Promise<void> {
     if (!navigator.storage?.estimate) return;
@@ -183,7 +171,7 @@
           </span>
           <h1 class="dt-page-title">My Devices &amp; Pairing</h1>
           <p class="dt-hero-sub">
-            Pair trusted local devices via QR, 6-digit code, and 4-word SAS confirmation. Always-accept applies only to verified paired devices.
+            Nearby Wi&#8209;Fi devices appear automatically and start unverified. Pair via 4-word SAS on any device below to pin its key, rename it, or enable Auto-Accept.
           </p>
         </div>
 
@@ -195,54 +183,29 @@
           <span class="dt-metric-pill tabular">
             Verified Saved <strong>{verifiedSavedCount}</strong>
           </span>
-          <span class="dt-metric-pill">
-            Device Keys <strong>Local Only</strong>
-          </span>
+          <NeumorphicButton variant="secondary" onclick={() => onNavigate("/")}>
+            Room Code / QR on Send
+          </NeumorphicButton>
         </div>
       </div>
 
-      <div class="dt-pair-spotlight">
-        <div class="dt-pair-spotlight-form">
-          <div>
-            <h2 class="se-m-0 se-mb-4 se-fs-20 se-fw-500">Pair via Code or QR</h2>
-            <p class="se-m-0 se-ink-2 se-fs-13">
-              Link devices across separate Wi&#8209;Fi subnets in seconds.
-            </p>
-          </div>
-
-          <form
-            class="se-flex-col se-gap-12"
-            onsubmit={(ev) => {
-              ev.preventDefault();
-              onJoinCode(joinCodeInput);
-            }}
-          >
-            <InputPill
-              bind:value={joinCodeInput}
-              placeholder="Enter 6-digit code"
-              ariaLabel="Pairing 6-digit code"
-              maxlength={6}
-              inputmode="numeric"
-            />
-            <div class="dt-pair-actions">
-              <NeumorphicButton
-                type="submit"
-                variant="primary"
-                disabled={joinCodeInput.replace(/\D/g, "").length !== 6}
-              >
-                Join
-              </NeumorphicButton>
-              <NeumorphicButton variant="secondary" onclick={onCreateCode}>
-                {signalState.roomCode ? `Code: ${signalState.roomCode}` : "Create code"}
-              </NeumorphicButton>
-            </div>
-          </form>
+      <div class="dt-history-stats" aria-label="Device trust overview">
+        <div class="dt-history-stat-cell">
+          <span class="dt-history-stat-label">Verification</span>
+          <span class="dt-history-stat-val">4-word SAS</span>
         </div>
-
-        <div class="dt-qr-box">
-          <QrCodeBox url={roomUrl} sizePx={118} />
-          <span class="tabular se-fs-12 se-fw-600">
-            {signalState.roomCode ? `Room ${signalState.roomCode}` : "Scan to pair"}
+        <div class="dt-history-stat-cell">
+          <span class="dt-history-stat-label">Device Keys</span>
+          <span class="dt-history-stat-val">Local Only</span>
+        </div>
+        <div class="dt-history-stat-cell">
+          <span class="dt-history-stat-label">Auto-Accept</span>
+          <span class="dt-history-stat-val tabular">{verifiedSavedCount} trusted</span>
+        </div>
+        <div class="dt-history-stat-cell">
+          <span class="dt-history-stat-label">Blocked Peers</span>
+          <span class="dt-history-stat-val tabular">
+            {trustedDevices.filter((d) => d.blocked).length}
           </span>
         </div>
       </div>
@@ -272,16 +235,13 @@
                 No other devices visible on your network right now.
               </strong>
               <p class="se-m-0 se-mt-4 se-ink-2 se-fs-14">
-                Open ShareEngine on another device on this Wi&#8209;Fi or pair directly using a 6-digit code above.
+                Open ShareEngine on another device on this Wi&#8209;Fi. On separate networks or hotspots, use the 6-digit room code or QR on Send.
               </p>
             </div>
           </div>
           <div class="se-flex se-gap-10 se-wrap">
             <NeumorphicButton variant="secondary" onclick={() => onNavigate("/")}>
-              Open Send Radar
-            </NeumorphicButton>
-            <NeumorphicButton variant="secondary" onclick={onCreateCode}>
-              {signalState.roomCode ? `Code: ${signalState.roomCode}` : "Generate code"}
+              Open Send &amp; Room Code
             </NeumorphicButton>
           </div>
         </div>

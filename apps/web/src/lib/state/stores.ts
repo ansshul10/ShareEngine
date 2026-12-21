@@ -175,11 +175,18 @@ export function clearHistory(): void {
   void clearHistoryFromIdb();
 }
 
+export interface RoomNoticeState {
+  kind: "info" | "success" | "error";
+  text: string;
+}
+
 export interface SignalConnectionState {
   connected: boolean;
   sessionId: string | null;
   roomCode: string | null;
   roomCodeExpiresAt: number | null;
+  roomAction: "idle" | "creating" | "joining";
+  roomNotice: RoomNoticeState | null;
   error: string | null;
 }
 
@@ -188,8 +195,32 @@ export const signalStateStore = createStore<SignalConnectionState>({
   sessionId: null,
   roomCode: null,
   roomCodeExpiresAt: null,
+  roomAction: "idle",
+  roomNotice: null,
   error: null,
 });
+
+export function clearRoomNotice(): void {
+  const cur = signalStateStore.get();
+  if (cur.roomNotice && cur.roomAction === "idle") {
+    signalStateStore.update((s) => ({ ...s, roomNotice: null, error: null }));
+  }
+}
+
+export function expireRoomCodeIfNeeded(): void {
+  const cur = signalStateStore.get();
+  if (cur.roomCode && cur.roomCodeExpiresAt && Date.now() >= cur.roomCodeExpiresAt) {
+    signalStateStore.update((s) => ({
+      ...s,
+      roomCode: null,
+      roomCodeExpiresAt: null,
+      roomNotice: {
+        kind: "info",
+        text: "Previous room code expired (5 min limit). Create a new code if needed.",
+      },
+    }));
+  }
+}
 
 export const peersStore = createStore<PeerInfo[]>([]);
 export const resumableStore = createStore<ResumeTransferRecord[]>([]);

@@ -4,12 +4,21 @@
   import InputPill from "../../components/shared/InputPill.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import QrCodeBox from "../../components/shared/QrCodeBox.svelte";
+  import SpeedometerDial from "../../components/shared/SpeedometerDial.svelte";
   import { collectFromDataTransfer, type CollectedBundle } from "$lib/engine/file-collector.js";
   import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
-  import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import {
+    formatBytes,
+    formatMeasuredSpeed,
+    formatRoomCountdown,
+    formatSixDigitCode,
+    type SpeedUnit,
+  } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import {
+    clearRoomNotice,
+    expireRoomCodeIfNeeded,
     INITIAL_TURBO_VIEW,
     type ActiveTransferView,
     type SignalConnectionState,
@@ -64,6 +73,9 @@
   let broadcastMode = $state(false);
   let selectedPeerIds = $state<string[]>([]);
   let copiedRoomLink = $state(false);
+  let copiedRoomCode = $state(false);
+  let pendingJoinSubmit = $state(false);
+  let roomNowMs = $state(Date.now());
 
   const visiblePeers = $derived.by(() => {
     const map = new Map(trustedDevices.map((d) => [d.deviceId, d]));
@@ -134,6 +146,51 @@
   const roomUrl = $derived(
     signalState.roomCode ? `${window.location.origin}/j/${signalState.roomCode}` : window.location.origin,
   );
+  const roomCountdown = $derived(formatRoomCountdown(signalState.roomCodeExpiresAt, roomNowMs));
+  const joinDigitsCount = $derived(joinInput.replace(/\D/g, "").length);
+
+  $effect(() => {
+    const expiresAt = signalState.roomCodeExpiresAt;
+    if (!expiresAt) return;
+    roomNowMs = Date.now();
+    expireRoomCodeIfNeeded();
+    const timer = window.setInterval(() => {
+      roomNowMs = Date.now();
+      expireRoomCodeIfNeeded();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  });
+
+  $effect(() => {
+    if (pendingJoinSubmit && signalState.roomAction === "idle" && signalState.roomNotice) {
+      if (signalState.roomNotice.kind === "success") {
+        joinInput = "";
+      }
+      pendingJoinSubmit = false;
+    }
+  });
+
+  async function copyRoomCode(): Promise<void> {
+    if (!signalState.roomCode) return;
+    try {
+      await navigator.clipboard.writeText(signalState.roomCode);
+      copiedRoomCode = true;
+      window.setTimeout(() => (copiedRoomCode = false), 2000);
+    } catch {
+      copiedRoomCode = false;
+    }
+  }
+
+  function submitJoinCode(): void {
+    clearRoomNotice();
+    pendingJoinSubmit = true;
+    onJoinCode(joinInput);
+  }
+
+  function handleJoinInput(): void {
+    pendingJoinSubmit = false;
+    clearRoomNotice();
+  }
 
   async function handleDrop(ev: DragEvent, peer: PeerInfo): Promise<void> {
     ev.preventDefault();
@@ -155,6 +212,71 @@
     }
   }
 </script>
+
+{#snippet roomPairingControls(idleCreateLabel: string, joinVariant: "primary" | "secondary")}
+  <form
+    class="dt-code-form"
+    onsubmit={(ev) => {
+      ev.preventDefault();
+      submitJoinCode();
+    }}
+  >
+    <div class="dt-code-input-wrap">
+      <InputPill
+        bind:value={joinInput}
+        placeholder="Enter 6-digit code"
+        ariaLabel="6-digit room code"
+        maxlength={6}
+        inputmode="numeric"
+        oninput={handleJoinInput}
+      />
+    </div>
+    <NeumorphicButton
+      type="submit"
+      variant={joinVariant}
+      disabled={joinDigitsCount !== 6 || signalState.roomAction !== "idle"}
+    >
+      {signalState.roomAction === "joining" ? "Joining…" : "Join"}
+    </NeumorphicButton>
+    <NeumorphicButton
+      variant="secondary"
+      disabled={signalState.roomAction !== "idle"}
+      onclick={onCreateCode}
+    >
+      {signalState.roomAction === "creating"
+        ? "Creating…"
+        : signalState.roomCode
+          ? "New code"
+          : idleCreateLabel}
+    </NeumorphicButton>
+  </form>
+
+  {#if signalState.roomCode}
+    <div class="se-room-active" aria-live="polite">
+      <div class="se-room-active-meta">
+        <span class="se-fs-12 se-ink-2 se-fw-600">Active code</span>
+        <span class="se-room-code-display tabular">{formatSixDigitCode(signalState.roomCode)}</span>
+        {#if roomCountdown}
+          <span class="se-room-countdown tabular">{roomCountdown} left</span>
+        {/if}
+      </div>
+      <button type="button" class="se-room-copy-btn" onclick={() => void copyRoomCode()}>
+        {copiedRoomCode ? "Copied ✓" : "Copy code"}
+      </button>
+    </div>
+  {/if}
+
+  {#if signalState.roomNotice}
+    <div
+      class="se-room-notice"
+      data-kind={signalState.roomNotice.kind}
+      role={signalState.roomNotice.kind === "error" ? "alert" : "status"}
+      aria-live={signalState.roomNotice.kind === "error" ? "assertive" : "polite"}
+    >
+      <span>{signalState.roomNotice.text}</span>
+    </div>
+  {/if}
+{/snippet}
 
 <section class="dt-hero hero-block" aria-label="ShareEngine Speed Overview">
   <div class="dt-hero-copy">
@@ -193,47 +315,57 @@
   <div class="dt-hero-stage" aria-label="Transfer pipeline summary">
     <div class="dt-stage-top">
       <div class="dt-stage-caption">
+        <span class="dt-stage-kicker">
+          <span class="se-live-dot" aria-hidden="true"></span>
+          {transfer.speedBytesPerSec ? "Live Transfer" : "Link Ready"}
+        </span>
         <h2 class="dt-stage-title">Pipeline Architecture</h2>
         <p class="dt-stage-sub">No artificial caps — only your physical link limits throughput.</p>
       </div>
-      <svg class="dt-hero-arc" viewBox="0 0 180 110" aria-hidden="true">
-        <path
-          d="M22 96 A 68 68 0 0 1 158 96"
-          fill="none"
-          stroke="rgba(248, 105, 57, 0.22)"
-          stroke-width="11"
-          stroke-linecap="round"
-        />
-        <path
-          d="M36 96 A 54 54 0 0 1 144 96"
-          fill="none"
-          stroke="var(--hairline)"
-          stroke-width="2"
-          stroke-dasharray="4 6"
-          stroke-linecap="round"
-        />
-        <path
-          d="M22 96 A 68 68 0 0 1 128 38"
-          fill="none"
-          stroke="#F86939"
-          stroke-width="11"
-          stroke-linecap="round"
-        />
-        <circle cx="128" cy="38" r="5" fill="#F86939" />
-      </svg>
+      <SpeedometerDial
+        speedBytesPerSec={transfer.speedBytesPerSec}
+        best1sBps={transfer.best1sBps}
+        linkEfficiencyPct={transfer.linkEfficiencyPct}
+        speedText={heroSpeed}
+      />
     </div>
 
     <div class="dt-spec-list">
       <div class="dt-spec-row">
-        <span class="dt-spec-key">Transport</span>
+        <div class="dt-spec-lead">
+          <span class="dt-spec-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
+            </svg>
+          </span>
+          <div class="dt-spec-meta">
+            <span class="dt-spec-key">Transport</span>
+            <span class="dt-spec-hint">Parallel streams · zero-copy worker path</span>
+          </div>
+        </div>
         <span class="dt-spec-val">
-          {turbo.status === "connected"
-            ? `Turbo · ${turbo.transport === "quic" ? "QUIC" : "Multi-TCP+TLS"}`
-            : "Multi-Peer WebRTC"}
+          {transfer.mode === "one-sided-turbo"
+            ? "One-Sided LAN HTTP/HTTPS"
+            : turbo.status === "connected"
+              ? `Turbo · ${turbo.transport === "quic" ? "QUIC" : "Multi-TCP+TLS"}`
+              : "Multi-Peer WebRTC"}
         </span>
       </div>
+
       <div class="dt-spec-row">
-        <span class="dt-spec-key">Network Match</span>
+        <div class="dt-spec-lead">
+          <span class="dt-spec-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.5 9.5a10.6 10.6 0 0 1 15 0" />
+              <path d="M7.9 12.9a5.8 5.8 0 0 1 8.2 0" />
+              <circle cx="12" cy="17" r="1.5" fill="currentColor" stroke="none" />
+            </svg>
+          </span>
+          <div class="dt-spec-meta">
+            <span class="dt-spec-key">Network Match</span>
+            <span class="dt-spec-hint">{allowStun ? "No TURN · NAT STUN assisted" : "Strict host / host LAN check"}</span>
+          </div>
+        </div>
         <span class="dt-spec-val">
           {signalState.roomCode
             ? `Room ${signalState.roomCode}`
@@ -242,9 +374,54 @@
               : "Connecting…"}
         </span>
       </div>
+
       <div class="dt-spec-row">
-        <span class="dt-spec-key">Integrity</span>
+        <div class="dt-spec-lead">
+          <span class="dt-spec-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <path d="m9 12 2 2 4-4" />
+            </svg>
+          </span>
+          <div class="dt-spec-meta">
+            <span class="dt-spec-key">Integrity &amp; Auth</span>
+            <span class="dt-spec-hint">Ed25519 / P-256 DTLS + 4-word SAS</span>
+          </div>
+        </div>
         <span class="dt-spec-val">4 MiB BLAKE3 · DTLS / TLS 1.3</span>
+      </div>
+
+      <div class="dt-spec-row">
+        <div class="dt-spec-lead">
+          <span class="dt-spec-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <ellipse cx="12" cy="5" rx="9" ry="3" />
+              <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+              <path d="M3 12a9 3 0 0 0 18 0" />
+            </svg>
+          </span>
+          <div class="dt-spec-meta">
+            <span class="dt-spec-key">Disk &amp; Flow Control</span>
+            <span class="dt-spec-hint">16-block window (64 MiB) · IndexedDB resume</span>
+          </div>
+        </div>
+        <span class="dt-spec-val">Aligned 4 MiB OPFS / FSA</span>
+      </div>
+
+      <div class="dt-spec-row">
+        <div class="dt-spec-lead">
+          <span class="dt-spec-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+          </span>
+          <div class="dt-spec-meta">
+            <span class="dt-spec-key">Server Footprint</span>
+            <span class="dt-spec-hint">Zero accounts · RAM-only signaling rooms</span>
+          </div>
+        </div>
+        <span class="dt-spec-val">0 bytes relayed</span>
       </div>
     </div>
   </div>
@@ -395,8 +572,12 @@
           <div class="dt-radar-wrap" aria-hidden="true">
             <div class="dt-radar-circle radar-ring"></div>
             <div class="dt-radar-circle-inner"></div>
-            <div class="se-icon-chip">
-              <DeviceIcon kind="desktop" size={24} />
+            <div class="se-radar-core">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 9.5a10.6 10.6 0 0 1 15 0" />
+                <path d="M7.9 12.9a5.8 5.8 0 0 1 8.2 0" />
+                <circle cx="12" cy="17" r="1.5" fill="currentColor" stroke="none" />
+              </svg>
             </div>
           </div>
 
@@ -422,29 +603,7 @@
             <span class="se-fs-12 se-ink-3">Expires in 5 min · zero file bytes relayed</span>
           </div>
 
-          <form
-            class="dt-code-form"
-            onsubmit={(ev) => {
-              ev.preventDefault();
-              onJoinCode(joinInput);
-            }}
-          >
-            <div class="dt-code-input-wrap">
-              <InputPill
-                bind:value={joinInput}
-                placeholder="Enter 6-digit code"
-                ariaLabel="6-digit room code"
-                maxlength={6}
-                inputmode="numeric"
-              />
-            </div>
-            <NeumorphicButton type="submit" variant="primary" disabled={joinInput.replace(/\D/g, "").length !== 6}>
-              Join
-            </NeumorphicButton>
-            <NeumorphicButton variant="secondary" onclick={onCreateCode}>
-              {signalState.roomCode ? `Code: ${signalState.roomCode}` : "Create 6-digit code"}
-            </NeumorphicButton>
-          </form>
+          {@render roomPairingControls("Create 6-digit code", "primary")}
 
           <div class="dt-room-footer">
             <span class="se-fs-12 se-ink-3">
@@ -488,29 +647,7 @@
           <p class="se-m-0 se-ink-2 se-fs-14">
             Share a 6-digit code or scan the QR card if devices sit on separate subnets.
           </p>
-          <form
-            class="dt-code-form"
-            onsubmit={(ev) => {
-              ev.preventDefault();
-              onJoinCode(joinInput);
-            }}
-          >
-            <div class="dt-code-input-wrap">
-              <InputPill
-                bind:value={joinInput}
-                placeholder="Enter 6-digit code"
-                ariaLabel="6-digit room code"
-                maxlength={6}
-                inputmode="numeric"
-              />
-            </div>
-            <NeumorphicButton type="submit" variant="secondary" disabled={joinInput.replace(/\D/g, "").length !== 6}>
-              Join
-            </NeumorphicButton>
-            <NeumorphicButton variant="secondary" onclick={onCreateCode}>
-              {signalState.roomCode ? `Code: ${signalState.roomCode}` : "Create code"}
-            </NeumorphicButton>
-          </form>
+          {@render roomPairingControls("Create code", "secondary")}
         </div>
         <div class="dt-qr-stage">
           <div class="dt-qr-stage-head">

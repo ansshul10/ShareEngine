@@ -293,10 +293,18 @@ async fn handle_client_message(
                 return;
             }
             match state.join_manual_code(dev_id, &code) {
-                Ok(peers) => {
+                Ok((peers, expires_at)) => {
                     for peer in peers {
                         let _ = send_server_msg(ws_tx, &ServerMessage::PeerJoined { peer }).await;
                     }
+                    let _ = send_server_msg(
+                        ws_tx,
+                        &ServerMessage::CodeIssued {
+                            code: code.trim().to_string(),
+                            expires_at,
+                        },
+                    )
+                    .await;
                 }
                 Err(err_code) => {
                     let _ =

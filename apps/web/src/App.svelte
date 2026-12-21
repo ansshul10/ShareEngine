@@ -302,8 +302,12 @@
       const s = await ensureSession();
       return await s.runSpeedLabProbe(peer, onStep);
     }}
-    onCreateCode={() => session?.createRoomCode()}
-    onJoinCode={(code) => session?.joinRoomCode(code)}
+    onCreateCode={() => {
+      void ensureSession().then((s) => s.createRoomCode());
+    }}
+    onJoinCode={(code) => {
+      void ensureSession().then((s) => s.joinRoomCode(code));
+    }}
     onClearHistory={() => clearHistory()}
     onClearSharedDraft={() => sharedDraftFilesStore.set(null)}
     onApplySwUpdate={() => pwaModule?.applyServiceWorkerUpdate()}

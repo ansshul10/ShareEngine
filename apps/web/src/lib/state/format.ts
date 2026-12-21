@@ -36,3 +36,27 @@ export function formatEta(seconds: number | null): string {
   return `${mins}m ${secs}s`;
 }
 
+/** Formats a 6-digit room pairing code with a clean middle space (e.g. "482 910"). */
+export function formatSixDigitCode(code: string): string {
+  const digits = code.replace(/\D/g, "");
+  if (digits.length === 6) {
+    return `${digits.slice(0, 3)} ${digits.slice(3)}`;
+  }
+  return code.trim();
+}
+
+/** Formats remaining room-code validity as m:ss, returning null once expired. */
+export function formatRoomCountdown(expiresAtMs: number | null, nowMs = Date.now()): string | null {
+  if (expiresAtMs === null || !Number.isFinite(expiresAtMs)) {
+    return null;
+  }
+  const remainingMs = expiresAtMs - nowMs;
+  if (remainingMs <= 0) {
+    return null;
+  }
+  const totalSecs = Math.ceil(remainingMs / 1000);
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+

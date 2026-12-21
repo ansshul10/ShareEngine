@@ -18,6 +18,19 @@
     inputmode = "text",
     oninput,
   }: Props = $props();
+  function handleInput(ev: Event): void {
+    const el = ev.currentTarget as HTMLInputElement;
+    if (inputmode === "numeric") {
+      const digits = el.value.replace(/\D/g, "").slice(0, maxlength);
+      if (el.value !== digits) {
+        el.value = digits;
+      }
+      value = digits;
+    } else {
+      value = el.value;
+    }
+    oninput?.(value);
+  }
 </script>
 
 <input
@@ -28,7 +41,7 @@
   {placeholder}
   {maxlength}
   aria-label={ariaLabel}
-  bind:value
-  oninput={() => oninput?.(value)}
+  {value}
+  oninput={handleInput}
 />
 

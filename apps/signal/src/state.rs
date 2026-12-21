@@ -252,7 +252,7 @@ impl AppState {
         &self,
         device_id: &str,
         code: &str,
-    ) -> Result<Vec<PeerInfo>, &'static str> {
+    ) -> Result<(Vec<PeerInfo>, u64), &'static str> {
         self.purge_expired_codes();
         let trimmed = code.trim();
         let Some(entry) = self.code_rooms.get(trimmed) else {
@@ -264,8 +264,10 @@ impl AppState {
             return Err("invalid_or_expired_code");
         }
         let room_key = entry.room_key.clone();
+        let expires_at_ms = entry.expires_at_ms;
         drop(entry);
-        self.join_existing_room(device_id, &room_key)
+        let peers = self.join_existing_room(device_id, &room_key)?;
+        Ok((peers, expires_at_ms))
     }
 
     fn join_existing_room(

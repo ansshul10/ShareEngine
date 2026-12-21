@@ -256,7 +256,9 @@ test("1 GB transfer completes with BLAKE3 integrity badge and Link Efficiency %"
 
     await expect(senderPage.getByText("✓ Verified on your network")).toBeVisible({ timeout: 25_000 });
     await expect(receiverPage.getByText("✓ Verified on your network")).toBeVisible({ timeout: 25_000 });
-    await expect(senderPage.getByText(/\d+% link efficiency/)).toBeVisible({ timeout: 30_000 });
+    await expect(
+      senderPage.getByRole("region", { name: "Active Transfer" }).getByText(/\d+% link efficiency/),
+    ).toBeVisible({ timeout: 30_000 });
 
     const download = await downloadPromise;
     expect(download).not.toBeNull();

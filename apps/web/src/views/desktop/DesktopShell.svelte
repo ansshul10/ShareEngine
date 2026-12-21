@@ -270,6 +270,29 @@
     </header>
   </div>
 
+  {#if pwaState.updateAvailable}
+    <div class="dt-inline-toast-wrap">
+      {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
+        <ToastBanner
+          message="Update available"
+          actionLabel="Reload"
+          onAction={onApplySwUpdate}
+        />
+      {/await}
+    </div>
+  {:else if pwaState.canPromptInstall}
+    <div class="dt-inline-toast-wrap">
+      {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
+        <ToastBanner
+          message="Install ShareEngine for faster LAN access"
+          actionLabel="Install"
+          onAction={onInstallPwa}
+          onDismiss={onDismissPwaInstall}
+        />
+      {/await}
+    </div>
+  {/if}
+
   <main class="dt-container dt-main">
     {#if showTransferPanel}
       {#await import("./DesktopTransferPanel.svelte") then { default: DesktopTransferPanel }}
@@ -324,7 +347,6 @@
           route={route.name}
           {peers}
           {trustedDevices}
-          {signalState}
           {history}
           {settings}
           {theme}
@@ -341,8 +363,6 @@
           {onTogglePairedAutoAccept}
           {onTogglePeerBlocked}
           {onForgetPairedDevice}
-          {onCreateCode}
-          {onJoinCode}
           {onChangeTheme}
           {onUpdateSettings}
           {onClearHistory}
@@ -597,23 +617,4 @@
       </div>
     </div>
   </div>
-{/if}
-
-{#if pwaState.updateAvailable}
-  {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
-    <ToastBanner
-      message="Update available"
-      actionLabel="Reload"
-      onAction={onApplySwUpdate}
-    />
-  {/await}
-{:else if pwaState.canPromptInstall}
-  {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
-    <ToastBanner
-      message="Install ShareEngine for faster LAN access"
-      actionLabel="Install"
-      onAction={onInstallPwa}
-      onDismiss={onDismissPwaInstall}
-    />
-  {/await}
 {/if}
