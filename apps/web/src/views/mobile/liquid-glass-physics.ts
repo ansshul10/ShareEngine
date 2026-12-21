@@ -18,13 +18,13 @@ export interface VelocityDeform {
 
 export const DOCK_SPRING: SpringParams = {
   stiffness: 380,
-  damping: 26,
+  damping: 24,
   mass: 1,
 };
 
 export const DEFORM_SPRING: SpringParams = {
-  stiffness: 460,
-  damping: 28,
+  stiffness: 380,
+  damping: 18,
   mass: 1,
 };
 
@@ -103,12 +103,13 @@ export function computeVelocityDeform(
 ): VelocityDeform {
   const safeDt = Math.max(dtMs, 4);
   const rawVxPxPerMs = dxPx / safeDt;
-  const vx = Math.tanh(rawVxPxPerMs * 0.85) * 1.5;
-  const edgePull = Math.min(Math.abs(overshootPx) * 0.005, 0.1);
+  // High sensitivity at natural phone thumb-swipe speeds (0.2–1.2 px/ms)
+  const vx = Math.tanh(rawVxPxPerMs * 1.9) * 1.5;
+  const edgePull = Math.min(Math.abs(overshootPx) * 0.006, 0.12);
   const stretchX = 1 + Math.min(Math.abs(vx) * 0.14 + edgePull, 0.18);
   const squashY = 1 / Math.sqrt(stretchX);
-  const skewXDeg = vx === 0 ? 0 : clamp(vx * -2.5, -5, 5);
-  const parallaxX = vx === 0 ? 0 : clamp(vx * 1.35, -2, 2);
+  const skewXDeg = vx === 0 ? 0 : clamp(vx * -3.2, -5, 5);
+  const parallaxX = vx === 0 ? 0 : clamp(vx * 1.4, -2, 2);
 
   return { stretchX, squashY, skewXDeg, parallaxX };
 }

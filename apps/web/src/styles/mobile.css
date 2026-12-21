@@ -1366,14 +1366,14 @@
 .mb-lg-dock {
   position: fixed;
   left: 50%;
-  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   width: min(calc(100vw - 24px), 420px);
   height: 62px;
   padding: 4px;
   border-radius: 9999px;
   overflow: visible;
-  touch-action: pan-y;
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   z-index: 40;
@@ -1409,7 +1409,7 @@
   width: 100%;
   height: 100%;
   overflow: visible;
-  touch-action: pan-y;
+  touch-action: none;
 }
 
 .mb-lg-lens {
@@ -1423,20 +1423,21 @@
   pointer-events: none;
   z-index: 1;
   background-color: rgba(245, 244, 235, 0.11);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.24),
+    inset 0 1px 1px rgba(255, 255, 255, 0.28),
     inset 0 -1px 0 rgba(0, 0, 0, 0.22);
   transition:
-    opacity 150ms ease,
-    background-color 160ms ease,
-    box-shadow 180ms ease,
-    backdrop-filter 180ms ease;
+    opacity 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 160ms ease,
+    backdrop-filter 160ms ease;
 }
 
 :root[data-theme="light"] .mb-lg-lens {
-  background-color: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(17, 17, 17, 0.08);
+  background-color: rgba(255, 255, 255, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.92);
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 1),
     0 2px 8px rgba(17, 17, 17, 0.08);
@@ -1451,30 +1452,32 @@
   background: radial-gradient(
     ellipse at 50% 18%,
     rgba(255, 255, 255, 0.22) 0%,
-    rgba(245, 244, 235, 0.1) 68%,
-    rgba(245, 244, 235, 0.14) 100%
+    rgba(245, 244, 235, 0.06) 62%,
+    rgba(255, 255, 255, 0.12) 100%
   );
-  backdrop-filter: blur(8px) brightness(1.12) contrast(1.06);
-  -webkit-backdrop-filter: blur(8px) brightness(1.12) contrast(1.06);
+  border: 1.5px solid rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(8px) brightness(1.16) contrast(1.06);
+  -webkit-backdrop-filter: blur(8px) brightness(1.16) contrast(1.06);
   box-shadow:
-    inset 0 1.5px 2px rgba(255, 255, 255, 0.5),
-    inset 0 0 12px rgba(248, 105, 57, 0.2),
-    0 12px 28px rgba(0, 0, 0, 0.36);
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.62),
+    inset 0 -1.5px 3px rgba(255, 255, 255, 0.2),
+    0 14px 32px rgba(0, 0, 0, 0.44);
 }
 
 :root[data-theme="light"] .mb-lg-lens[data-inflated="true"] {
   background: radial-gradient(
-    ellipse at 50% 18%,
-    rgba(255, 255, 255, 0.96) 0%,
-    rgba(255, 255, 255, 0.78) 72%,
-    rgba(245, 244, 235, 0.86) 100%
+    ellipse at 50% 16%,
+    rgba(255, 255, 255, 0.62) 0%,
+    rgba(255, 255, 255, 0.24) 64%,
+    rgba(255, 255, 255, 0.48) 100%
   );
+  border: 1.5px solid rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(8px) brightness(1.12) contrast(1.06);
   -webkit-backdrop-filter: blur(8px) brightness(1.12) contrast(1.06);
   box-shadow:
     inset 0 1.5px 2px rgba(255, 255, 255, 1),
-    inset 0 0 10px rgba(248, 105, 57, 0.15),
-    0 12px 28px rgba(17, 17, 17, 0.16);
+    inset 0 -1.5px 3px rgba(17, 17, 17, 0.06),
+    0 14px 32px rgba(17, 17, 17, 0.16);
 }
 
 .mb-lg-lens-sheen {
@@ -1482,19 +1485,19 @@
   inset: 0;
   border-radius: 9999px;
   pointer-events: none;
-  opacity: 0.35;
+  opacity: 0.42;
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.34) 0%,
-    rgba(255, 255, 255, 0.04) 48%,
-    rgba(248, 105, 57, 0.08) 100%
+    rgba(255, 255, 255, 0.38) 0%,
+    rgba(255, 255, 255, 0.04) 50%,
+    rgba(255, 255, 255, 0.12) 100%
   );
   filter: url(#se-liquid-refract);
   transition: opacity 160ms ease;
 }
 
 .mb-lg-lens[data-inflated="true"] .mb-lg-lens-sheen {
-  opacity: 0.9;
+  opacity: 0.95;
 }
 
 .mb-lg-lens-rim {
@@ -1505,9 +1508,9 @@
   pointer-events: none;
   opacity: 0;
   background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.88) 0%,
-    rgba(248, 105, 57, 0.62) 48%,
+    145deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(255, 255, 255, 0.18) 50%,
     rgba(255, 255, 255, 0.72) 100%
   );
   -webkit-mask:
@@ -1600,19 +1603,20 @@
 }
 
 .mb-lg-layer-b .mb-lg-tab-inner {
-  transform: translate3d(var(--lg-px, 0px), 0, 0) scale(1.08);
+  transform: translate3d(var(--lg-px, 0px), 0, 0) scale(var(--lg-scale, 1.13));
   transform-origin: center center;
 }
 
 .mb-lg-icon-b {
   stroke: var(--accent);
-  filter: drop-shadow(0 0 6px rgba(248, 105, 57, 0.34));
+  fill: none;
+  filter: drop-shadow(0 0 5px rgba(248, 105, 57, 0.28));
 }
 
 :root[data-theme="light"] .mb-lg-icon-b {
-  stroke: #111111;
-  fill: rgba(248, 105, 57, 0.28);
-  filter: drop-shadow(0 1px 4px rgba(248, 105, 57, 0.28));
+  stroke: var(--accent);
+  fill: none;
+  filter: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

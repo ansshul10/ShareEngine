@@ -2,9 +2,11 @@
   import { onDestroy, onMount } from "svelte";
   import {
     applyRubberBand,
+    clamp,
     computeClipInsets,
     computeInversePillPolygon,
     computeVelocityDeform,
+    DEFORM_SPRING,
     DOCK_SPRING,
     isSpringSettled,
     resolveTabIndex,
@@ -63,6 +65,7 @@
   let startClientX = 0;
   let lastMoveClientX = 0;
   let lastMoveTs = 0;
+  let smoothedVx = 0;
   let grabOffset = 0;
   let downTabIndex = 0;
   let lastCrossedIndex = -1;
@@ -89,8 +92,8 @@
     if (!lensEl || !layerBEl || slotWidth <= 0 || trackWidth <= 0) return;
 
     const stretch = Math.max(1, springStretchX.value);
-    const scaleX = (1 + springInflate.value * 0.12) * stretch;
-    const scaleY = (1 + springInflate.value * 0.24) / Math.sqrt(stretch);
+    const scaleX = (1 + springInflate.value * 0.18) * stretch;
+    const scaleY = (1 + springInflate.value * 0.42) / Math.pow(stretch, 1.35);
 
     lensEl.style.width = `${slotWidth.toFixed(2)}px`;
     lensEl.style.transform = `translate3d(${springX.value.toFixed(2)}px, 0, 0) scale(${scaleX.toFixed(4)}, ${scaleY.toFixed(4)}) skewX(${springSkew.value.toFixed(2)}deg)`;
@@ -103,11 +106,13 @@
     }
 
     const { leftPx, rightPx } = computeClipInsets(springX.value, slotWidth, scaleX, trackWidth);
+    const innerScale = 1.13 + springInflate.value * 0.07;
     if (layerAEl) {
       layerAEl.style.clipPath = computeInversePillPolygon(leftPx, rightPx, trackWidth, trackHeight);
     }
     layerBEl.style.clipPath = `inset(0px ${rightPx.toFixed(2)}px 0px ${leftPx.toFixed(2)}px round 9999px)`;
     layerBEl.style.setProperty("--lg-px", `${springParallax.value.toFixed(2)}px`);
+    layerBEl.style.setProperty("--lg-scale", innerScale.toFixed(4));
   }
 
   function stopLoop(): void {
@@ -144,10 +149,10 @@
       parallaxTarget = 0;
     }
 
-    springInflate = stepSpring(springInflate, inflateTarget, dtSec, DOCK_SPRING, 0.002);
-    springStretchX = stepSpring(springStretchX, stretchTarget, dtSec, DOCK_SPRING, 0.002);
-    springSkew = stepSpring(springSkew, skewTarget, dtSec, DOCK_SPRING, 0.01);
-    springParallax = stepSpring(springParallax, parallaxTarget, dtSec, DOCK_SPRING, 0.01);
+    springInflate = stepSpring(springInflate, inflateTarget, dtSec, DEFORM_SPRING, 0.002);
+    springStretchX = stepSpring(springStretchX, stretchTarget, dtSec, DEFORM_SPRING, 0.002);
+    springSkew = stepSpring(springSkew, skewTarget, dtSec, DEFORM_SPRING, 0.01);
+    springParallax = stepSpring(springParallax, parallaxTarget, dtSec, DEFORM_SPRING, 0.01);
 
     applyFrameToDom();
 
@@ -252,9 +257,14 @@
       relX >= springX.value && relX <= springX.value + slotWidth;
     grabOffset = insideCurrentLens ? relX - springX.value : slotWidth / 2;
 
+    if (!insideCurrentLens) {
+      xTarget = clamp(relX - slotWidth / 2, 0, Math.max(0, trackWidth - slotWidth));
+    }
+
     isPressed = true;
     isDragging = false;
     currentOvershoot = 0;
+    smoothedVx = 0;
     inflateTarget = prefersReducedMotion() ? 0 : 1;
     stretchTarget = 1;
     skewTarget = 0;
@@ -285,12 +295,16 @@
 
     const now = performance.now();
     const dx = ev.clientX - lastMoveClientX;
-    const dt = now - lastMoveTs;
+    const dt = Math.max(now - lastMoveTs, 4);
     lastMoveClientX = ev.clientX;
     lastMoveTs = now;
 
+    // Exponentially smooth velocity across 60Hz/120Hz frames for responsive squash/stretch
+    const instVx = clamp(dx / dt, -3.5, 3.5);
+    smoothedVx = smoothedVx * 0.45 + instVx * 0.55;
+
     if (!prefersReducedMotion()) {
-      const deform = computeVelocityDeform(dx, dt, overshoot);
+      const deform = computeVelocityDeform(smoothedVx * 16, 16, overshoot);
       stretchTarget = deform.stretchX;
       skewTarget = deform.skewXDeg;
       parallaxTarget = deform.parallaxX;

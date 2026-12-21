@@ -143,7 +143,7 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
     await page.mouse.up();
     await expect(page.getByRole("heading", { name: /History/ })).toBeVisible();
     await expect(dock).toHaveAttribute("data-inflated", "false");
-    await page.waitForTimeout(320);
+    await page.waitForTimeout(480);
 
     const settledBox = await lens.boundingBox();
     if (!settledBox) throw new Error("Missing settled lens box");
@@ -165,7 +165,7 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
     expect(overBox.x + overBox.width).toBeGreaterThan(trackBox.x + trackBox.width + 4);
 
     await page.mouse.up();
-    await page.waitForTimeout(320);
+    await page.waitForTimeout(480);
     const snappedBackBox = await lens.boundingBox();
     if (!snappedBackBox) throw new Error("Missing snapped back lens box");
     expect(snappedBackBox.x + snappedBackBox.width).toBeLessThanOrEqual(
