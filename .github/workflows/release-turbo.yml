@@ -152,20 +152,25 @@ jobs:
           mkdir -p release-artifacts/extension
           (cd apps/extension/dist/chrome && zip -r "../../../../release-artifacts/extension/shareengine-extension-chrome-v${VERSION_CLEAN}.zip" .)
           (cd apps/extension/dist/firefox && zip -r "../../../../release-artifacts/extension/shareengine-extension-firefox-v${VERSION_CLEAN}.zip" .)
-      - name: Generate SHA256SUMS.txt & signed update-manifest.json
+      - name: Stage release assets & generate SHA256SUMS.txt + update-manifest.json
         env:
           RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
           TURBO_UPDATE_SIGNING_KEY_PEM: ${{ secrets.TURBO_UPDATE_SIGNING_KEY_PEM }}
         run: |
           VERSION_CLEAN="${RELEASE_VERSION#v}"
-          RELEASE_VERSION="${VERSION_CLEAN}" node infra/ci/sign-update-manifest.mjs release-artifacts
+          rm -rf release-publish
+          mkdir -p release-publish
+          find release-artifacts -maxdepth 2 -type f \( \
+            -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \
+          \) -exec cp -v {} release-publish/ \;
+          if [ -f release-artifacts/turbo-linux/deb-root/usr/bin/shareengine-turbo ]; then
+            cp -v release-artifacts/turbo-linux/deb-root/usr/bin/shareengine-turbo release-publish/shareengine-turbo-linux-amd64
+          fi
+          RELEASE_VERSION="${VERSION_CLEAN}" node infra/ci/sign-update-manifest.mjs release-publish
       - name: Upload GitHub Release assets
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release-artifacts/**/*
-            release-artifacts/SHA256SUMS.txt
-            release-artifacts/update-manifest.json
-            release-artifacts/update-manifest.sig
+            release-publish/*
 
