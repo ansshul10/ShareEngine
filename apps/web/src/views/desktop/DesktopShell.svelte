@@ -513,107 +513,195 @@
 {#if showTurboModal}
   <div class="dt-backdrop" role="presentation">
     <div
-      class="dt-modal modal-card"
+      class="dt-modal dt-turbo-modal modal-card"
       role="dialog"
       aria-modal="true"
       aria-labelledby="turbo-connect-title"
       {@attach attachFocusTrap({ onEscape: closeTurboModal })}
     >
-      <div class="se-flex se-justify-between se-items-center se-gap-12">
-        <h2 id="turbo-connect-title" class="se-m-0 se-fs-24 se-fw-500">
-          Connect to Turbo app on this computer
-        </h2>
+      <div class="dt-turbo-head">
+        <div class="dt-turbo-title-group">
+          <span class="dt-turbo-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            </svg>
+          </span>
+          <div>
+            <h2 id="turbo-connect-title" class="se-m-0 se-fs-22 se-fw-600 se-lh-12">
+              Connect to Turbo app on this computer
+            </h2>
+            <p class="se-m-0 se-mt-2 se-fs-13 se-ink-2">
+              Optional native desktop helper · Web Mode still works without installing
+            </p>
+          </div>
+        </div>
         <NeumorphicButton variant="icon" ariaLabel="Close Turbo dialog" onclick={closeTurboModal}>
           ✕
         </NeumorphicButton>
       </div>
-      <p class="se-m-0 se-ink-2 se-fs-15">
-        ShareEngine needs to talk to the native Turbo helper app running on <code>127.0.0.1</code> to unlock Multi-TCP+TLS / QUIC speeds beyond browser limits. No background loopback requests run until you click Connect.
+
+      <p class="se-m-0 se-ink-2 se-fs-14 se-lh-15">
+        ShareEngine needs to talk to the native Turbo helper app on <code>127.0.0.1</code> so large files and folders transfer directly from disk at full LAN or Wi&#8209;Fi speed (Multi&#8209;TCP+TLS / QUIC). No background loopback requests run until you click Connect.
       </p>
+
+      <div class="dt-turbo-benefits" aria-label="Turbo capabilities">
+        <div class="dt-turbo-benefit">
+          <strong>Direct Disk Pipeline</strong>
+          <span>Streams big folders straight from disk with <code>BLAKE3</code> integrity (no browser RAM limit).</span>
+        </div>
+        <div class="dt-turbo-benefit">
+          <strong>Full Wire Speed</strong>
+          <span>Uses parallel Multi&#8209;TCP+TLS or QUIC streams to saturate Gigabit Ethernet &amp; Wi&#8209;Fi 6/7.</span>
+        </div>
+        <div class="dt-turbo-benefit">
+          <strong>Faster Phone Sends</strong>
+          <span>Enables One&#8209;Sided LAN mode so phones in Chrome/Safari transfer faster with this PC.</span>
+        </div>
+      </div>
+
+      <div class="dt-turbo-steps" aria-label="How to start Turbo Mode">
+        <div class="dt-turbo-steps-head">
+          <span class="se-fs-13 se-fw-600 se-ink">How to install &amp; start</span>
+          <span class="se-fs-12 se-ink-3">3 quick steps · no router setup</span>
+        </div>
+
+        <ol class="dt-turbo-step-list">
+          <li>
+            <span class="dt-turbo-step-num tabular" aria-hidden="true">1</span>
+            <div>
+              <strong class="dt-turbo-step-title">Download &amp; install once</strong>
+              <p>
+                Download the installer for <strong>{desktopPlatform.label}</strong> below and run it. No router setup needed (if Windows SmartScreen prompts on unsigned beta builds, choose <em>More info → Run anyway</em>).
+              </p>
+            </div>
+          </li>
+          <li>
+            <span class="dt-turbo-step-num tabular" aria-hidden="true">2</span>
+            <div>
+              <strong class="dt-turbo-step-title">Start &amp; keep in system tray</strong>
+              <p>
+                Open <strong>ShareEngine Turbo</strong> from Start Menu / Applications (or click <em>Launch App</em> below) so its orange icon appears in your taskbar tray.
+              </p>
+            </div>
+          </li>
+          <li>
+            <span class="dt-turbo-step-num tabular" aria-hidden="true">3</span>
+            <div>
+              <strong class="dt-turbo-step-title">Connect &amp; approve access</strong>
+              <p>
+                Click <strong>Connect to Turbo</strong>, allow your browser’s <em>Local network access</em> prompt, and approve the tray popup.
+              </p>
+            </div>
+          </li>
+        </ol>
+      </div>
+
       {#if turbo.status === "connected"}
         <div
-          class="se-surface-inset-md"
+          class="dt-turbo-status dt-turbo-status-ok"
           data-testid="turbo-connected-box"
         >
-          <strong>Connected</strong> · <code>127.0.0.1:{turbo.port}</code> ({turbo.eventChannel?.toUpperCase() ?? "WS"}) · Transport: <code>{turbo.transport === "quic" ? "QUIC" : "Multi-TCP+TLS"}</code>
+          <div class="dt-turbo-status-head">
+            <span class="se-live-dot" aria-hidden="true"></span>
+            <strong>Connected</strong>
+            <span class="se-badge tabular">127.0.0.1:{turbo.port}</span>
+            <span class="se-badge">{turbo.transport === "quic" ? "QUIC" : "Multi-TCP+TLS"} · {turbo.eventChannel?.toUpperCase() ?? "WS"}</span>
+          </div>
+          <p class="se-m-0 se-mt-6 se-fs-13 se-ink-2">
+            Turbo Engine is active. Drop files onto any nearby device card or open Settings to enable One&#8209;Sided LAN mode for phones.
+          </p>
         </div>
       {:else if turbo.error}
         <div
-          class="se-surface-inset-md"
+          class="dt-turbo-status dt-turbo-status-warn"
           data-testid="turbo-error-box"
         >
           <strong>{turbo.status === "denied" ? "Local Network Access blocked" : "Turbo helper unreachable"}</strong>
-          <p class="se-m-0 se-mt-6 se-ink-2">{turbo.error}</p>
+          <p class="se-m-0 se-mt-4 se-fs-13 se-ink-2">{turbo.error}</p>
           {#if turbo.status === "denied"}
-            <p class="se-m-0 se-mt-6 se-ink-3 se-fs-13">
-              Click the tune/lock icon in the browser address bar → Site Settings → Local network access → Allow, then retry.
+            <p class="se-m-0 se-mt-6 se-ink-3 se-fs-12">
+              Click the tune / lock icon next to the browser address bar → <strong>Site Settings</strong> → <strong>Local network access → Allow</strong>, then click <strong>Retry Connect</strong>.
             </p>
           {:else}
-            <p class="se-m-0 se-mt-6 se-ink-3 se-fs-13">
-              Web Mode works in any browser or phone; install and launch the native Turbo desktop app to unlock multi-stream native desktop and One-Sided LAN speeds.
+            <p class="se-m-0 se-mt-6 se-ink-3 se-fs-12">
+              Make sure <strong>ShareEngine Turbo</strong> is installed and visible in your system tray (or click <strong>Launch Turbo App</strong>), then click <strong>Retry Connect</strong>. Web Mode works on any device without the helper.
             </p>
           {/if}
         </div>
       {/if}
-      <div class="dt-actions-row">
-        {#if turbo.status === "connected"}
-          <NeumorphicButton variant="secondary" onclick={() => void onDisconnectTurbo?.()}>
-            Disconnect
-          </NeumorphicButton>
-          <NeumorphicButton variant="primary" onclick={closeTurboModal}>
-            Done
-          </NeumorphicButton>
-        {:else if turbo.status === "unavailable"}
-          <NeumorphicButton variant="secondary" onclick={closeTurboModal}>
-            Cancel
-          </NeumorphicButton>
-          <NeumorphicButton
-            variant="secondary"
-            disabled={launchingTurbo}
-            testId="turbo-connect-confirm-btn"
-            onclick={() => void onConnectTurbo?.()}
-          >
-            Retry Connect
-          </NeumorphicButton>
-          <NeumorphicButton
-            variant="secondary"
-            disabled={launchingTurbo}
-            testId="turbo-launch-btn"
-            onclick={handleLaunchTurbo}
-          >
-            {launchingTurbo ? "Launching Turbo…" : "Launch Turbo App"}
-          </NeumorphicButton>
-          <a
-            href={RELEASES_LATEST_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="se-btn se-btn-primary"
-            data-testid="turbo-download-link"
-          >
-            Download Turbo App ({desktopPlatform.label})
-          </a>
-        {:else}
-          <NeumorphicButton variant="secondary" onclick={closeTurboModal}>
-            Cancel
-          </NeumorphicButton>
-          <a
-            href={RELEASES_LATEST_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="se-btn se-btn-secondary"
-            data-testid="turbo-download-link"
-          >
-            Download Turbo App ({desktopPlatform.label})
-          </a>
-          <NeumorphicButton
-            variant="primary"
-            disabled={turbo.status === "connecting"}
-            testId="turbo-connect-confirm-btn"
-            onclick={() => void onConnectTurbo?.()}
-          >
-            {turbo.status === "connecting" ? "Connecting…" : turbo.status === "denied" ? "Retry Connect" : "Connect to Turbo"}
-          </NeumorphicButton>
-        {/if}
+
+      <div class="dt-turbo-footer">
+        <div class="dt-turbo-footer-left">
+          {#if turbo.status === "connected"}
+            <NeumorphicButton variant="secondary" onclick={() => void onDisconnectTurbo?.()}>
+              Disconnect
+            </NeumorphicButton>
+          {:else}
+            <NeumorphicButton variant="secondary" onclick={closeTurboModal}>
+              Cancel
+            </NeumorphicButton>
+          {/if}
+        </div>
+
+        <div class="dt-turbo-footer-right">
+          {#if turbo.status === "connected"}
+            <NeumorphicButton variant="primary" onclick={closeTurboModal}>
+              Done
+            </NeumorphicButton>
+          {:else if turbo.status === "unavailable"}
+            <NeumorphicButton
+              variant="secondary"
+              disabled={launchingTurbo}
+              testId="turbo-launch-btn"
+              onclick={handleLaunchTurbo}
+            >
+              {launchingTurbo ? "Launching…" : "Launch App"}
+            </NeumorphicButton>
+            <NeumorphicButton
+              variant="secondary"
+              disabled={launchingTurbo}
+              testId="turbo-connect-confirm-btn"
+              onclick={() => void onConnectTurbo?.()}
+            >
+              Retry Connect
+            </NeumorphicButton>
+            <a
+              href={RELEASES_LATEST_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="se-btn se-btn-primary"
+              data-testid="turbo-download-link"
+            >
+              Download ({desktopPlatform.label})
+            </a>
+          {:else}
+            <a
+              href={RELEASES_LATEST_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="se-btn se-btn-secondary"
+              data-testid="turbo-download-link"
+            >
+              Download ({desktopPlatform.label})
+            </a>
+            <NeumorphicButton
+              variant="secondary"
+              disabled={launchingTurbo || turbo.status === "connecting"}
+              testId="turbo-launch-btn"
+              onclick={handleLaunchTurbo}
+            >
+              {launchingTurbo ? "Launching…" : "Launch App"}
+            </NeumorphicButton>
+            <NeumorphicButton
+              variant="primary"
+              disabled={turbo.status === "connecting"}
+              testId="turbo-connect-confirm-btn"
+              onclick={() => void onConnectTurbo?.()}
+            >
+              {turbo.status === "connecting" ? "Connecting…" : turbo.status === "denied" ? "Retry Connect" : "Connect to Turbo"}
+            </NeumorphicButton>
+          {/if}
+        </div>
       </div>
     </div>
   </div>

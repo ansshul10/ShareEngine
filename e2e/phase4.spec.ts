@@ -220,6 +220,12 @@ test("enforces explicit LNA consent (no load probe), CORP headers, and completes
     connectedClickStarted = true;
     await pageA.getByTestId("nav-turbo-btn").click();
     await expect(pageA.getByText(/ShareEngine needs to talk to the native Turbo helper app/)).toBeVisible();
+    const screenshotsDir = path.join(__dirname, "screenshots");
+    fs.mkdirSync(screenshotsDir, { recursive: true });
+    await pageA.screenshot({
+      path: path.join(screenshotsDir, "desktop-dark-turbo-modal-1440x900.png"),
+      fullPage: false,
+    });
     await pageA.getByTestId("turbo-connect-confirm-btn").click();
     await expect(pageA.getByTestId("turbo-connected-box")).toBeVisible();
     await pageA.getByRole("button", { name: "Done", exact: true }).click();
@@ -285,8 +291,6 @@ test("enforces explicit LNA consent (no load probe), CORP headers, and completes
     expect(actualSha).toBe(expectedSha);
 
     // Verify Desktop Turbo Settings card and Mobile isolation
-    const screenshotsDir = path.join(__dirname, "screenshots");
-    fs.mkdirSync(screenshotsDir, { recursive: true });
     await pageA.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(pageA.getByTestId("settings-turbo-status")).toBeVisible();
     const oneSidedSwitch = pageA.getByRole("switch", { name: "One-Sided LAN Mode" });

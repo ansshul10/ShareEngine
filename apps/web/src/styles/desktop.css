@@ -1622,3 +1622,188 @@ button.dt-header-pill:active {
   color: var(--ink-2);
   line-height: 1.45;
 }
+
+/* Desktop Turbo Setup & Connect Modal */
+.dt-turbo-modal {
+  max-width: 740px;
+  padding: 24px 28px;
+  gap: 14px;
+}
+
+.dt-turbo-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-md);
+}
+
+.dt-turbo-title-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+}
+
+.dt-turbo-icon {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-sm);
+  background-color: var(--accent);
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-soft-sm);
+}
+
+.dt-turbo-benefits {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 760px) {
+  .dt-turbo-benefits {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dt-turbo-benefit {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background-color: var(--surface-2);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dt-turbo-benefit strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dt-turbo-benefit span {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+.dt-turbo-steps {
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background-color: var(--surface-2);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-soft-in);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dt-turbo-steps-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.dt-turbo-step-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dt-turbo-step-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.dt-turbo-step-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dt-turbo-step-list p {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: var(--ink-2);
+}
+
+.dt-turbo-step-list p strong {
+  display: inline;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dt-turbo-step-num {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-pill);
+  background-color: var(--surface);
+  border: 1px solid var(--accent-border);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dt-turbo-status {
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  background-color: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.dt-turbo-status-warn {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.dt-turbo-status-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dt-turbo-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.dt-turbo-footer-left,
+.dt-turbo-footer-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dt-turbo-footer-right {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.dt-turbo-footer .se-btn {
+  min-height: 40px;
+  padding: 8px 16px;
+  font-size: 13px;
+}
