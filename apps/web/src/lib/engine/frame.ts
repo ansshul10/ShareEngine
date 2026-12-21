@@ -9,6 +9,27 @@ export const MAX_CHUNK_SIZE = 256 * 1024;
 export const FRAME_FLAG_EOF = 0x01;
 export const FRAME_FLAG_PROBE = 0x80;
 
+/**
+ * Computes optimal WebRTC chunk payload bytes (excluding the 24-byte frame header)
+ * from connected `RTCPeerConnection.sctp.maxMessageSize` limits. Scales up to 256 KiB
+ * frames when peers advertise >= 256 KiB SCTP messages, cutting framing & IPC overhead 4x.
+ */
+export function resolveOptimalPayloadBytes(sctpLimits: number[]): number {
+  const valid = sctpLimits.filter((n) => typeof n === "number" && Number.isFinite(n) && n > 0);
+  const minMaxMsg = valid.length > 0 ? Math.min(...valid) : MAX_CHUNK_SIZE;
+  let targetFrameBytes: number;
+  if (minMaxMsg >= MAX_CHUNK_SIZE) {
+    targetFrameBytes = MAX_CHUNK_SIZE;
+  } else if (minMaxMsg >= 128 * 1024) {
+    targetFrameBytes = 128 * 1024;
+  } else if (minMaxMsg >= DEFAULT_CHUNK_SIZE) {
+    targetFrameBytes = DEFAULT_CHUNK_SIZE;
+  } else {
+    targetFrameBytes = Math.min(minMaxMsg, 16 * 1024);
+  }
+  return Math.max(4096, Math.min(targetFrameBytes, minMaxMsg) - FRAME_HEADER_LEN);
+}
+
 export const FrameType = {
   Data: 0x01,
   DataZstd: 0x02,

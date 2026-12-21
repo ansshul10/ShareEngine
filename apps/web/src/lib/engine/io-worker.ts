@@ -31,6 +31,7 @@ import { Zip64Writer } from "./zip64.js";
 
 const HIGH_WATER_BYTES = 4 * 1024 * 1024;
 const LOW_THRESHOLD_BYTES = 1 * 1024 * 1024;
+const MAX_INFLIGHT_OPFS_WRITES = 8; // <= 32 MiB buffered OPFS offload ceiling
 
 export interface SendBundleFileInput {
   index: number;
@@ -44,6 +45,7 @@ export interface SendBundleFileInput {
 type WorkerCommand =
   | { type: "attach-channels"; role: "sender" | "receiver"; channels: RTCDataChannel[] }
   | { type: "attach-channel"; role: "sender" | "receiver"; channel: RTCDataChannel; expectedCount: number }
+  | { type: "attach-opfs-port"; port: MessagePort }
   | { type: "set-active-channels"; count: number }
   | { type: "run-probe-send"; transferId: number; payloadBytes: number; steps: number[]; stepDurationMs: number }
   | { type: "probe-step-continue" }
@@ -132,6 +134,11 @@ let zstdCodec: ZstdCodec | null = null;
 const probeBuf = new Uint8Array(64 * 1024);
 probeBuf.fill(0x37);
 
+let opfsPort: MessagePort | null = null;
+let opfsPortSeq = 1;
+const opfsCtrlWaiters = new Map<number, { resolve: () => void; reject: (err: Error) => void }>();
+let opfsWriteWaiters: Array<() => void> = [];
+
 let probeRecvStartedAt: number | null = null;
 let probeRecvBytes = 0;
 let probeContinueResolve: (() => void) | null = null;
@@ -143,6 +150,7 @@ interface RecvSession {
   isFolder: boolean;
   storageMode: "opfs-file" | "opfs-zip64" | "opfs-text" | "fsa-file" | "fsa-dir";
   opfsFileName: string;
+  opfsPortOpen: boolean;
   entries: ManifestEntryWire[];
   packTotalBytes: number[];
   descriptors: StreamBlockDescriptor[];
@@ -402,6 +410,10 @@ self.onmessage = (ev: MessageEvent<WorkerCommand>) => {
       bindWorkerChannel(msg.channel, msg.role);
       return;
 
+    case "attach-opfs-port":
+      attachOpfsPort(msg.port);
+      return;
+
     case "set-active-channels":
       activeChannelCount = Math.max(1, Math.min(msg.count, channels.length));
       return;
@@ -526,6 +538,8 @@ self.onmessage = (ev: MessageEvent<WorkerCommand>) => {
       senderCredits?.close();
       for (const r of resumeResolvers) r();
       resumeResolvers = [];
+      for (const w of opfsWriteWaiters) w();
+      opfsWriteWaiters = [];
       flushCloseReceiverForResume();
       return;
 
@@ -545,10 +559,68 @@ self.onmessage = (ev: MessageEvent<WorkerCommand>) => {
       probeContinueResolve = null;
       for (const r of resumeResolvers) r();
       resumeResolvers = [];
+      for (const w of opfsWriteWaiters) w();
+      opfsWriteWaiters = [];
       void cleanupReceiverOnCancel();
       return;
   }
 };
+
+function attachOpfsPort(port: MessagePort): void {
+  opfsPort = port;
+  port.onmessage = (ev: MessageEvent<{ type: string; id?: number; message?: string }>) => {
+    const m = ev.data;
+    if (!m) return;
+    if (m.type === "written" && typeof m.id === "number") {
+      if (recv) {
+        recv.inFlightWrites = Math.max(0, recv.inFlightWrites - 1);
+        opfsWriteWaiters.shift()?.();
+        const h = recv.verifiedHashes[m.id] ?? "";
+        self.postMessage({
+          type: "block-verified",
+          globalBlockIndex: m.id,
+          hashHex: h,
+          bitmapBase64: recv.bitmap.toBase64(),
+          completedBlocks: recv.bitmap.completedCount(),
+        });
+        void maybeFinalizeReceiver();
+      }
+      return;
+    }
+    const pendingId = typeof m.id === "number" ? -Math.abs(m.id) : null;
+    if (m.type === "error") {
+      const msgText = m.message || "OPFS offload worker error";
+      if (pendingId !== null && opfsCtrlWaiters.has(pendingId)) {
+        const w = opfsCtrlWaiters.get(pendingId)!;
+        opfsCtrlWaiters.delete(pendingId);
+        w.reject(new Error(msgText));
+      } else {
+        canceled = true;
+        for (const wake of opfsWriteWaiters) wake();
+        opfsWriteWaiters = [];
+        void cleanupReceiverOnCancel();
+        self.postMessage({ type: "worker-error", message: msgText });
+      }
+      return;
+    }
+    if (pendingId !== null) {
+      const w = opfsCtrlWaiters.get(pendingId);
+      if (w) {
+        opfsCtrlWaiters.delete(pendingId);
+        w.resolve();
+      }
+    }
+  };
+}
+
+function callOpfsPort(msg: Record<string, unknown>): Promise<void> {
+  if (!opfsPort) return Promise.reject(new Error("OPFS offload port not attached"));
+  const negId = -(opfsPortSeq++);
+  return new Promise((resolve, reject) => {
+    opfsCtrlWaiters.set(negId, { resolve, reject });
+    opfsPort!.postMessage({ ...msg, id: Math.abs(negId) });
+  });
+}
 
 async function runProbeSender(
   transferId: number,
@@ -664,13 +736,19 @@ async function runSenderBundle(
     const readAndHashBlock = async (
       d: StreamBlockDescriptor,
     ): Promise<{ d: StreamBlockDescriptor; view: Uint8Array; hashPromise: Promise<string> }> => {
-      const view = await readDescriptorBytes(d);
-      const hashPromise = hashPool.hashBlock(view).then((hex) => {
+      const raw = await readDescriptorBytes(d);
+      if (raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength && raw.buffer instanceof ArrayBuffer) {
+        const { hashHex, buffer } = await hashPool.hashOwnedBuffer(raw.buffer);
+        blockHashesHex[d.globalBlockIndex] = hashHex;
+        self.postMessage({ type: "block-hash", blockIndex: d.globalBlockIndex, hashHex });
+        return { d, view: new Uint8Array(buffer), hashPromise: Promise.resolve(hashHex) };
+      }
+      const hashPromise = hashPool.hashBlock(raw).then((hex) => {
         blockHashesHex[d.globalBlockIndex] = hex;
         self.postMessage({ type: "block-hash", blockIndex: d.globalBlockIndex, hashHex: hex });
         return hex;
       });
-      return { d, view, hashPromise };
+      return { d, view: raw, hashPromise };
     };
 
     const pendingToSend = descriptors.filter((d) => !skipSet.has(d.globalBlockIndex));
@@ -852,8 +930,16 @@ async function initReceiverBundle(
     let opfsRoot: FileSystemDirectoryHandle | null = null;
     let access: FileSystemSyncAccessHandle | null = null;
     let zip64: Zip64Writer | null = null;
+    let opfsPortOpen = false;
 
-    if (msg.storageMode === "opfs-file" || msg.storageMode === "opfs-zip64") {
+    if (msg.storageMode === "opfs-file" && opfsPort) {
+      await callOpfsPort({
+        type: "open",
+        fileName: msg.opfsFileName,
+        truncateZero: msg.totalBytes === 0,
+      });
+      opfsPortOpen = true;
+    } else if (msg.storageMode === "opfs-file" || msg.storageMode === "opfs-zip64") {
       opfsRoot = await navigator.storage.getDirectory();
       const fh = await opfsRoot.getFileHandle(msg.opfsFileName, { create: true });
       access = await fh.createSyncAccessHandle();
@@ -876,6 +962,7 @@ async function initReceiverBundle(
       isFolder: msg.isFolder,
       storageMode: msg.storageMode,
       opfsFileName: msg.opfsFileName,
+      opfsPortOpen,
       entries: msg.entries,
       packTotalBytes: msg.packTotalBytes,
       descriptors,
@@ -1047,7 +1134,16 @@ async function maybeVerifyBlock(globalIdx: number): Promise<void> {
 
   recv.verifyingSet.add(globalIdx);
   try {
-    const actualHex = await hashPool.hashBlock(buf);
+    let actualHex: string;
+    let verifiedBuf: Uint8Array;
+    if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength && buf.buffer instanceof ArrayBuffer) {
+      const hashed = await hashPool.hashOwnedBuffer(buf.buffer);
+      actualHex = hashed.hashHex;
+      verifiedBuf = new Uint8Array(hashed.buffer);
+    } else {
+      actualHex = await hashPool.hashBlock(buf);
+      verifiedBuf = buf;
+    }
     if (!recv || canceled) return;
     if (actualHex !== expectedHex) {
       throw new Error(`BLAKE3 block verification failed on block ${globalIdx}`);
@@ -1060,15 +1156,32 @@ async function maybeVerifyBlock(globalIdx: number): Promise<void> {
 
     const desc = recv.descriptors[globalIdx]!;
 
-    if (recv.storageMode === "opfs-file" && recv.access) {
-      recv.access.write(buf, { at: desc.byteOffsetInStream });
-      self.postMessage({
-        type: "block-verified",
-        globalBlockIndex: globalIdx,
-        hashHex: actualHex,
-        bitmapBase64: recv.bitmap.toBase64(),
-        completedBlocks: recv.bitmap.completedCount(),
-      });
+    if (recv.storageMode === "opfs-file") {
+      if (recv.opfsPortOpen && opfsPort) {
+        while (recv && !canceled && recv.inFlightWrites >= MAX_INFLIGHT_OPFS_WRITES) {
+          await new Promise<void>((resolve) => opfsWriteWaiters.push(resolve));
+        }
+        if (!recv || canceled || !recv.opfsPortOpen || !opfsPort) return;
+        recv.inFlightWrites += 1;
+        opfsPort.postMessage(
+          {
+            type: "write",
+            id: globalIdx,
+            position: desc.byteOffsetInStream,
+            data: verifiedBuf.buffer,
+          },
+          [verifiedBuf.buffer],
+        );
+      } else if (recv.access) {
+        recv.access.write(verifiedBuf, { at: desc.byteOffsetInStream });
+        self.postMessage({
+          type: "block-verified",
+          globalBlockIndex: globalIdx,
+          hashHex: actualHex,
+          bitmapBase64: recv.bitmap.toBase64(),
+          completedBlocks: recv.bitmap.completedCount(),
+        });
+      }
     } else if (recv.storageMode === "fsa-file") {
       recv.inFlightWrites += 1;
       self.postMessage(
@@ -1076,17 +1189,17 @@ async function maybeVerifyBlock(globalIdx: number): Promise<void> {
           type: "fsa-write-block",
           globalBlockIndex: globalIdx,
           offset: desc.byteOffsetInStream,
-          buffer: buf.buffer,
+          buffer: verifiedBuf.buffer,
         },
-        [buf.buffer],
+        [verifiedBuf.buffer],
       );
     } else if (recv.storageMode === "fsa-dir") {
-      await handleDirVerifiedBlock(desc, buf);
+      await handleDirVerifiedBlock(desc, verifiedBuf);
     } else if (recv.storageMode === "opfs-zip64") {
-      recv.verifiedOrderBuffer.set(globalIdx, buf);
+      recv.verifiedOrderBuffer.set(globalIdx, verifiedBuf);
       await flushZipBlocks();
     } else if (recv.storageMode === "opfs-text") {
-      recv.textBlocks.set(globalIdx, buf);
+      recv.textBlocks.set(globalIdx, verifiedBuf);
       self.postMessage({
         type: "block-verified",
         globalBlockIndex: globalIdx,
@@ -1312,9 +1425,14 @@ async function maybeFinalizeReceiver(): Promise<void> {
     }
 
     if (recv.storageMode === "opfs-file") {
-      recv.access?.flush();
-      recv.access?.close();
-      recv.access = null;
+      if (recv.opfsPortOpen && opfsPort) {
+        await callOpfsPort({ type: "close" });
+        recv.opfsPortOpen = false;
+      } else {
+        recv.access?.flush();
+        recv.access?.close();
+        recv.access = null;
+      }
       self.postMessage({
         type: "recv-verified-opfs",
         opfsFileName: recv.opfsFileName,
@@ -1342,11 +1460,15 @@ async function maybeFinalizeReceiver(): Promise<void> {
 
 async function cleanupReceiverOnCancel(): Promise<void> {
   if (!recv) return;
-  const { access, opfsRoot, opfsFileName } = recv;
+  const { access, opfsRoot, opfsFileName, opfsPortOpen } = recv;
   recv = null;
   try {
-    access?.close();
-    await opfsRoot?.removeEntry(opfsFileName);
+    if (opfsPortOpen && opfsPort) {
+      await callOpfsPort({ type: "abort" }).catch(() => {});
+    } else {
+      access?.close();
+      await opfsRoot?.removeEntry(opfsFileName);
+    }
   } catch {
     // ignore cleanup errors
   }
@@ -1354,11 +1476,15 @@ async function cleanupReceiverOnCancel(): Promise<void> {
 
 function flushCloseReceiverForResume(): void {
   if (!recv) return;
-  const { access } = recv;
+  const { access, opfsPortOpen } = recv;
   recv = null;
   try {
-    access?.flush();
-    access?.close();
+    if (opfsPortOpen && opfsPort) {
+      opfsPort.postMessage({ type: "close", id: 0 });
+    } else {
+      access?.flush();
+      access?.close();
+    }
   } catch {
     // ignore close errors
   }

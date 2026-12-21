@@ -4,9 +4,9 @@
   "transport": "tcpTls",
   "streams": 8,
   "bytesMib": 1024,
-  "elapsedMs": 286.3616,
-  "throughputMbPerS": 3575.8984444841767,
-  "diskBackedElapsedMs": 996.3894,
-  "diskBackedMbPerS": 513.8553260402008,
+  "elapsedMs": 165.6736,
+  "throughputMbPerS": 6180.82784462944,
+  "diskBackedElapsedMs": 700.0746,
+  "diskBackedMbPerS": 731.3506303471087,
   "verifiedIntegrity": true
 }

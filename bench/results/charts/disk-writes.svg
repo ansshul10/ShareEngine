@@ -39,27 +39,27 @@
 <rect x="270" y="410" width="460.0" height="20" rx="6" fill="#F86939" />
 <text x="738.0" y="424" fill="#F5F4EB" font-size="12" font-family="monospace">3967.2 MB/s</text>
 <text x="258" y="456" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write seq 64 KiB</text>
-<rect x="270" y="442" width="24.3" height="20" rx="6" fill="#B9B8AE" />
-<text x="302.3" y="456" fill="#F5F4EB" font-size="12" font-family="monospace">209.5 MB/s</text>
+<rect x="270" y="442" width="25.6" height="20" rx="6" fill="#B9B8AE" />
+<text x="303.6" y="456" fill="#F5F4EB" font-size="12" font-family="monospace">221.0 MB/s</text>
 <text x="258" y="488" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write ooo 64 KiB</text>
-<rect x="270" y="474" width="26.2" height="20" rx="6" fill="#B9B8AE" />
-<text x="304.2" y="488" fill="#F5F4EB" font-size="12" font-family="monospace">225.8 MB/s</text>
+<rect x="270" y="474" width="26.8" height="20" rx="6" fill="#B9B8AE" />
+<text x="304.8" y="488" fill="#F5F4EB" font-size="12" font-family="monospace">231.0 MB/s</text>
 <text x="258" y="520" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write seq 256 KiB</text>
-<rect x="270" y="506" width="46.6" height="20" rx="6" fill="#B9B8AE" />
-<text x="324.6" y="520" fill="#F5F4EB" font-size="12" font-family="monospace">401.9 MB/s</text>
+<rect x="270" y="506" width="49.4" height="20" rx="6" fill="#B9B8AE" />
+<text x="327.4" y="520" fill="#F5F4EB" font-size="12" font-family="monospace">425.7 MB/s</text>
 <text x="258" y="552" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write seq 1 MiB</text>
-<rect x="270" y="538" width="62.7" height="20" rx="6" fill="#B9B8AE" />
-<text x="340.7" y="552" fill="#F5F4EB" font-size="12" font-family="monospace">540.5 MB/s</text>
+<rect x="270" y="538" width="65.7" height="20" rx="6" fill="#B9B8AE" />
+<text x="343.7" y="552" fill="#F5F4EB" font-size="12" font-family="monospace">566.9 MB/s</text>
 <text x="258" y="584" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write seq 4 MiB</text>
-<rect x="270" y="570" width="75.9" height="20" rx="6" fill="#F86939" />
-<text x="353.9" y="584" fill="#F5F4EB" font-size="12" font-family="monospace">654.8 MB/s</text>
+<rect x="270" y="570" width="76.2" height="20" rx="6" fill="#F86939" />
+<text x="354.2" y="584" fill="#F5F4EB" font-size="12" font-family="monospace">656.9 MB/s</text>
 <text x="258" y="616" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser opfs write ooo 4 MiB</text>
-<rect x="270" y="602" width="78.1" height="20" rx="6" fill="#F86939" />
-<text x="356.1" y="616" fill="#F5F4EB" font-size="12" font-family="monospace">673.9 MB/s</text>
+<rect x="270" y="602" width="83.3" height="20" rx="6" fill="#F86939" />
+<text x="361.3" y="616" fill="#F5F4EB" font-size="12" font-family="monospace">718.0 MB/s</text>
 <text x="258" y="648" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser file_slice read_only seq 4 MiB</text>
-<rect x="270" y="634" width="127.4" height="20" rx="6" fill="#F86939" />
-<text x="405.4" y="648" fill="#F5F4EB" font-size="12" font-family="monospace">1098.5 MB/s</text>
+<rect x="270" y="634" width="131.3" height="20" rx="6" fill="#F86939" />
+<text x="409.3" y="648" fill="#F5F4EB" font-size="12" font-family="monospace">1132.5 MB/s</text>
 <text x="258" y="680" text-anchor="end" fill="#F5F4EB" font-size="12" font-family="system-ui, sans-serif">Browser file_slice read_blake3 seq 4 MiB</text>
-<rect x="270" y="666" width="47.8" height="20" rx="6" fill="#F86939" />
-<text x="325.8" y="680" fill="#F5F4EB" font-size="12" font-family="monospace">412.4 MB/s</text>
+<rect x="270" y="666" width="69.6" height="20" rx="6" fill="#F86939" />
+<text x="347.6" y="680" fill="#F5F4EB" font-size="12" font-family="monospace">600.1 MB/s</text>
 </svg>

@@ -18,6 +18,7 @@ import {
   DEFAULT_CHUNK_SIZE,
   FRAME_HEADER_LEN,
   MAX_CHUNK_SIZE,
+  resolveOptimalPayloadBytes,
 } from "./frame.js";
 import { LazyBlake3Pool } from "./hash-pool.js";
 import { classifyCandidatePairs, type SelectedCandidatePairInfo } from "./ice-policy.js";
@@ -137,6 +138,7 @@ export class WebRtcTransferManager {
   private pcs: RTCPeerConnection[] = [];
   private ctrlChannel: RTCDataChannel | null = null;
   private worker: Worker | null = null;
+  private opfsOffloadWorker: Worker | null = null;
   private fsaWritable: FileSystemWritableFileStream | null = null;
   private dirWriter: DirectoryTreeWriter | null = null;
   private pendingOffer: IncomingOfferContext | null = null;
@@ -319,6 +321,7 @@ export class WebRtcTransferManager {
     this.broadcastPeers.clear();
 
     const worker = new Worker(new URL("./io-worker.ts", import.meta.url), { type: "module" });
+    this.terminateWorkers();
     this.worker = worker;
 
     for (const p of peers) {
@@ -435,7 +438,7 @@ export class WebRtcTransferManager {
         transferId,
         file: fileMeta,
         peerConnections: perPeerConns,
-        chunkBytes: DEFAULT_CHUNK_SIZE,
+        chunkBytes: MAX_CHUNK_SIZE,
         offerKind: "bundle",
         broadcastGroupId: groupId,
         manifest: summary,
@@ -633,7 +636,7 @@ export class WebRtcTransferManager {
       transferId,
       file: fileMeta,
       peerConnections: useProbeCount,
-      chunkBytes: DEFAULT_CHUNK_SIZE,
+      chunkBytes: MAX_CHUNK_SIZE,
       offerKind,
       manifest: summary,
       ...(resumeRecord ? { resumeOfTransferId: resumeRecord.transferId } : {}),
@@ -1701,7 +1704,20 @@ export class WebRtcTransferManager {
     this.pendingIce = Array.from({ length: count }, () => []);
 
     const worker = new Worker(new URL("./io-worker.ts", import.meta.url), { type: "module" });
+    this.terminateWorkers();
     this.worker = worker;
+    if (storageMode === "opfs-file") {
+      const opfsWorker = new Worker(new URL("./opfs-sync-worker.ts", import.meta.url), {
+        type: "module",
+      });
+      opfsWorker.onerror = (ev) => {
+        this.failTransfer(ev.message || "OPFS offload worker failed");
+      };
+      this.opfsOffloadWorker = opfsWorker;
+      const channel = new MessageChannel();
+      opfsWorker.postMessage({ type: "attach-port", port: channel.port1 }, [channel.port1]);
+      worker.postMessage({ type: "attach-opfs-port", port: channel.port2 }, [channel.port2]);
+    }
 
     let ctrlOpen = false;
     let workerOpen = false;
@@ -2037,6 +2053,7 @@ export class WebRtcTransferManager {
     this.pendingIce = Array.from({ length: count }, () => []);
 
     const worker = new Worker(new URL("./io-worker.ts", import.meta.url), { type: "module" });
+    this.terminateWorkers();
     this.worker = worker;
 
     let ctrlOpen = false;
@@ -2049,14 +2066,8 @@ export class WebRtcTransferManager {
     let chosenN = Math.min(2, count);
     let dataStarted = false;
 
-    const payloadBytes = () => {
-      const limits = this.pcs
-        .map((pc) => pc.sctp?.maxMessageSize)
-        .filter((n): n is number => typeof n === "number" && n > 0);
-      const maxMsg = limits.length > 0 ? Math.min(...limits) : MAX_CHUNK_SIZE;
-      const cap = maxMsg < 64 * 1024 ? 16 * 1024 : Math.min(maxMsg, MAX_CHUNK_SIZE);
-      return Math.max(4096, Math.min(DEFAULT_CHUNK_SIZE, cap) - FRAME_HEADER_LEN);
-    };
+    const payloadBytes = () =>
+      resolveOptimalPayloadBytes(this.pcs.map((pc) => pc.sctp?.maxMessageSize ?? 0));
 
     const maybeStartTransferring = () => {
       if (dataStarted || !ctrlOpen || !workerOpen || !receiverReady || !probeDone) return;
@@ -2346,6 +2357,7 @@ export class WebRtcTransferManager {
     this.activePeer = lab.peer;
 
     const worker = new Worker(new URL("./io-worker.ts", import.meta.url), { type: "module" });
+    this.terminateWorkers();
     this.worker = worker;
 
     let ctrlOpen = false;
@@ -2652,6 +2664,13 @@ export class WebRtcTransferManager {
     }
   }
 
+  private terminateWorkers(): void {
+    this.worker?.terminate();
+    this.worker = null;
+    this.opfsOffloadWorker?.terminate();
+    this.opfsOffloadWorker = null;
+  }
+
   private finishTransfer(totalBytes: number, rootHashHex: string): void {
     const cur = transferStore.get();
     if (cur.status === "done") return;
@@ -2681,8 +2700,7 @@ export class WebRtcTransferManager {
     this.localSdpSent = [];
     this.pendingIce = [];
     this.ctrlChannel = null;
-    this.worker?.terminate();
-    this.worker = null;
+    this.terminateWorkers();
     this.pendingOffer = null;
     this.pendingBundle = null;
     this.pendingSendPlan = null;
@@ -2725,8 +2743,7 @@ export class WebRtcTransferManager {
     this.localSdpSent = [];
     this.pendingIce = [];
     this.ctrlChannel = null;
-    this.worker?.terminate();
-    this.worker = null;
+    this.terminateWorkers();
     void this.fsaWritable?.close().catch(() => {});
     this.fsaWritable = null;
     void this.dirWriter?.flushAndCloseAll().catch(() => {});
@@ -2946,12 +2963,9 @@ export class WebRtcTransferManager {
           if (parsed.t === "recv-ready") {
             if (!bp.recvReady) {
               bp.recvReady = true;
-              const limits = bp.pcs
-                .map((c) => c.sctp?.maxMessageSize)
-                .filter((n): n is number => typeof n === "number" && n > 0);
-              const maxMsg = limits.length > 0 ? Math.min(...limits) : MAX_CHUNK_SIZE;
-              const cap = maxMsg < 64 * 1024 ? 16 * 1024 : Math.min(maxMsg, MAX_CHUNK_SIZE);
-              const pBytes = Math.max(4096, Math.min(DEFAULT_CHUNK_SIZE, cap) - FRAME_HEADER_LEN);
+              const pBytes = resolveOptimalPayloadBytes(
+                bp.pcs.map((c) => c.sctp?.maxMessageSize ?? 0),
+              );
               this.worker?.postMessage({
                 type: "broadcast-peer-ready",
                 peerId: bp.peer.deviceId,
@@ -3270,8 +3284,7 @@ export class WebRtcTransferManager {
     this.localSdpSent = [];
     this.pendingIce = [];
     this.ctrlChannel = null;
-    this.worker?.terminate();
-    this.worker = null;
+    this.terminateWorkers();
     this.pendingOffer = null;
     this.pendingBundle = null;
     this.pendingSendPlan = null;

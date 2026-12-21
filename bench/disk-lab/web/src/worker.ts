@@ -1,4 +1,4 @@
-import { createBLAKE3 } from "hash-wasm";
+import { bytesToHex, createBlake3Wasm } from "../../../../apps/web/src/lib/engine/blake3.js";
 import type { DiskLabRow } from "./types.js";
 
 function makeOffsets(
@@ -114,24 +114,18 @@ async function runOpfsReadAndHash(
     const rows: DiskLabRow[] = [];
 
     for (const withHash of [false, true]) {
-      const hasher = withHash ? await createBLAKE3() : null;
-      const blockHashes: Uint8Array[] = [];
+      const wasm = withHash ? await createBlake3Wasm() : null;
+      const blockHashesHex: string[] = [];
       const t0 = performance.now();
       for (let offset = 0; offset < file.size; offset += blockSize) {
         const end = Math.min(file.size, offset + blockSize);
         const ab = await file.slice(offset, end).arrayBuffer();
-        if (hasher !== null) {
-          hasher.init();
-          hasher.update(new Uint8Array(ab));
-          blockHashes.push(hasher.digest("binary"));
+        if (wasm !== null) {
+          blockHashesHex.push(bytesToHex(wasm.hashBytes(new Uint8Array(ab))));
         }
       }
-      if (hasher !== null) {
-        hasher.init();
-        for (const h of blockHashes) {
-          hasher.update(h);
-        }
-        hasher.digest("hex");
+      if (wasm !== null) {
+        wasm.hashRootHex(blockHashesHex);
       }
       const elapsedMs = Math.max(performance.now() - t0, 0.001);
       const mbS = totalBytes / 1_000_000 / (elapsedMs / 1000);

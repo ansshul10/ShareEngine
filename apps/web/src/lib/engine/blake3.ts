@@ -1,8 +1,39 @@
 import seWasmUrl from "../wasm/se_wasm.wasm?url";
+import seWasmSimdUrl from "../wasm/se_wasm_simd.wasm?url";
+
+// Minimal valid WASM SIMD128 module (`() -> v128`: `i32.const 0; i32x4.splat; end`).
+const WASM_SIMD_PROBE = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7b, 0x03,
+  0x02, 0x01, 0x00, 0x0a, 0x0a, 0x01, 0x08, 0x00, 0x41, 0x00, 0xfd, 0x0f, 0xfd, 0x62, 0x0b,
+]);
+
+let cachedSimdSupport: boolean | null = null;
+
+export function supportsWasmSimd(): boolean {
+  if (cachedSimdSupport !== null) return cachedSimdSupport;
+  try {
+    cachedSimdSupport =
+      typeof WebAssembly !== "undefined" &&
+      typeof WebAssembly.validate === "function" &&
+      WebAssembly.validate(WASM_SIMD_PROBE);
+  } catch {
+    cachedSimdSupport = false;
+  }
+  return cachedSimdSupport;
+}
+
+export function selectBlake3WasmUrl(): string {
+  return supportsWasmSimd() ? seWasmSimdUrl : seWasmUrl;
+}
 
 export interface Blake3WasmInstance {
+  readonly simdEnabled: boolean;
   hashBytes: (data: Uint8Array) => Uint8Array;
   hashRootHex: (blockHashesHex: string[]) => string;
+  /** Returns a direct view inside reusable WASM linear memory for zero-extra-copy writes. */
+  acquireInputView: (len: number) => Uint8Array;
+  /** Hashes `len` bytes previously written into `acquireInputView(len)` without extra copies. */
+  hashAcquiredInput: (len: number) => Uint8Array;
 }
 
 interface SeWasmExports {
@@ -35,12 +66,14 @@ export function hexToBytes(hex: string): Uint8Array {
 export async function createBlake3Wasm(
   explicitBytes?: BufferSource,
 ): Promise<Blake3WasmInstance> {
+  const useSimd = !explicitBytes && supportsWasmSimd();
   let instance: WebAssembly.Instance;
   if (explicitBytes) {
     const mod = await WebAssembly.instantiate(explicitBytes, {});
     instance = mod.instance;
   } else {
-    const resp = await fetch(seWasmUrl, { credentials: "same-origin" });
+    const wasmUrl = useSimd ? seWasmSimdUrl : seWasmUrl;
+    const resp = await fetch(wasmUrl, { credentials: "same-origin" });
     if (!resp.ok) {
       throw new Error(`Failed to load BLAKE3 WASM: ${resp.status}`);
     }
@@ -78,6 +111,21 @@ export async function createBlake3Wasm(
     return scratchPtr;
   };
 
+  const hashAcquiredInput = (len: number): Uint8Array => {
+    const ptr = len === 0 ? 0 : scratchPtr;
+    const rc = exports.se_blake3_hash(ptr, len, outPtr);
+    if (rc !== 0) {
+      throw new Error(`se_blake3_hash returned error code ${rc}`);
+    }
+    return new Uint8Array(exports.memory.buffer.slice(outPtr, outPtr + 32));
+  };
+
+  const acquireInputView = (len: number): Uint8Array => {
+    const inPtr = ensureScratch(len);
+    if (len === 0) return new Uint8Array(0);
+    return new Uint8Array(exports.memory.buffer, inPtr, len);
+  };
+
   const hashBytes = (data: Uint8Array): Uint8Array => {
     const inPtr = ensureScratch(data.byteLength);
     if (data.byteLength > 0) {
@@ -98,7 +146,13 @@ export async function createBlake3Wasm(
     return bytesToHex(hashBytes(combined));
   };
 
-  return { hashBytes, hashRootHex };
+  return {
+    simdEnabled: useSimd,
+    hashBytes,
+    hashRootHex,
+    acquireInputView,
+    hashAcquiredInput,
+  };
 }
 
 export function getBlake3Wasm(): Promise<Blake3WasmInstance> {

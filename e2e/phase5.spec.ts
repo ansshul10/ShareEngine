@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { MEASURED_BENCHMARKS } from "../apps/web/src/lib/data/measured-benchmarks.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -79,9 +80,9 @@ test("renders How We Get the Speed explainer and polished Speed Lab across Deskt
     await dtPage.goto(`${ORIGIN}/?signal=ws://127.0.0.1:${SIGNAL_PORT}/ws`);
     await dtPage.getByRole("button", { name: "How it works" }).click();
     await expect(dtPage.getByRole("heading", { name: "How We Get the Speed" })).toBeVisible();
-    await expect(dtPage.getByText("32.0 MB/s").first()).toBeVisible();
-    await expect(dtPage.getByText("673.9 MB/s").first()).toBeVisible();
-    await expect(dtPage.getByText("3575.9 MB/s").first()).toBeVisible();
+    await expect(dtPage.getByText(`${MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s`).first()).toBeVisible();
+    await expect(dtPage.getByText(`${MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s`).first()).toBeVisible();
+    await expect(dtPage.getByText(`${MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s`).first()).toBeVisible();
     await expect(dtPage.getByText(/5,000/).first()).toBeVisible();
 
     await dtPage.screenshot({

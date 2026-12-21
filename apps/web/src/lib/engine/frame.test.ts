@@ -7,6 +7,7 @@ import {
   FRAME_MAGIC,
   FRAME_VERSION,
   FrameType,
+  resolveOptimalPayloadBytes,
 } from "./frame.js";
 
 describe("Production wire frame codec", () => {
@@ -32,6 +33,13 @@ describe("Production wire frame codec", () => {
       offset: 4_194_304n,
       payloadLen: 65_512,
     });
+  });
+
+  it("scales chunk payload up to 256 KiB when peer SCTP maxMessageSize allows it", () => {
+    expect(resolveOptimalPayloadBytes([262_144, 262_144])).toBe(262_144 - FRAME_HEADER_LEN);
+    expect(resolveOptimalPayloadBytes([131_072, 262_144])).toBe(131_072 - FRAME_HEADER_LEN);
+    expect(resolveOptimalPayloadBytes([65_536])).toBe(65_536 - FRAME_HEADER_LEN);
+    expect(resolveOptimalPayloadBytes([16_384])).toBe(16_384 - FRAME_HEADER_LEN);
   });
 });
 

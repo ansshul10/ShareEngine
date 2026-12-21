@@ -10,8 +10,74 @@ import {
 import { sanitizeFileName, sanitizeRelativePath } from "./sanitize.js";
 import { Zip64Writer } from "./zip64.js";
 
-const DEFAULT_PARALLEL_STREAMS = 4;
+const DEFAULT_DESKTOP_STREAMS = 6;
+const DEFAULT_MOBILE_STREAMS = 4;
+const MAX_INFLIGHT_RAM_BYTES = 32 * 1024 * 1024;
+const RETRY_429_DELAY_MS = 15;
 const PROBE_TIMEOUT_MS = 1500;
+
+function resolveDefaultStreams(): number {
+  if (
+    typeof navigator !== "undefined" &&
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+  ) {
+    return DEFAULT_MOBILE_STREAMS;
+  }
+  return DEFAULT_DESKTOP_STREAMS;
+}
+
+class ByteBudget {
+  private used = 0;
+  private waiters: Array<(ok: boolean) => void> = [];
+  private closed = false;
+
+  constructor(private readonly maxBytes: number) {}
+
+  tryAcquire(bytes: number): boolean {
+    if (this.closed) return false;
+    const need = Math.min(Math.max(1, bytes), this.maxBytes);
+    if (this.used + need <= this.maxBytes || this.used === 0) {
+      this.used += need;
+      return true;
+    }
+    return false;
+  }
+
+  async acquire(bytes: number, signal: AbortSignal): Promise<boolean> {
+    const need = Math.min(Math.max(1, bytes), this.maxBytes);
+    while (!this.closed && !signal.aborted) {
+      if (this.used + need <= this.maxBytes || this.used === 0) {
+        this.used += need;
+        return true;
+      }
+      const ok = await new Promise<boolean>((resolve) => {
+        const onAbort = () => resolve(false);
+        signal.addEventListener("abort", onAbort, { once: true });
+        this.waiters.push((granted) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(granted);
+        });
+      });
+      if (!ok) return false;
+    }
+    return false;
+  }
+
+  release(bytes: number): void {
+    const amt = Math.min(Math.max(1, bytes), this.maxBytes);
+    this.used = Math.max(0, this.used - amt);
+    const pending = this.waiters;
+    this.waiters = [];
+    for (const w of pending) w(true);
+  }
+
+  close(): void {
+    this.closed = true;
+    const pending = this.waiters;
+    this.waiters = [];
+    for (const w of pending) w(false);
+  }
+}
 
 export interface OneSidedProgressUpdate {
   bytesTransferred: number;
@@ -154,6 +220,110 @@ async function sleepMs(ms: number): Promise<void> {
   await new Promise((r) => window.setTimeout(r, ms));
 }
 
+async function xhrDownloadRange(
+  url: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+): Promise<{ status: number; serverHash: string | null; buffer: ArrayBuffer }> {
+  if (typeof XMLHttpRequest === "undefined") {
+    const res = await fetch(url, { method: "GET", mode: "cors", headers, signal });
+    const serverHash = res.headers.get("x-block-blake3")?.toLowerCase() ?? null;
+    const buffer = res.ok ? await res.arrayBuffer() : new ArrayBuffer(0);
+    return { status: res.status, serverHash, buffer };
+  }
+  return await new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Canceled", "AbortError"));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", url, true);
+    xhr.responseType = "arraybuffer";
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+    const onAbort = () => xhr.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    xhr.onload = () => {
+      signal.removeEventListener("abort", onAbort);
+      const serverHash = xhr.getResponseHeader("x-block-blake3")?.toLowerCase() ?? null;
+      resolve({
+        status: xhr.status,
+        serverHash,
+        buffer: (xhr.response as ArrayBuffer | null) ?? new ArrayBuffer(0),
+      });
+    };
+    xhr.onerror = () => {
+      signal.removeEventListener("abort", onAbort);
+      reject(new Error(`Network error fetching ${url}`));
+    };
+    xhr.onabort = () => {
+      signal.removeEventListener("abort", onAbort);
+      reject(new DOMException("Canceled", "AbortError"));
+    };
+    xhr.send();
+  });
+}
+
+async function xhrUploadBlob(
+  url: string,
+  headers: Record<string, string>,
+  blob: Blob,
+  signal: AbortSignal,
+): Promise<{ status: number; responseText: string }> {
+  if (typeof XMLHttpRequest === "undefined") {
+    const res = await fetch(url, { method: "PUT", mode: "cors", headers, body: blob, signal });
+    const responseText = res.ok ? "" : await res.text().catch(() => "");
+    return { status: res.status, responseText };
+  }
+  return await new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Canceled", "AbortError"));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url, true);
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+    const onAbort = () => xhr.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    xhr.onload = () => {
+      signal.removeEventListener("abort", onAbort);
+      resolve({ status: xhr.status, responseText: xhr.status >= 400 ? xhr.responseText : "" });
+    };
+    xhr.onerror = () => {
+      signal.removeEventListener("abort", onAbort);
+      reject(new Error(`Network error uploading ${url}`));
+    };
+    xhr.onabort = () => {
+      signal.removeEventListener("abort", onAbort);
+      reject(new DOMException("Canceled", "AbortError"));
+    };
+    xhr.send(blob);
+  });
+}
+
+async function fetchAndVerifyRangeBlock(
+  cap: OneSidedCapabilityWire,
+  task: { fileIndex: number; start: number; end: number; globalBlockIndex: number },
+  hashPool: LazyBlake3Pool,
+  signal: AbortSignal,
+): Promise<{ buf: ArrayBuffer; hashHex: string }> {
+  const { status, serverHash, buffer: rawBuf } = await xhrDownloadRange(
+    `${cap.baseUrl}/lan/v1/download/${cap.transferId}/${task.fileIndex}`,
+    {
+      Authorization: `Bearer ${cap.token}`,
+      Range: `bytes=${task.start}-${task.end}`,
+    },
+    signal,
+  );
+  if (status < 200 || status >= 300) {
+    throw new Error(`Download failed at block ${task.globalBlockIndex} (${status})`);
+  }
+  const { hashHex: localHash, buffer: buf } = await hashPool.hashOwnedBuffer(rawBuf);
+  if (serverHash && serverHash !== localHash) {
+    throw new Error(`BLAKE3 verification failed on downloaded block ${task.globalBlockIndex}`);
+  }
+  return { buf, hashHex: localHash };
+}
+
 export async function uploadViaOneSidedTurbo(opts: {
   bundle: CollectedBundle;
   capability: OneSidedCapabilityWire;
@@ -207,46 +377,103 @@ export async function uploadViaOneSidedTurbo(opts: {
   };
 
   let cursor = 0;
-  const workerCount = Math.min(opts.streams ?? DEFAULT_PARALLEL_STREAMS, Math.max(1, pendingBlocks.length));
+  let useHeaderUploadRoute = true;
+  const workerCount = Math.min(
+    opts.streams ?? resolveDefaultStreams(),
+    Math.max(1, pendingBlocks.length),
+  );
+  const budget = new ByteBudget(MAX_INFLIGHT_RAM_BYTES);
 
-  const runWorker = async () => {
-    while (true) {
-      if (signal.aborted) throw new DOMException("Canceled", "AbortError");
-      const idx = cursor++;
-      if (idx >= pendingBlocks.length) return;
-      const task = pendingBlocks[idx]!;
+  type PreparedUploadBlock = {
+    task: (typeof pendingBlocks)[number];
+    sliceBuf: ArrayBuffer;
+    hashHex: string;
+  };
+
+  const prepareTaskWithHeldBudget = async (
+    task: (typeof pendingBlocks)[number],
+  ): Promise<PreparedUploadBlock> => {
+    try {
       const fileEntry = bundle.entries[task.entryIndex]!;
-      const sliceBuf = await fileEntry.file
+      const rawBuf = await fileEntry.file
         .slice(task.offsetInFile, task.offsetInFile + task.byteLen)
         .arrayBuffer();
-      const hashHex = await hashPool.hashBlock(new Uint8Array(sliceBuf));
+      const { hashHex, buffer: sliceBuf } = await hashPool.hashOwnedBuffer(rawBuf);
       blockHashesHex[task.blockIndex] = hashHex;
+      return { task, sliceBuf, hashHex };
+    } catch (err) {
+      budget.release(task.byteLen);
+      throw err;
+    }
+  };
 
-      let uploaded = false;
-      for (let attempt = 0; attempt < 16 && !uploaded; attempt++) {
-        if (signal.aborted) throw new DOMException("Canceled", "AbortError");
-        const resp = await fetch(`${cap.baseUrl}/lan/v1/upload/${cap.transferId}/${task.blockIndex}`, {
-          method: "PUT",
-          mode: "cors",
-          headers: {
-            Authorization: `Bearer ${cap.token}`,
-            "X-Block-Blake3": hashHex,
-          },
-          body: sliceBuf,
-          signal,
-        });
-        if (resp.status === 429) {
-          await sleepMs(120);
-          continue;
+  const claimAndPrepare = async (): Promise<PreparedUploadBlock | null> => {
+    const idx = cursor++;
+    if (idx >= pendingBlocks.length) return null;
+    const task = pendingBlocks[idx]!;
+    if (!(await budget.acquire(task.byteLen, signal))) {
+      return null;
+    }
+    return prepareTaskWithHeldBudget(task);
+  };
+
+  const runWorker = async () => {
+    let prefetched: Promise<PreparedUploadBlock> | null = null;
+    while (true) {
+      if (signal.aborted) throw new DOMException("Canceled", "AbortError");
+      const prepared = prefetched ? await prefetched : await claimAndPrepare();
+      prefetched = null;
+      if (!prepared) return;
+
+      const { task, sliceBuf, hashHex } = prepared;
+      const uploadBlob = new Blob([sliceBuf]);
+      if (cursor < pendingBlocks.length) {
+        const nextTask = pendingBlocks[cursor]!;
+        if (budget.tryAcquire(nextTask.byteLen)) {
+          cursor += 1;
+          prefetched = prepareTaskWithHeldBudget(nextTask);
         }
-        if (!resp.ok) {
-          const msg = await resp.text().catch(() => "");
-          throw new Error(msg || `Upload failed at block ${task.blockIndex} (${resp.status})`);
-        }
-        uploaded = true;
       }
-      if (!uploaded) {
-        throw new Error(`Server write credit window timed out at block ${task.blockIndex}`);
+
+      try {
+        let uploaded = false;
+        for (let attempt = 0; attempt < 24 && !uploaded; attempt++) {
+          if (signal.aborted) throw new DOMException("Canceled", "AbortError");
+          const useHdr = useHeaderUploadRoute;
+          const url = useHdr
+            ? `${cap.baseUrl}/lan/v1/upload/${cap.transferId}`
+            : `${cap.baseUrl}/lan/v1/upload/${cap.transferId}/${task.blockIndex}`;
+          const headers: Record<string, string> = useHdr
+            ? {
+                Authorization: `Bearer ${cap.token}`,
+                "X-Block-Blake3": hashHex,
+                "X-Block-Index": String(task.blockIndex),
+              }
+            : {
+                Authorization: `Bearer ${cap.token}`,
+                "X-Block-Blake3": hashHex,
+              };
+          const resp = await xhrUploadBlob(url, headers, uploadBlob, signal);
+          if (useHdr && (resp.status === 404 || resp.status === 405)) {
+            useHeaderUploadRoute = false;
+            continue;
+          }
+          if (resp.status === 429) {
+            await sleepMs(RETRY_429_DELAY_MS);
+            continue;
+          }
+          if (resp.status < 200 || resp.status >= 300) {
+            throw new Error(
+              resp.responseText || `Upload failed at block ${task.blockIndex} (${resp.status})`,
+            );
+          }
+          uploaded = true;
+        }
+        if (!uploaded) {
+          throw new Error(`Server write credit window timed out at block ${task.blockIndex}`);
+        }
+      } finally {
+        budget.release(task.byteLen);
       }
 
       bytesDone += task.byteLen;
@@ -310,6 +537,7 @@ export async function uploadViaOneSidedTurbo(opts: {
     sendCancelBestEffort(cap);
     throw err;
   } finally {
+    budget.close();
     hashPool.terminate();
   }
 }
@@ -356,6 +584,7 @@ export async function downloadViaOneSidedTurbo(opts: {
   let opfsWorker: OpfsSyncClient | null = null;
   let opfsFileName: string | null = null;
   let zip64: Zip64Writer | null = null;
+  const budget = new ByteBudget(MAX_INFLIGHT_RAM_BYTES);
 
   let savedViaFsa = false;
   let savedViaDirectory = false;
@@ -422,14 +651,20 @@ export async function downloadViaOneSidedTurbo(opts: {
       }
     }
 
+    // Track buffered fetched blocks awaiting ordered/queued disk write against the 32 MiB ceiling.
     let writeQueue: Promise<void> = Promise.resolve();
+    let firstWriteError: Error | null = null;
     const enqueueWrite = (fn: () => Promise<void>): Promise<void> => {
-      writeQueue = writeQueue.then(fn);
+      writeQueue = writeQueue.then(fn).catch((err) => {
+        if (!firstWriteError) {
+          firstWriteError = err instanceof Error ? err : new Error(String(err));
+        }
+      });
       return writeQueue;
     };
 
     if (zip64) {
-      // Download files sequentially into Zip64 (keeps store-only ZIP order crisp while fetching blocks 4-wide per file)
+      // Download files sequentially into Zip64 (overlapped fetches up to 32 MiB budget, ordered ZIP flush)
       for (const f of files) {
         if (signal.aborted) throw new DOMException("Canceled", "AbortError");
         const safeRel = sanitizeRelativePath(f.relativePath, `file-${f.fileIndex}.bin`);
@@ -441,36 +676,35 @@ export async function downloadViaOneSidedTurbo(opts: {
 
         const runRangeWorker = async () => {
           while (true) {
+            if (firstWriteError) throw firstWriteError;
             if (signal.aborted) throw new DOMException("Canceled", "AbortError");
             const idx = fileCursor++;
             if (idx >= fileTasks.length) return;
             const task = fileTasks[idx]!;
-            const res = await fetch(`${cap.baseUrl}/lan/v1/download/${cap.transferId}/${task.fileIndex}`, {
-              method: "GET",
-              mode: "cors",
-              headers: {
-                Authorization: `Bearer ${cap.token}`,
-                Range: `bytes=${task.start}-${task.end}`,
-              },
-              signal,
-            });
-            if (!res.ok) {
-              throw new Error(`Download failed at block ${task.globalBlockIndex} (${res.status})`);
+            if (!(await budget.acquire(task.byteLen, signal))) {
+              throw new DOMException("Canceled", "AbortError");
             }
-            const serverHash = res.headers.get("x-block-blake3")?.toLowerCase() ?? null;
-            const buf = await res.arrayBuffer();
-            const localHash = await hashPool.hashBlock(new Uint8Array(buf));
-            if (serverHash && serverHash !== localHash) {
-              throw new Error(`BLAKE3 verification failed on downloaded block ${task.globalBlockIndex}`);
+            let buf: ArrayBuffer;
+            try {
+              const verified = await fetchAndVerifyRangeBlock(cap, task, hashPool, signal);
+              buf = verified.buf;
+              blockHashesHex[task.globalBlockIndex] = verified.hashHex;
+            } catch (err) {
+              budget.release(task.byteLen);
+              throw err;
             }
-            blockHashesHex[task.globalBlockIndex] = localHash;
             readyBufs.set(idx, buf);
-            await enqueueWrite(async () => {
+            void enqueueWrite(async () => {
               while (readyBufs.has(nextFlushOrder)) {
                 const orderedBuf = readyBufs.get(nextFlushOrder)!;
                 readyBufs.delete(nextFlushOrder);
-                await zip64!.writeChunk(new Uint8Array(orderedBuf));
-                bytesDone += orderedBuf.byteLength;
+                const len = orderedBuf.byteLength;
+                try {
+                  await zip64!.writeChunk(new Uint8Array(orderedBuf));
+                } finally {
+                  budget.release(len);
+                }
+                bytesDone += len;
                 blocksDone += 1;
                 nextFlushOrder += 1;
                 emitProgress();
@@ -480,59 +714,65 @@ export async function downloadViaOneSidedTurbo(opts: {
         };
 
         if (fileTasks.length > 0) {
-          const workers = Math.min(opts.streams ?? DEFAULT_PARALLEL_STREAMS, fileTasks.length);
+          const workers = Math.min(opts.streams ?? resolveDefaultStreams(), fileTasks.length);
           await Promise.all(Array.from({ length: workers }, () => runRangeWorker()));
         }
         await writeQueue;
+        if (firstWriteError) throw firstWriteError;
         await zip64.endEntry();
       }
     } else {
       let cursor = 0;
-      const workerCount = Math.min(opts.streams ?? DEFAULT_PARALLEL_STREAMS, Math.max(1, tasks.length));
+      const workerCount = Math.min(
+        opts.streams ?? resolveDefaultStreams(),
+        Math.max(1, tasks.length),
+      );
 
       const runRangeWorker = async () => {
         while (true) {
+          if (firstWriteError) throw firstWriteError;
           if (signal.aborted) throw new DOMException("Canceled", "AbortError");
           const idx = cursor++;
           if (idx >= tasks.length) return;
           const task = tasks[idx]!;
-          const res = await fetch(`${cap.baseUrl}/lan/v1/download/${cap.transferId}/${task.fileIndex}`, {
-            method: "GET",
-            mode: "cors",
-            headers: {
-              Authorization: `Bearer ${cap.token}`,
-              Range: `bytes=${task.start}-${task.end}`,
-            },
-            signal,
-          });
-          if (!res.ok) {
-            throw new Error(`Download failed at block ${task.globalBlockIndex} (${res.status})`);
+          if (!(await budget.acquire(task.byteLen, signal))) {
+            throw new DOMException("Canceled", "AbortError");
           }
-          const serverHash = res.headers.get("x-block-blake3")?.toLowerCase() ?? null;
-          const buf = await res.arrayBuffer();
-          const localHash = await hashPool.hashBlock(new Uint8Array(buf));
-          if (serverHash && serverHash !== localHash) {
-            throw new Error(`BLAKE3 verification failed on downloaded block ${task.globalBlockIndex}`);
+          let buf: ArrayBuffer;
+          try {
+            const verified = await fetchAndVerifyRangeBlock(cap, task, hashPool, signal);
+            buf = verified.buf;
+            blockHashesHex[task.globalBlockIndex] = verified.hashHex;
+          } catch (err) {
+            budget.release(task.byteLen);
+            throw err;
           }
-          blockHashesHex[task.globalBlockIndex] = localHash;
 
-          await enqueueWrite(async () => {
-            if (fsaWritable) {
-              await fsaWritable.write({
-                type: "write",
-                position: task.offsetInFile,
-                data: new Uint8Array(buf),
-              });
-            } else if (dirWriter) {
-              dirWriter.enqueueChunk(task.fileSlot, task.offsetInFile, buf, task.isFinalChunkOfFile);
-            } else if (opfsWorker) {
-              await opfsWorker.writeAt(task.offsetInFile, buf);
+          void enqueueWrite(async () => {
+            try {
+              if (fsaWritable) {
+                await fsaWritable.write({
+                  type: "write",
+                  position: task.offsetInFile,
+                  data: new Uint8Array(buf),
+                });
+              } else if (dirWriter) {
+                dirWriter.enqueueChunk(
+                  task.fileSlot,
+                  task.offsetInFile,
+                  buf,
+                  task.isFinalChunkOfFile,
+                );
+              } else if (opfsWorker) {
+                await opfsWorker.writeAt(task.offsetInFile, buf);
+              }
+            } finally {
+              budget.release(task.byteLen);
             }
+            bytesDone += task.byteLen;
+            blocksDone += 1;
+            emitProgress();
           });
-
-          bytesDone += task.byteLen;
-          blocksDone += 1;
-          emitProgress();
         }
       };
 
@@ -540,6 +780,7 @@ export async function downloadViaOneSidedTurbo(opts: {
         await Promise.all(Array.from({ length: workerCount }, () => runRangeWorker()));
       }
       await writeQueue;
+      if (firstWriteError) throw firstWriteError;
     }
 
     if (fsaWritable) {
@@ -607,6 +848,7 @@ export async function downloadViaOneSidedTurbo(opts: {
     sendCancelBestEffort(cap);
     throw err;
   } finally {
+    budget.close();
     hashPool.terminate();
   }
 }

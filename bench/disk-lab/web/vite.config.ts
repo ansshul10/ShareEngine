@@ -50,6 +50,9 @@ export default defineConfig({
   base: "./",
   plugins: [saveResultsPlugin()],
   server: {
+    fs: {
+      allow: [path.resolve(__dirname, "../../..")],
+    },
     headers: {
       "Cross-Origin-Opener-Policy": "same-origin",
       "Cross-Origin-Embedder-Policy": "require-corp",

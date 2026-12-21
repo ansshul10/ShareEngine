@@ -3,7 +3,7 @@ import { DEFAULT_BLOCK_SIZE } from "./frame.js";
 const MAX_WORKERS = 4;
 
 interface PendingJob {
-  resolve: (res: { hashHex: string; elapsedMs: number }) => void;
+  resolve: (res: { hashHex: string; elapsedMs: number; buffer?: ArrayBuffer }) => void;
   reject: (err: Error) => void;
   slot?: number;
 }
@@ -63,7 +63,14 @@ export class LazyBlake3Pool {
         for (let i = 0; i < count; i++) {
           const w = new Worker(new URL("./hash-worker.ts", import.meta.url), { type: "module" });
           w.onmessage = (
-            ev: MessageEvent<{ type: string; jobId: number; hashHex?: string; elapsedMs?: number; message?: string }>,
+            ev: MessageEvent<{
+              type: string;
+              jobId: number;
+              hashHex?: string;
+              elapsedMs?: number;
+              buffer?: ArrayBuffer;
+              message?: string;
+            }>,
           ) => {
             const m = ev.data;
             if (m.type === "hash-result" && typeof m.hashHex === "string") {
@@ -72,7 +79,11 @@ export class LazyBlake3Pool {
               this.pending.delete(m.jobId);
               this.totalBusyMs += m.elapsedMs ?? 0;
               if (typeof job.slot === "number") this.releaseSlot(job.slot);
-              job.resolve({ hashHex: m.hashHex, elapsedMs: m.elapsedMs ?? 0 });
+              job.resolve({
+                hashHex: m.hashHex,
+                elapsedMs: m.elapsedMs ?? 0,
+                ...(m.buffer ? { buffer: m.buffer } : {}),
+              });
             } else if (m.type === "hash-error") {
               const job = this.pending.get(m.jobId);
               if (!job) return;
@@ -173,6 +184,37 @@ export class LazyBlake3Pool {
       worker.postMessage({ type: "hash-buf", jobId, buffer: copy.buffer }, [copy.buffer]);
     });
     return res.hashHex;
+  }
+
+  /**
+   * Single-copy worker hashing via zero-copy `ArrayBuffer` transfer round-trip.
+   * Eliminates SharedArrayBuffer double-copying when the caller owns a whole `ArrayBuffer`.
+   */
+  async hashOwnedBuffer(buffer: ArrayBuffer): Promise<{ hashHex: string; buffer: ArrayBuffer }> {
+    await this.ensureInit();
+    if (this.terminated) throw new Error("Hash pool terminated");
+
+    if (this.mode === "inline-wasm" || this.workers.length === 0) {
+      const { bytesToHex, getBlake3Wasm } = await import("./blake3.js");
+      const t0 = performance.now();
+      const wasm = await getBlake3Wasm();
+      const hashHex = bytesToHex(wasm.hashBytes(new Uint8Array(buffer)));
+      this.totalBusyMs += performance.now() - t0;
+      return { hashHex, buffer };
+    }
+
+    const jobId = this.nextJobId++;
+    const worker = this.workers[this.nextWorkerIdx++ % this.workers.length]!;
+    const res = await new Promise<{ hashHex: string; elapsedMs: number; buffer?: ArrayBuffer }>(
+      (resolve, reject) => {
+        this.pending.set(jobId, { resolve, reject });
+        worker.postMessage({ type: "hash-buf", jobId, buffer, returnBuffer: true }, [buffer]);
+      },
+    );
+    if (!res.buffer) {
+      throw new Error("Hash worker failed to return transferred buffer");
+    }
+    return { hashHex: res.hashHex, buffer: res.buffer };
   }
 
   async hashRoot(blockHashesHex: string[]): Promise<string> {

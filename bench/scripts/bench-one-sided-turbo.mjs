@@ -13,7 +13,7 @@ const resultsDir = path.join(rootDir, "bench/results");
 
 const PAYLOAD_MIB = Number(process.env.SE_ONE_SIDED_MIB ?? "256");
 const BLOCK_SIZE = 4 * 1024 * 1024;
-const STREAMS = 4;
+const STREAMS = 6;
 
 async function startOriginServer() {
   const srv = http.createServer((_req, res) => {
@@ -158,7 +158,7 @@ async function main() {
     const page = await browser.newPage();
     await page.goto(origin);
 
-    // 1. Browser Upload (Browser -> Desktop Turbo disk via 4 parallel PUT /lan/v1/upload streams)
+    // 1. Browser Upload (Browser -> Desktop Turbo disk via parallel XHR Blob PUT /lan/v1/upload streams)
     const uploadSess = await provisionLanSession(ready.loopbackPort, loopbackToken, origin, {
       direction: "receive",
       rootName: `upload-${PAYLOAD_MIB}m.bin`,
@@ -175,6 +175,7 @@ async function main() {
       async ({ baseUrl, transferId, token, blocks, blockSize, streams }) => {
         const block = new Uint8Array(blockSize);
         for (let i = 0; i < block.length; i += 4096) block[i] = (i >>> 12) & 0xff;
+        const blob = new Blob([block]);
         let nextIdx = 0;
         const t0 = performance.now();
         async function worker() {
@@ -182,17 +183,20 @@ async function main() {
             const idx = nextIdx++;
             if (idx >= blocks) return;
             while (true) {
-              const res = await fetch(`${baseUrl}/lan/v1/upload/${transferId}/${idx}`, {
-                method: "PUT",
-                mode: "cors",
-                headers: { Authorization: `Bearer ${token}` },
-                body: block,
+              const status = await new Promise((resolve, reject) => {
+                const xhr = new globalThis.XMLHttpRequest();
+                xhr.open("PUT", `${baseUrl}/lan/v1/upload/${transferId}`, true);
+                xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+                xhr.setRequestHeader("X-Block-Index", String(idx));
+                xhr.onload = () => resolve(xhr.status);
+                xhr.onerror = () => reject(new Error(`PUT block ${idx} network error`));
+                xhr.send(blob);
               });
-              if (res.status === 429) {
+              if (status === 429) {
                 await new Promise((r) => setTimeout(r, 15));
                 continue;
               }
-              if (!res.ok) throw new Error(`PUT block ${idx} failed: ${res.status}`);
+              if (status < 200 || status >= 300) throw new Error(`PUT block ${idx} failed: ${status}`);
               break;
             }
           }
@@ -218,7 +222,7 @@ async function main() {
       },
     );
 
-    // 2. Browser Download (Desktop Turbo disk -> Browser via 4 parallel HTTP Range GET streams)
+    // 2. Browser Download (Desktop Turbo disk -> Browser via parallel XHR Range GET streams)
     const downloadSess = await provisionLanSession(ready.loopbackPort, loopbackToken, origin, {
       direction: "send",
       pickMode: "paths",
@@ -238,16 +242,22 @@ async function main() {
             if (idx >= blocks) return;
             const start = idx * blockSize;
             const end = Math.min(total - 1, start + blockSize - 1);
-            const res = await fetch(`${baseUrl}/lan/v1/download/${transferId}/0`, {
-              method: "GET",
-              mode: "cors",
-              headers: {
-                Authorization: `Bearer ${token}`,
-                Range: `bytes=${start}-${end}`,
-              },
+            const buf = await new Promise((resolve, reject) => {
+              const xhr = new globalThis.XMLHttpRequest();
+              xhr.open("GET", `${baseUrl}/lan/v1/download/${transferId}/0`, true);
+              xhr.responseType = "arraybuffer";
+              xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+              xhr.setRequestHeader("Range", `bytes=${start}-${end}`);
+              xhr.onload = () => {
+                if (xhr.status < 200 || xhr.status >= 300) {
+                  reject(new Error(`GET block ${idx} failed: ${xhr.status}`));
+                  return;
+                }
+                resolve(xhr.response);
+              };
+              xhr.onerror = () => reject(new Error(`GET block ${idx} network error`));
+              xhr.send();
             });
-            if (!res.ok) throw new Error(`GET block ${idx} failed: ${res.status}`);
-            const buf = await res.arrayBuffer();
             received += buf.byteLength;
           }
         }

@@ -1,6 +1,6 @@
 # ShareEngine Benchmark Report (Phases 0–5)
 
-Generated: 2026-12-20T20:10:43.233Z
+Generated: 2026-12-21T19:15:06.011Z
 
 ## 1. Test Environment
 
@@ -117,14 +117,14 @@ Generated: 2026-12-20T20:10:43.233Z
 
 | Backend | Operation | Pattern | Size | Pre-Flush MB/s | Effective (with flush) MB/s |
 |---|---|---|---|---|---|
-| opfs | write | sequential | 64 KiB | 209.5 | 209.5 |
-| opfs | write | out_of_order | 64 KiB | 225.8 | 225.8 |
-| opfs | write | sequential | 256 KiB | 401.9 | 401.9 |
-| opfs | write | sequential | 1 MiB | 540.5 | 540.5 |
-| opfs | write | sequential | 4 MiB | 654.8 | 654.8 |
-| opfs | write | out_of_order | 4 MiB | 673.9 | 673.9 |
-| file_slice | read_only | sequential | 4 MiB | 1098.5 | 1098.5 |
-| file_slice | read_blake3 | sequential | 4 MiB | 412.4 | 412.4 |
+| opfs | write | sequential | 64 KiB | 221.0 | 221.0 |
+| opfs | write | out_of_order | 64 KiB | 231.0 | 231.0 |
+| opfs | write | sequential | 256 KiB | 425.7 | 425.7 |
+| opfs | write | sequential | 1 MiB | 567.0 | 566.9 |
+| opfs | write | sequential | 4 MiB | 656.9 | 656.9 |
+| opfs | write | out_of_order | 4 MiB | 718.0 | 718.0 |
+| file_slice | read_only | sequential | 4 MiB | 1132.5 | 1132.5 |
+| file_slice | read_blake3 | sequential | 4 MiB | 600.1 | 600.1 |
 
 - **Interactive FSA vs OPFS (`showSaveFilePicker`):** `pending-interactive-run` (automated OPFS suite completed; interactive FSA button available in `disk-lab/web` when picking a local drive folder).
 
@@ -142,8 +142,8 @@ Measured on **windows x86_64** using `tcpTls` (`8` streams, `1024 MiB` framed st
 
 | Pipeline Stage | Target | Measured Throughput | Elapsed | Verified |
 |---|---|---|---|---|
-| `apps/turbo` Multi-TCP+TLS framed stream | ≥ 1,500 MB/s (1.5 GB/s) | **3575.9 MB/s** (`3.58 GB/s`) | `286.4 ms` | PASS |
-| Full disk-to-disk `apps/turbo` agent (`rayon` BLAKE3 + preallocated writes + `sync_all`) | Software not the bottleneck | **513.9 MB/s** | `996.4 ms` | `verifiedIntegrity: true` |
+| `apps/turbo` Multi-TCP+TLS framed stream | ≥ 1,500 MB/s (1.5 GB/s) | **6180.8 MB/s** (`6.18 GB/s`) | `165.7 ms` | PASS |
+| Full disk-to-disk `apps/turbo` agent (`rayon` BLAKE3 + preallocated writes + `sync_all`) | Software not the bottleneck | **731.4 MB/s** | `700.1 ms` | `verifiedIntegrity: true` |
 
 ## 8. Phase 5 Signaling Scalability Load Test (`apps/signal/tools/loadtest`)
 
@@ -158,11 +158,11 @@ Measured on **windows x86_64** in `in-process` mode (raw file [signal-loadtest.j
 
 ## 9. Phase 6A One-Sided Turbo vs WebRTC Loopback (`bench-one-sided-turbo`)
 
-Measured on **win32 x64** in Chromium (`256 MiB`, `4` parallel streams, 4 MiB aligned blocks, raw file [one-sided-turbo.json](one-sided-turbo.json)):
+Measured on **win32 x64** in Chromium (`256 MiB`, `6` parallel streams, 4 MiB aligned blocks, raw file [one-sided-turbo.json](one-sided-turbo.json)):
 
 | Mode & Direction | Measured Throughput | Elapsed / Notes |
 |---|---|---|
 | WebRTC DataChannel Loopback (Peak N=2) | **32.0 MB/s** | Sustained 5s: 27.0 MB/s |
-| One-Sided Turbo Upload (Browser → Desktop `apps/turbo` disk) | **33.9 MB/s** | `7929.1 ms` |
-| One-Sided Turbo Download (Desktop `apps/turbo` → Browser) | **371.9 MB/s** | `721.7 ms` (**11.63×** WebRTC loopback peak) |
+| One-Sided Turbo Upload (Browser → Desktop `apps/turbo` disk) | **331.8 MB/s** | `809.1 ms` |
+| One-Sided Turbo Download (Desktop `apps/turbo` → Browser) | **441.7 MB/s** | `607.8 ms` (**13.80×** WebRTC loopback peak) |
 

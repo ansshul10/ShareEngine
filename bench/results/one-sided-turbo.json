@@ -1,18 +1,18 @@
 {
-  "generatedAt": "2026-12-20T20:10:42.401Z",
+  "generatedAt": "2026-12-21T19:15:05.738Z",
   "os": "win32",
   "arch": "x64",
   "browser": "159.0.8154.112",
   "payloadMib": 256,
   "totalBytes": 268435456,
   "blockSizeBytes": 4194304,
-  "streams": 4,
+  "streams": 6,
   "webrtcLoopbackPeakMbPerS": 31.995566754289875,
   "webrtcLoopbackSustainedMbPerS": 26.972572907786645,
-  "browserUploadMbPerS": 33.9,
-  "browserUploadElapsedMs": 7929.1,
-  "browserDownloadMbPerS": 371.9,
-  "browserDownloadElapsedMs": 721.7,
-  "speedupVsWebRtcPeak": 11.63,
-  "id": "32b9b47b-1793-43fd-981d-09d6ba6bd05f"
+  "browserUploadMbPerS": 331.8,
+  "browserUploadElapsedMs": 809.1,
+  "browserDownloadMbPerS": 441.7,
+  "browserDownloadElapsedMs": 607.8,
+  "speedupVsWebRtcPeak": 13.8,
+  "id": "94195b1b-a7e2-4386-a6b6-9756e76b9f66"
 }
