@@ -36,6 +36,28 @@ export function formatEta(seconds: number | null): string {
   return `${mins}m ${secs}s`;
 }
 
+/** Formats elapsed transfer duration in ms (`420 ms`, `1.84 s`, `1m 14s`, `1h 02m 05s`). */
+export function formatDuration(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) {
+    return "—";
+  }
+  if (ms < 1000) {
+    return `${Math.max(1, Math.round(ms))} ms`;
+  }
+  const totalSec = ms / 1000;
+  if (totalSec < 60) {
+    return `${totalSec >= 10 ? totalSec.toFixed(1) : totalSec.toFixed(2)} s`;
+  }
+  const rounded = Math.round(totalSec);
+  const hours = Math.floor(rounded / 3600);
+  const mins = Math.floor((rounded % 3600) / 60);
+  const secs = rounded % 60;
+  if (hours > 0) {
+    return `${hours}h ${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
+  }
+  return `${mins}m ${String(secs).padStart(2, "0")}s`;
+}
+
 /** Formats a 6-digit room pairing code with a clean middle space (e.g. "482 910"). */
 export function formatSixDigitCode(code: string): string {
   const digits = code.replace(/\D/g, "");

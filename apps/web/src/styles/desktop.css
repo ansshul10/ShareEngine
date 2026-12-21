@@ -790,8 +790,11 @@ button.dt-header-pill:active {
 .dt-modal {
   width: 100%;
   max-width: 640px;
+  min-width: 0;
   max-height: 90vh;
+  overflow-x: hidden;
   overflow-y: auto;
+  box-sizing: border-box;
   padding: var(--space-xxl);
   border-radius: var(--r-xl);
   background-color: var(--surface);
@@ -807,12 +810,15 @@ button.dt-header-pill:active {
   justify-content: space-between;
   align-items: flex-start;
   gap: var(--space-md);
+  min-width: 0;
 }
 
 .dt-modal-peer {
   display: flex;
   align-items: center;
   gap: var(--space-md);
+  min-width: 0;
+  flex: 1 1 0%;
 }
 
 .dt-modal-controls {
@@ -855,6 +861,11 @@ button.dt-header-pill:active {
 }
 
 .dt-dropzone {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
   padding: var(--space-xxl);
   border-radius: var(--r-lg);
   background-color: var(--surface-2);
@@ -1137,11 +1148,18 @@ button.dt-header-pill:active {
 }
 
 .dt-history-row {
+  width: 100%;
+  box-sizing: border-box;
   padding: var(--space-lg) var(--space-xl);
   border-radius: var(--r-lg);
   background-color: var(--surface);
   border: 1px solid var(--hairline);
   box-shadow: var(--shadow-soft-sm);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1153,6 +1171,11 @@ button.dt-header-pill:active {
 .dt-history-row:hover {
   transform: translateY(-1px);
   border-color: var(--accent-border);
+}
+
+.dt-history-row:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 .dt-history-main {
@@ -1168,6 +1191,7 @@ button.dt-header-pill:active {
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  flex: 1 1 0%;
 }
 
 .dt-history-title-row {
@@ -1175,6 +1199,15 @@ button.dt-header-pill:active {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dt-history-filename {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .dt-history-metrics {
@@ -1183,6 +1216,51 @@ button.dt-header-pill:active {
   gap: var(--space-sm);
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+.dt-history-more {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  margin-left: 4px;
+  white-space: nowrap;
+}
+
+.dt-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dt-detail-cell {
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background-color: var(--surface-2);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dt-detail-cell-full {
+  grid-column: 1 / -1;
+}
+
+.dt-detail-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.dt-detail-val {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Speed Lab Studio */

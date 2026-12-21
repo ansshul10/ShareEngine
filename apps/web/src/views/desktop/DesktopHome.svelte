@@ -678,8 +678,8 @@
       {/if}
       {#each resumable as rec (rec.fingerprintKey)}
         <div class="dt-accordion-row dt-accordion-row-inline">
-          <div>
-            <strong>{rec.rootName}</strong>
+          <div class="se-minw-0 se-flex-1">
+            <strong class="se-break-word">{rec.rootName}</strong>
             <div class="tabular se-fs-14 se-ink-2">
               Resumable · {formatBytes(rec.completedBlocks * rec.blockSize)} of {formatBytes(rec.fingerprint.totalBytes)} ({rec.completedBlocks}/{rec.totalBlocks} blocks verified)
             </div>

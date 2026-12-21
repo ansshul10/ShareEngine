@@ -4,7 +4,7 @@
   import ProgressCapsule from "../../components/shared/ProgressCapsule.svelte";
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import { formatSasWords } from "$lib/engine/sas.js";
-  import { formatBytes, formatEta, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import { formatBytes, formatDuration, formatEta, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import { isTransferActive } from "$lib/state/transfer-machine.js";
   import type { ActiveTransferView } from "$lib/state/stores.js";
 
@@ -69,8 +69,8 @@
 
 <section class="dt-transfer-card surface-card" aria-label="Active Transfer">
   <div class="dt-actions-row">
-    <div>
-      <h2 class="se-m-0 se-fs-24 se-fw-500">
+    <div class="se-minw-0 se-flex-1">
+      <h2 class="se-m-0 se-fs-24 se-fw-500 se-break-word">
         {#if transfer.status === "offered" && transfer.direction === "send"}
           Waiting for {transfer.broadcastRecipients.length > 1
             ? `${transfer.broadcastRecipients.length} devices`
@@ -123,6 +123,9 @@
         {/if}
         {#if transfer.verifiedIntegrity}
           <Badge>✓ BLAKE3 verified</Badge>
+        {/if}
+        {#if transfer.status === "done" && transfer.durationMs != null}
+          <Badge>Time: {formatDuration(transfer.durationMs)}</Badge>
         {/if}
         {#if transfer.compressionNote}
           <Badge>{transfer.compressionNote}</Badge>

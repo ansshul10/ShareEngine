@@ -21,6 +21,19 @@ import type { SignalingClient } from "./signaling.js";
 let wired = false;
 let boundSignaling: SignalingClient | null = null;
 const turboOfferTargets = new Map<number, { name: string; rootName: string }>();
+const turboTransferStartMs = new Map<number, number>();
+
+function resolveTurboDurationMs(transferId: number, totalBytes: number, avgBps: number): number | null {
+  const started = turboTransferStartMs.get(transferId);
+  turboTransferStartMs.delete(transferId);
+  if (started !== undefined) {
+    return Math.max(1, Date.now() - started);
+  }
+  if (avgBps > 0 && totalBytes > 0) {
+    return Math.max(1, Math.round((totalBytes / avgBps) * 1000));
+  }
+  return null;
+}
 
 export function syncSignalingTurboCaps(): void {
   if (!boundSignaling) return;
@@ -109,6 +122,9 @@ function ensureWired(): void {
         });
       }
     } else if (ev.t === "transferProgress") {
+      if (!turboTransferStartMs.has(ev.transferId) && ev.status !== "offered") {
+        turboTransferStartMs.set(ev.transferId, Date.now());
+      }
       const rem =
         ev.speedBytesPerSec > 0
           ? Math.max(0, ev.totalBytes - ev.bytesTransferred) / ev.speedBytesPerSec
@@ -118,6 +134,7 @@ function ensureWired(): void {
         ...s,
         transferId: ev.transferId,
         status: ev.status === "offered" ? "offered" : "transferring",
+        startedAtMs: s.startedAtMs ?? turboTransferStartMs.get(ev.transferId) ?? null,
         mode: "turbo",
         turboTransport: ev.transport,
         turboStreams: ev.streams,
@@ -146,6 +163,8 @@ function ensureWired(): void {
       if (turboStore.get().incomingOffer?.transferId === ev.transferId) {
         turboStore.update((s) => ({ ...s, incomingOffer: null }));
       }
+      const durationMs = resolveTurboDurationMs(ev.transferId, ev.totalBytes, ev.avgBytesPerSec);
+      const transportLabel = `Turbo (${ev.transport === "quic" ? "QUIC" : "Multi-TCP+TLS"})`;
       transferStore.update((s) => ({
         ...s,
         transferId: ev.transferId,
@@ -157,6 +176,7 @@ function ensureWired(): void {
         file: { name: ev.rootName, size: ev.totalBytes, mime: "application/octet-stream" },
         bytesTransferred: ev.totalBytes,
         totalBytes: ev.totalBytes,
+        durationMs,
         speedBytesPerSec: ev.avgBytesPerSec,
         verifiedIntegrity: ev.verifiedIntegrity,
         rootHashHex: ev.rootHashHex,
@@ -179,10 +199,18 @@ function ensureWired(): void {
         avgBytesPerSec: ev.avgBytesPerSec,
         verifiedIntegrity: ev.verifiedIntegrity,
         checksumStatus: ev.verifiedIntegrity ? "verified" : "unverified",
+        durationMs,
+        mode: "turbo",
+        transportLabel,
+        pathBadge: cur.pathBadge,
+        rootHashHex: ev.rootHashHex || null,
       });
     } else if (ev.t === "lanTransferProgress") {
       const curStore = transferStore.get();
       if (curStore.transferId === ev.transferId && curStore.mode === "web") return;
+      if (!turboTransferStartMs.has(ev.transferId)) {
+        turboTransferStartMs.set(ev.transferId, Date.now());
+      }
       const rem =
         ev.speedBytesPerSec > 0
           ? Math.max(0, ev.totalBytes - ev.bytesTransferred) / ev.speedBytesPerSec
@@ -191,6 +219,7 @@ function ensureWired(): void {
         ...s,
         transferId: ev.transferId,
         status: ev.bytesTransferred > 0 || s.status === "transferring" ? "transferring" : s.status,
+        startedAtMs: s.startedAtMs ?? turboTransferStartMs.get(ev.transferId) ?? null,
         mode: "one-sided-turbo",
         turboStreams: ev.streams,
         turboSavePath: ev.savePath ?? s.turboSavePath,
@@ -207,6 +236,8 @@ function ensureWired(): void {
     } else if (ev.t === "lanTransferCompleted") {
       const curStore = transferStore.get();
       if (curStore.transferId === ev.transferId && curStore.mode === "web") return;
+      const durationMs = resolveTurboDurationMs(ev.transferId, ev.totalBytes, ev.avgBytesPerSec);
+      const streams = curStore.turboStreams || 4;
       transferStore.update((s) => ({
         ...s,
         transferId: ev.transferId,
@@ -216,6 +247,7 @@ function ensureWired(): void {
         direction: ev.direction === "receive" ? "receive" : "send",
         bytesTransferred: ev.totalBytes,
         totalBytes: ev.totalBytes,
+        durationMs,
         speedBytesPerSec: ev.avgBytesPerSec,
         verifiedIntegrity: ev.verifiedIntegrity,
         rootHashHex: ev.rootHashHex,
@@ -238,6 +270,11 @@ function ensureWired(): void {
         avgBytesPerSec: ev.avgBytesPerSec,
         verifiedIntegrity: ev.verifiedIntegrity,
         checksumStatus: ev.verifiedIntegrity ? "verified" : "unverified",
+        durationMs,
+        mode: "one-sided-turbo",
+        transportLabel: `One-Sided Turbo (${streams} streams)`,
+        pathBadge: cur.pathBadge,
+        rootHashHex: ev.rootHashHex || null,
       });
     } else if (ev.t === "transferFailed") {
       if (turboStore.get().incomingOffer?.transferId === ev.transferId) {
@@ -245,6 +282,7 @@ function ensureWired(): void {
       }
       const curStore = transferStore.get();
       if (curStore.transferId === ev.transferId && curStore.mode === "web") return;
+      turboTransferStartMs.delete(ev.transferId);
       transferStore.update((s) => ({
         ...s,
         status: "failed",

@@ -165,8 +165,8 @@
             </svg>
           {/if}
         </div>
-        <div>
-          <h2 id="send-modal-title" class="se-m-0 se-fs-24 se-fw-500">
+        <div class="se-minw-0 se-flex-1">
+          <h2 id="send-modal-title" class="se-m-0 se-fs-24 se-fw-500 se-break-word">
             {#if isBroadcast}
               Broadcast to {peers.length} devices
             {:else}
@@ -259,7 +259,7 @@
           </svg>
         </div>
         {#if activeBundle}
-          <strong class="se-fs-18">{activeBundle.rootName}</strong>
+          <strong class="se-fs-18 se-clamp-2" title={activeBundle.rootName}>{activeBundle.rootName}</strong>
           <div class="dt-bundle-summary">
             <span class="se-badge tabular">
               {activeBundle.entries.length} {activeBundle.entries.length === 1 ? "file" : "files"}

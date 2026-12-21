@@ -359,14 +359,38 @@ test("persists searchable IndexedDB history, renders Settings Capability Matrix,
 
   const filePath = path.join(filesDir, "history-check.dat");
   fs.writeFileSync(filePath, Buffer.alloc(128 * 1024, 0x7a));
+  const longName =
+    "super_long_unbroken_filename_without_spaces_1234567890_abcdefghijklmnopqrstuvwxyz_final_v2.dat";
+  const longFilePath = path.join(filesDir, longName);
+  fs.writeFileSync(longFilePath, Buffer.alloc(4096, 0x55));
 
   try {
     // 1) WCAG 2.2 AA modal keyboard focus trap check (Tab wrapping + Escape closes & restores focus)
+    //    AND long filename non-overflow check inside Desktop dropzone
     const firstTile = sender.locator('[data-testid^="peer-tile-"]').first();
     await firstTile.focus();
     await sender.keyboard.press("Enter");
     const dialog = sender.getByRole("dialog");
     await expect(dialog).toBeVisible();
+
+    await sender.locator('[data-testid="send-file-input"]').setInputFiles(longFilePath);
+    await expect(dialog.getByText(longName)).toBeVisible();
+    const dtOverflow = await sender.evaluate(() => {
+      const dz = document.querySelector(".dt-dropzone") as HTMLElement | null;
+      const modal = document.querySelector(".dt-modal") as HTMLElement | null;
+      const fn = document.querySelector(".dt-dropzone .se-clamp-2") as HTMLElement | null;
+      if (!dz || !modal || !fn) return { ok: false, reason: "missing elements" };
+      const dzRect = dz.getBoundingClientRect();
+      const fnRect = fn.getBoundingClientRect();
+      return {
+        ok:
+          dz.scrollWidth <= dz.clientWidth + 1 &&
+          modal.scrollWidth <= modal.clientWidth + 1 &&
+          fnRect.left >= dzRect.left - 1 &&
+          fnRect.right <= dzRect.right + 1,
+      };
+    });
+    expect(dtOverflow.ok).toBe(true);
 
     await sender.keyboard.press("Tab");
     const activeInsideDialog = await sender.evaluate(() => {
@@ -378,7 +402,7 @@ test("persists searchable IndexedDB history, renders Settings Capability Matrix,
     await sender.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
 
-    // 2) Complete a real transfer so history populates IndexedDB (not localStorage)
+    // 2) Complete a real transfer so history populates IndexedDB (not localStorage) with duration
     const dlPromise = receiver.waitForEvent("download");
     await firstTile.click();
     await sender.locator('[data-testid="send-file-input"]').setInputFiles(filePath);
@@ -387,16 +411,59 @@ test("persists searchable IndexedDB history, renders Settings Capability Matrix,
     await receiver.getByRole("button", { name: "Accept", exact: true }).click();
     await dlPromise;
     await expect(sender.getByText("✓ BLAKE3 verified")).toBeVisible({ timeout: 20_000 });
+    await expect(sender.getByText(/Time:\s*\d/)).toBeVisible();
 
-    // Verify history persists across full reload and never touches localStorage
+    // Verify history persists across full reload, saves duration, and opens full Details modal
     await sender.reload();
     await sender.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "History" }).click();
     await expect(sender.getByText("history-check.dat")).toBeVisible();
     await expect(sender.getByText("BLAKE3 verified", { exact: true })).toBeVisible();
 
+    await sender.getByRole("button", { name: /history-check\.dat/ }).click();
+    const detailDialog = sender.getByRole("dialog", { name: /history-check\.dat/ });
+    await expect(detailDialog).toBeVisible();
+    await expect(detailDialog.getByText("Total Time")).toBeVisible();
+    await expect(detailDialog.getByText("BLAKE3 Root Hash")).toBeVisible();
+    await expect(detailDialog.getByText("Transport Mode")).toBeVisible();
+    await detailDialog.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(detailDialog).toBeHidden();
+
+    // Mobile view checks: history detail sheet + long filename non-overflow in Mobile picker card
+    await sender.setViewportSize({ width: 390, height: 844 });
+    await sender.locator(".mb-history-card", { hasText: "history-check.dat" }).click();
+    const mbDetailSheet = sender.getByRole("dialog", { name: /history-check\.dat/ });
+    await expect(mbDetailSheet).toBeVisible();
+    await expect(mbDetailSheet.getByText("Total Time")).toBeVisible();
+    await mbDetailSheet.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(mbDetailSheet).toBeHidden();
+
+    await sender.getByRole("navigation", { name: "Mobile navigation" }).getByRole("button", { name: "Send" }).click();
+    await sender.locator('[data-testid^="peer-tile-"]').first().click();
+    await sender.locator('[data-testid="send-file-input"]').setInputFiles(longFilePath);
+    await expect(sender.getByText(longName)).toBeVisible();
+    const mbOverflow = await sender.evaluate(() => {
+      const card = document.querySelector(".mb-picker-card") as HTMLElement | null;
+      const sheet = document.querySelector(".mb-sheet") as HTMLElement | null;
+      const fn = document.querySelector(".mb-picker-card .se-clamp-2") as HTMLElement | null;
+      if (!card || !sheet || !fn) return { ok: false };
+      const cRect = card.getBoundingClientRect();
+      const fRect = fn.getBoundingClientRect();
+      return {
+        ok:
+          card.scrollWidth <= card.clientWidth + 1 &&
+          sheet.scrollWidth <= sheet.clientWidth + 1 &&
+          fRect.left >= cRect.left - 1 &&
+          fRect.right <= cRect.right + 1,
+      };
+    });
+    expect(mbOverflow.ok).toBe(true);
+    await sender.getByRole("button", { name: "Close send sheet" }).click();
+    await sender.setViewportSize({ width: 1440, height: 900 });
+
     const hasLegacyLs = await sender.evaluate(() => localStorage.getItem("se_history") !== null);
     expect(hasLegacyLs).toBe(false);
 
+    await sender.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "History" }).click();
     await sender.getByLabel("Search history").fill("history-check");
     await expect(sender.getByText("history-check.dat")).toBeVisible();
     await sender.getByLabel("Search history").fill("non-matching-query");

@@ -15,6 +15,12 @@ export interface HistoryRecord {
   avgBytesPerSec: number | null;
   verifiedIntegrity: boolean;
   checksumStatus: HistoryChecksumStatus;
+  durationMs?: number | null;
+  mode?: "web" | "turbo" | "one-sided-turbo";
+  transportLabel?: string | null;
+  pathBadge?: string | null;
+  rootHashHex?: string | null;
+  error?: string | null;
 }
 
 const DB_NAME = "se_history_v1";

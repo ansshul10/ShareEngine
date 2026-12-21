@@ -5,6 +5,8 @@
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import ToggleSwitch from "../../components/shared/ToggleSwitch.svelte";
+  import { attachFocusTrap } from "$lib/a11y/focus-trap.js";
+  import { attachSwipeDismiss } from "$lib/a11y/swipe-dismiss.js";
   import { detectCapabilityMatrix } from "$lib/engine/capabilities.js";
   import { MEASURED_BENCHMARKS } from "$lib/data/measured-benchmarks.js";
   import {
@@ -16,7 +18,7 @@
   import { filterHistoryRecords, type HistoryFilterKind } from "$lib/engine/history-store.js";
   import { formatSasWords } from "$lib/engine/sas.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
-  import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import { formatBytes, formatDuration, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import type { RouteName } from "$lib/router.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type { HistoryEntry, SettingsState, ThemeChoice } from "$lib/state/stores.js";
@@ -65,6 +67,18 @@
   let historyFilter = $state<HistoryFilterKind>("all");
   let storageUsage = $state<{ used: number; quota: number } | null>(null);
   let cacheStatusMsg = $state<string | null>(null);
+  let selectedHistory = $state<HistoryEntry | null>(null);
+  let copiedHash = $state(false);
+
+  async function copyHistoryHash(hex: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(hex);
+      copiedHash = true;
+      window.setTimeout(() => (copiedHash = false), 2200);
+    } catch {
+      copiedHash = false;
+    }
+  }
 
   const trustedMap = $derived(new Map(trustedDevices.map((d) => [d.deviceId, d])));
   const nearbyRows = $derived(
@@ -378,7 +392,13 @@
 
       {#if history.length > 0}
         <div class="mb-hero-cta">
-          <NeumorphicButton variant="secondary" onclick={onClearHistory}>
+          <NeumorphicButton
+            variant="secondary"
+            onclick={() => {
+              selectedHistory = null;
+              onClearHistory();
+            }}
+          >
             <svg
               width="15"
               height="15"
@@ -465,7 +485,14 @@
       {:else}
         <div class="mb-device-list">
           {#each filteredHistory as item (item.id)}
-            <div class="mb-history-card surface-card">
+            <button
+              type="button"
+              class="mb-history-card surface-card"
+              onclick={() => {
+                copiedHash = false;
+                selectedHistory = item;
+              }}
+            >
               <div class="mb-card-head">
                 <div class="se-icon-chip" aria-hidden="true">
                   {#if item.direction === "send"}
@@ -494,6 +521,9 @@
 
               <div class="mb-history-foot tabular">
                 <span class="se-badge">{formatBytes(item.fileSize)}</span>
+                {#if item.durationMs != null}
+                  <span class="se-badge">{formatDuration(item.durationMs)}</span>
+                {/if}
                 {#if item.fileCount > 1}
                   <span class="se-badge">{item.fileCount} files</span>
                 {/if}
@@ -504,10 +534,147 @@
                 <Badge accent={item.checksumStatus === "verified"}>
                   {item.checksumStatus === "verified" ? "BLAKE3 verified" : item.checksumStatus}
                 </Badge>
+                <span class="mb-history-more" aria-hidden="true">Details ›</span>
               </div>
-            </div>
+            </button>
           {/each}
         </div>
+
+        {#if selectedHistory}
+          <div
+            class="mb-backdrop"
+            role="presentation"
+            onpointerdown={(ev) => {
+              if (ev.target === ev.currentTarget) selectedHistory = null;
+            }}
+          >
+            <div
+              class="mb-sheet sheet-card"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mb-history-detail-title"
+              {@attach attachFocusTrap({ onEscape: () => (selectedHistory = null) })}
+              {@attach attachSwipeDismiss({ onDismiss: () => (selectedHistory = null) })}
+            >
+              <div class="mb-sheet-handle" aria-hidden="true">
+                <div class="mb-sheet-handle-bar"></div>
+              </div>
+
+              <div class="mb-sheet-head">
+                <div class="mb-sheet-peer">
+                  <div class="se-icon-chip" aria-hidden="true">
+                    {#if selectedHistory.direction === "send"}
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="7" y1="17" x2="17" y2="7" />
+                        <polyline points="7 7 17 7 17 17" />
+                      </svg>
+                    {:else}
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="17" y1="7" x2="7" y2="17" />
+                        <polyline points="17 17 7 17 7 7" />
+                      </svg>
+                    {/if}
+                  </div>
+                  <div class="se-minw-0 se-flex-1">
+                    <h2 id="mb-history-detail-title" class="se-m-0 se-fs-18 se-fw-600 se-break-word">
+                      {selectedHistory.fileName}
+                    </h2>
+                    <p class="se-m-0 se-mt-2 se-fs-12 se-ink-2 tabular">
+                      {selectedHistory.direction === "send" ? "Sent" : "Received"} · {new Date(selectedHistory.timestamp).toLocaleString()}
+                    </p>
+                  </div>
+                </div>
+                <NeumorphicButton
+                  variant="icon"
+                  ariaLabel="Close transfer details"
+                  onclick={() => (selectedHistory = null)}
+                >
+                  ✕
+                </NeumorphicButton>
+              </div>
+
+              <div class="mb-detail-grid tabular">
+                <div class="mb-detail-cell">
+                  <span class="mb-detail-label">Total Time</span>
+                  <span class="mb-detail-val">{formatDuration(selectedHistory.durationMs)}</span>
+                </div>
+                <div class="mb-detail-cell">
+                  <span class="mb-detail-label">Avg Speed</span>
+                  <span class="mb-detail-val">
+                    {formatMeasuredSpeed(selectedHistory.avgBytesPerSec, settings.unit) || "—"}
+                  </span>
+                </div>
+                <div class="mb-detail-cell">
+                  <span class="mb-detail-label">Total Size</span>
+                  <span class="mb-detail-val">
+                    {formatBytes(selectedHistory.fileSize)} ({selectedHistory.fileSize.toLocaleString()} B)
+                  </span>
+                </div>
+                <div class="mb-detail-cell">
+                  <span class="mb-detail-label">Type</span>
+                  <span class="mb-detail-val">
+                    {selectedHistory.itemKind} · {selectedHistory.fileCount} {selectedHistory.fileCount === 1 ? "item" : "items"}
+                  </span>
+                </div>
+                <div class="mb-detail-cell">
+                  <span class="mb-detail-label">Peer Device</span>
+                  <span class="mb-detail-val">{selectedHistory.peerName}</span>
+                </div>
+                <div class="mb-detail-cell">
+                  <span class="mb-detail-label">Integrity</span>
+                  <span class="mb-detail-val">
+                    {selectedHistory.status} · {selectedHistory.checksumStatus === "verified" ? "BLAKE3 verified" : selectedHistory.checksumStatus}
+                  </span>
+                </div>
+                <div class="mb-detail-cell mb-detail-cell-full">
+                  <span class="mb-detail-label">Transport &amp; Path</span>
+                  <span class="mb-detail-val">
+                    {selectedHistory.transportLabel ??
+                      (selectedHistory.mode === "turbo"
+                        ? "Turbo"
+                        : selectedHistory.mode === "one-sided-turbo"
+                          ? "One-Sided Turbo"
+                          : "WebRTC")}
+                    {#if selectedHistory.pathBadge}
+                      · {selectedHistory.pathBadge}
+                    {/if}
+                  </span>
+                </div>
+                {#if selectedHistory.peerDeviceId}
+                  <div class="mb-detail-cell mb-detail-cell-full">
+                    <span class="mb-detail-label">Peer ID</span>
+                    <code class="mb-detail-val se-fs-12">{selectedHistory.peerDeviceId}</code>
+                  </div>
+                {/if}
+                {#if selectedHistory.rootHashHex}
+                  <div class="mb-detail-cell mb-detail-cell-full">
+                    <div class="se-flex se-items-center se-justify-between se-gap-8">
+                      <span class="mb-detail-label">BLAKE3 Root Hash</span>
+                      <button
+                        type="button"
+                        class="se-btn se-btn-secondary se-fs-12"
+                        onclick={() => void copyHistoryHash(selectedHistory!.rootHashHex!)}
+                      >
+                        {copiedHash ? "Copied ✓" : "Copy hash"}
+                      </button>
+                    </div>
+                    <code class="mb-detail-val se-fs-12">{selectedHistory.rootHashHex}</code>
+                  </div>
+                {/if}
+                {#if selectedHistory.error}
+                  <div class="mb-detail-cell mb-detail-cell-full">
+                    <span class="mb-detail-label">Failure Note</span>
+                    <span class="mb-detail-val">{selectedHistory.error}</span>
+                  </div>
+                {/if}
+              </div>
+
+              <NeumorphicButton variant="primary" onclick={() => (selectedHistory = null)}>
+                Close
+              </NeumorphicButton>
+            </div>
+          </div>
+        {/if}
       {/if}
     </section>
   </div>

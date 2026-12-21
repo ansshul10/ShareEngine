@@ -313,6 +313,8 @@ export interface ActiveTransferView {
   manifest: TransferManifestSummary | null;
   bytesTransferred: number;
   totalBytes: number;
+  startedAtMs: number | null;
+  durationMs: number | null;
   speedBytesPerSec: number | null;
   best1sBps: number | null;
   probeCapacityBps: number | null;
@@ -360,6 +362,8 @@ export const INITIAL_TRANSFER_VIEW: ActiveTransferView = {
   manifest: null,
   bytesTransferred: 0,
   totalBytes: 0,
+  startedAtMs: null,
+  durationMs: null,
   speedBytesPerSec: null,
   best1sBps: null,
   probeCapacityBps: null,

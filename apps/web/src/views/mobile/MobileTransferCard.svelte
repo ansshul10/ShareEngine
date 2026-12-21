@@ -4,7 +4,7 @@
   import ProgressCapsule from "../../components/shared/ProgressCapsule.svelte";
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import { formatSasWords } from "$lib/engine/sas.js";
-  import { formatBytes, formatEta, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import { formatBytes, formatDuration, formatEta, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import { isTransferActive } from "$lib/state/transfer-machine.js";
   import type { ActiveTransferView } from "$lib/state/stores.js";
 
@@ -161,6 +161,9 @@
     {/if}
     {#if transfer.verifiedIntegrity}
       <Badge>✓ BLAKE3</Badge>
+    {/if}
+    {#if transfer.status === "done" && transfer.durationMs != null}
+      <Badge>{formatDuration(transfer.durationMs)}</Badge>
     {/if}
     {#if transfer.status === "transferring"}
       <Badge>Screen awake</Badge>

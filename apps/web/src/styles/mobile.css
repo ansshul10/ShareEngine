@@ -625,7 +625,10 @@
 .mb-sheet {
   width: 100%;
   max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   max-height: 90dvh;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 12px var(--space-lg) calc(var(--space-xl) + env(safe-area-inset-bottom, 0px));
@@ -664,6 +667,8 @@
 }
 
 .mb-sheet-head {
+  width: 100%;
+  min-width: 0;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -674,9 +679,16 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+  flex: 1 1 0%;
 }
 
 .mb-picker-card {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
   padding: var(--space-lg);
   border-radius: var(--r-lg);
   background-color: var(--surface-2);
@@ -1049,22 +1061,86 @@
 }
 
 .mb-history-card {
+  width: 100%;
+  box-sizing: border-box;
   padding: var(--space-lg);
   border-radius: var(--r-lg);
   background-color: var(--surface);
   border: 1px solid var(--hairline);
   box-shadow: var(--shadow-soft);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
+  transition: border-color var(--t-fast) var(--ease-spring);
+}
+
+.mb-history-card:hover {
+  border-color: var(--accent-border);
+}
+
+.mb-history-card:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 .mb-history-foot {
+  width: 100%;
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   padding-top: var(--space-sm);
   border-top: 1px solid var(--hairline);
+}
+
+.mb-history-more {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.mb-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mb-detail-cell {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background-color: var(--surface-2);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mb-detail-cell-full {
+  grid-column: 1 / -1;
+}
+
+.mb-detail-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.mb-detail-val {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Mobile Settings Cards */

@@ -108,11 +108,11 @@
             <path d="m22 2-7 20-4-9-9-4Z" />
           </svg>
         </div>
-        <div>
-          <h2 id="mb-send-title" class="se-m-0 se-fs-20 se-fw-500">
+        <div class="se-minw-0 se-flex-1">
+          <h2 id="mb-send-title" class="se-m-0 se-fs-20 se-fw-500 se-break-word">
             {isBroadcast ? `Broadcast to ${peers.length} devices` : `Send to ${peers[0]?.name ?? "Peer"}`}
           </h2>
-          <p class="se-m-0 se-mt-2 se-fs-13 se-ink-2">
+          <p class="mb-ellipsis se-m-0 se-mt-2 se-fs-13 se-ink-2">
             {isBroadcast
               ? peers.map((p) => p.name).join(", ")
               : targetSupportsOneSided
@@ -167,7 +167,7 @@
         </div>
 
         {#if activeBundle}
-          <div class="mb-ellipsis se-fw-600 se-fs-16" title={activeBundle.rootName}>
+          <div class="se-clamp-2 se-fw-600 se-fs-16" title={activeBundle.rootName}>
             {activeBundle.rootName}
           </div>
           <div class="se-flex se-gap-8 se-wrap se-justify-center">
