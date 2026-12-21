@@ -248,6 +248,14 @@ impl TransferCoordinator {
         handles
     }
 
+    /// Gracefully stops transport accept loops so listening sockets release synchronously.
+    pub async fn shutdown(&self) {
+        self.tcp_transport.shutdown().await;
+        if let Some(quic) = &self.quic_transport {
+            quic.shutdown().await;
+        }
+    }
+
     pub fn respond_incoming(
         &self,
         transfer_id: u32,

@@ -155,7 +155,11 @@ async fn loopback_enforces_host_origin_corp_bearer_and_sse() {
     assert!(!sess.token.is_empty());
 
     // 6) Reject arbitrary path outside download_dir on POST /v1/open-folder
-    let traversal_body = r#"{"path":"C:\\Windows\\System32"}"#;
+    let traversal_body = if cfg!(windows) {
+        r#"{"path":"C:\\Windows\\System32"}"#
+    } else {
+        r#"{"path":"/etc"}"#
+    };
     let open_res = raw_http_request(
         addr,
         &format!(
@@ -169,6 +173,21 @@ async fn loopback_enforces_host_origin_corp_bearer_and_sse() {
     assert!(
         open_res.starts_with("HTTP/1.1 403") || open_res.starts_with("HTTP/1.1 404"),
         "expected outside path rejection, got: {open_res}"
+    );
+    let missing_outside = r#"{"path":"C:\\Windows\\System32"}"#;
+    let open_missing = raw_http_request(
+        addr,
+        &format!(
+            "POST /v1/open-folder HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {allowed}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sess.token,
+            missing_outside.len(),
+            missing_outside
+        ),
+    )
+    .await;
+    assert!(
+        open_missing.starts_with("HTTP/1.1 403") || open_missing.starts_with("HTTP/1.1 404"),
+        "expected non-download path rejection, got: {open_missing}"
     );
 
     // 7) SSE fallback stream on GET /v1/events?stream=sse returns CORP + ready event

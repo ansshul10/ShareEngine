@@ -216,12 +216,18 @@ impl RunningTurboAgent {
         self.discovery.shutdown();
         for h in self.listener_tasks.drain(..) {
             h.abort();
+            let _ = h.await;
         }
+        self.transfer.shutdown().await;
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(300), &mut self.server_task)
-            .await;
-        self.server_task.abort();
+        if tokio::time::timeout(std::time::Duration::from_millis(300), &mut self.server_task)
+            .await
+            .is_err()
+        {
+            self.server_task.abort();
+            let _ = (&mut self.server_task).await;
+        }
     }
 }

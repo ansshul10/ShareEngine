@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 const ALPN_TCP_TURBO: &[u8] = b"se-turbo-tcp-1";
@@ -60,12 +60,18 @@ pub struct MultiTcpTlsBackend {
     local_addr: SocketAddr,
     identity: TurboIdentityCert,
     accept_rx: Mutex<mpsc::Receiver<IncomingTransportSession>>,
-    accept_task: tokio::task::JoinHandle<()>,
+    shutdown_tx: watch::Sender<bool>,
+    accept_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Drop for MultiTcpTlsBackend {
     fn drop(&mut self) {
-        self.accept_task.abort();
+        let _ = self.shutdown_tx.send(true);
+        if let Ok(mut guard) = self.accept_task.try_lock()
+            && let Some(h) = guard.take()
+        {
+            h.abort();
+        }
     }
 }
 
@@ -96,9 +102,18 @@ impl MultiTcpTlsBackend {
         let (accept_tx, accept_rx) = mpsc::channel::<IncomingTransportSession>(32);
         let pending: Arc<Mutex<HashMap<[u8; 16], PartialSession>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         let task = tokio::spawn(async move {
-            while let Ok((stream, peer_addr)) = listener.accept().await {
+            loop {
+                let accept_res = tokio::select! {
+                    biased;
+                    _ = shutdown_rx.wait_for(|&stopped| stopped) => break,
+                    res = listener.accept() => res,
+                };
+                let Ok((stream, peer_addr)) = accept_res else {
+                    break;
+                };
                 let acc = acceptor.clone();
                 let pend = Arc::clone(&pending);
                 let tx = accept_tx.clone();
@@ -167,13 +182,15 @@ impl MultiTcpTlsBackend {
                     }
                 });
             }
+            drop(listener);
         });
 
         Ok(Arc::new(Self {
             local_addr,
             identity: cert,
             accept_rx: Mutex::new(accept_rx),
-            accept_task: task,
+            shutdown_tx,
+            accept_task: Mutex::new(Some(task)),
         }))
     }
 }
@@ -279,6 +296,16 @@ impl TurboTransport for MultiTcpTlsBackend {
                 control: Box::new(tls_ctrl),
                 data_streams,
             })
+        })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let _ = self.shutdown_tx.send(true);
+            let task = self.accept_task.lock().await.take();
+            if let Some(h) = task {
+                let _ = h.await;
+            }
         })
     }
 }

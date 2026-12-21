@@ -48,4 +48,5 @@ pub trait TurboTransport: Send + Sync {
         expected_cert_fp: Option<&'a str>,
         streams: usize,
     ) -> BoxFuture<'a, Result<OutgoingTransportSession>>;
+    fn shutdown(&self) -> BoxFuture<'_, ()>;
 }

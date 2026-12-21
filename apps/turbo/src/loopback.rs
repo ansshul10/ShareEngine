@@ -486,16 +486,17 @@ async fn handle_open_folder(
         return err;
     }
     let base_dl = state.state_store.snapshot().download_dir;
+    let explicit_path = req.path.as_ref().map(PathBuf::from);
     let target = req
         .transfer_id
         .and_then(|id| state.transfer.get_completed_path(id))
-        .or_else(|| req.path.map(PathBuf::from))
+        .or_else(|| explicit_path.clone())
         .unwrap_or_else(|| base_dl.clone());
 
     let Ok(canon_base) = fs::canonicalize(&base_dl) else {
         return (StatusCode::BAD_REQUEST, "Download folder unavailable").into_response();
     };
-    let check_path = if target.exists() {
+    let check_path = if explicit_path.is_some() || target.exists() {
         target.clone()
     } else {
         base_dl.clone()

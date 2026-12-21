@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 
 const ALPN_QUIC_TURBO: &[u8] = b"se-turbo-quic-1";
 const UDP_BUF_BYTES: usize = 8 * 1024 * 1024;
@@ -97,12 +97,18 @@ pub struct QuicBackend {
     server_endpoint: Endpoint,
     client_endpoint: Endpoint,
     accept_rx: Mutex<mpsc::Receiver<IncomingTransportSession>>,
-    accept_task: tokio::task::JoinHandle<()>,
+    shutdown_tx: watch::Sender<bool>,
+    accept_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Drop for QuicBackend {
     fn drop(&mut self) {
-        self.accept_task.abort();
+        let _ = self.shutdown_tx.send(true);
+        if let Ok(mut guard) = self.accept_task.try_lock()
+            && let Some(h) = guard.take()
+        {
+            h.abort();
+        }
         self.server_endpoint.close(VarInt::from_u32(0), b"shutdown");
         self.client_endpoint.close(VarInt::from_u32(0), b"shutdown");
     }
@@ -142,9 +148,18 @@ impl QuicBackend {
         )?;
 
         let (accept_tx, accept_rx) = mpsc::channel::<IncomingTransportSession>(16);
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let server_ep_clone = server_ep.clone();
         let task = tokio::spawn(async move {
-            while let Some(incoming) = server_ep_clone.accept().await {
+            loop {
+                let next_incoming = tokio::select! {
+                    biased;
+                    _ = shutdown_rx.wait_for(|&stopped| stopped) => break,
+                    incoming = server_ep_clone.accept() => incoming,
+                };
+                let Some(incoming) = next_incoming else {
+                    break;
+                };
                 let tx = accept_tx.clone();
                 tokio::spawn(async move {
                     let Ok(conn) = incoming.await else {
@@ -204,7 +219,8 @@ impl QuicBackend {
             server_endpoint: server_ep,
             client_endpoint: client_ep,
             accept_rx: Mutex::new(accept_rx),
-            accept_task: task,
+            shutdown_tx,
+            accept_task: Mutex::new(Some(task)),
         }))
     }
 }
@@ -278,6 +294,18 @@ impl TurboTransport for QuicBackend {
                 control: Box::new(ctrl),
                 data_streams,
             })
+        })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let _ = self.shutdown_tx.send(true);
+            self.server_endpoint.close(VarInt::from_u32(0), b"shutdown");
+            self.client_endpoint.close(VarInt::from_u32(0), b"shutdown");
+            let task = self.accept_task.lock().await.take();
+            if let Some(h) = task {
+                let _ = h.await;
+            }
         })
     }
 }
