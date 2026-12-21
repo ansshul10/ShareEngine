@@ -1,0 +1,31 @@
+1 ICON "icons\\shareengine-turbo.ico"
+
+1 VERSIONINFO
+FILEVERSION     1,0,1,0
+PRODUCTVERSION  1,0,1,0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          0x40004L
+FILETYPE        0x1L
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "ShareEngine"
+            VALUE "FileDescription",  "ShareEngine Turbo LAN Transfer Helper"
+            VALUE "FileVersion",      "1.0.1.0"
+            VALUE "InternalName",     "shareengine-turbo"
+            VALUE "LegalCopyright",   "Copyright (c) ShareEngine Contributors"
+            VALUE "OriginalFilename", "shareengine-turbo.exe"
+            VALUE "ProductName",      "ShareEngine Turbo"
+            VALUE "ProductVersion",   "1.0.1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+

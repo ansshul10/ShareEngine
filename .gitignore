@@ -9,6 +9,9 @@
 **/.vite/
 *.tsbuildinfo
 
+# Build packages
+/dist-packages/
+
 # Test & bench temp artifacts
 /playwright-report/
 /test-results/

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::watch;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -142,8 +142,8 @@ async fn run_loadtest(args: &Args) -> Result<SignalLoadTestReport> {
 
     let room_size = args.room_size.max(1);
     let batch_size = args.batch_size.max(1);
-    let shutdown_notify = Arc::new(Notify::new());
-    let send_trigger = Arc::new(Notify::new());
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (send_tx, send_rx) = watch::channel(false);
     let sent_counter = Arc::new(AtomicU64::new(0));
     let recv_counter = Arc::new(AtomicU64::new(0));
     let peak_active = Arc::new(AtomicU64::new(0));
@@ -161,8 +161,8 @@ async fn run_loadtest(args: &Args) -> Result<SignalLoadTestReport> {
         for idx in start..end {
             let url = ws_url.clone();
             let orig = origin.clone();
-            let s_trig = Arc::clone(&send_trigger);
-            let done_trig = Arc::clone(&shutdown_notify);
+            let mut s_rx = send_rx.clone();
+            let mut d_rx = shutdown_rx.clone();
             let sent_c = Arc::clone(&sent_counter);
             let recv_c = Arc::clone(&recv_counter);
             let sig_count = args.signals_per_conn;
@@ -220,8 +220,12 @@ async fn run_loadtest(args: &Args) -> Result<SignalLoadTestReport> {
                 let connect_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
                 let handle = tokio::spawn(async move {
-                    let s_fut = s_trig.notified();
-                    let d_fut = done_trig.notified();
+                    let s_fut = async {
+                        let _ = s_rx.wait_for(|&go| go).await;
+                    };
+                    let d_fut = async {
+                        let _ = d_rx.wait_for(|&done| done).await;
+                    };
                     tokio::pin!(s_fut);
                     tokio::pin!(d_fut);
 
@@ -323,8 +327,27 @@ async fn run_loadtest(args: &Args) -> Result<SignalLoadTestReport> {
     }
 
     let sig_t0 = Instant::now();
-    send_trigger.notify_waiters();
-    tokio::time::sleep(Duration::from_millis(args.hold_ms)).await;
+    let _ = send_tx.send(true);
+    let min_hold = Duration::from_millis(args.hold_ms);
+    if let Some(ref st) = in_proc_state
+        && args.room_size > 1
+        && args.signals_per_conn > 0
+    {
+        let trailing_single = usize::from(args.connections % room_size == 1);
+        let expected_relayed =
+            (client_handles.len().saturating_sub(trailing_single) * args.signals_per_conn) as u64;
+        let max_wait = Duration::from_millis(args.hold_ms.max(3_000));
+        loop {
+            let elapsed = sig_t0.elapsed();
+            let relayed = st.metrics.messages_relayed_total.load(Ordering::Relaxed);
+            if elapsed >= min_hold && (relayed >= expected_relayed || elapsed >= max_wait) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    } else {
+        tokio::time::sleep(min_hold).await;
+    }
     let signal_elapsed_ms = sig_t0.elapsed().as_secs_f64() * 1000.0;
 
     if let Some(ref st) = in_proc_state {
@@ -341,7 +364,7 @@ async fn run_loadtest(args: &Args) -> Result<SignalLoadTestReport> {
         .as_ref()
         .map_or(0, |s| s.metrics.rate_limited_total.load(Ordering::Relaxed));
 
-    shutdown_notify.notify_waiters();
+    let _ = shutdown_tx.send(true);
     for h in client_handles {
         let _ = h.await;
     }

@@ -15,6 +15,7 @@ cargo build --release -p turbo
 rm -rf "${APP_DIR}" "${DMG_PATH}"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 cp "${ROOT_DIR}/target/release/shareengine-turbo" "${APP_DIR}/Contents/MacOS/shareengine-turbo"
+cp "${ROOT_DIR}/apps/turbo/packaging/icons/shareengine-turbo.icns" "${APP_DIR}/Contents/Resources/shareengine-turbo.icns"
 chmod +x "${APP_DIR}/Contents/MacOS/shareengine-turbo"
 
 cat <<'EOF' > "${APP_DIR}/Contents/Info.plist"
@@ -27,7 +28,9 @@ cat <<'EOF' > "${APP_DIR}/Contents/Info.plist"
   <key>CFBundleIdentifier</key>
   <string>app.shareengine.turbo</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>1.0.1</string>
+  <key>CFBundleIconFile</key>
+  <string>shareengine-turbo</string>
   <key>CFBundleExecutable</key>
   <string>shareengine-turbo</string>
   <key>CFBundleURLTypes</key>

@@ -37,15 +37,51 @@ jobs:
         shell: pwsh
         run: |
           .\apps\turbo\packaging\package-windows.ps1
-          if (Get-Command makensis -ErrorAction SilentlyContinue) {
-            makensis dist-packages\windows\installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $hasCert = [bool]($env:WINDOWS_PFX_BASE64 -and $env:WINDOWS_PFX_PASSWORD)
+          $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          $signtoolCmd = Get-Command signtool -ErrorAction SilentlyContinue
+          $signtool = if ($signtoolCmd) {
+            $signtoolCmd.Source
+          } else {
+            Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
           }
-          if ($env:WINDOWS_PFX_BASE64 -and $env:WINDOWS_PFX_PASSWORD) {
-            $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+
+          if ($hasCert) {
+            if (-not $signtool) { throw "signtool.exe not found on Windows runner" }
             [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
-            Get-ChildItem dist-packages\windows\*.exe | ForEach-Object {
-              & signtool sign /f $pfxPath /p $env:WINDOWS_PFX_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 $_.FullName
+            & $signtool sign /f $pfxPath /p $env:WINDOWS_PFX_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 dist-packages\windows\shareengine-turbo.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            $nsisDir = "C:\Program Files (x86)\NSIS"
+            if (-not (Test-Path (Join-Path $nsisDir "makensis.exe"))) {
+              choco install nsis -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
+            if (Test-Path $nsisDir) {
+              $env:PATH = "$nsisDir;$env:PATH"
+            }
+          }
+
+          & makensis dist-packages\windows\installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setupUnsigned = "dist-packages\windows\shareengine-turbo-setup-unsigned.exe"
+          if (-not (Test-Path $setupUnsigned)) {
+            throw "Expected NSIS setup binary at $setupUnsigned"
+          }
+
+          if ($hasCert) {
+            $setupSigned = "dist-packages\windows\shareengine-turbo-setup.exe"
+            Move-Item -Force $setupUnsigned $setupSigned
+            & $signtool sign /f $pfxPath /p $env:WINDOWS_PFX_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 $setupSigned
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Remove-Item -Force "dist-packages\windows\shareengine-turbo-windows-x64-unsigned.zip" -ErrorAction SilentlyContinue
+            Compress-Archive -Path "dist-packages\windows\shareengine-turbo.exe" -DestinationPath "dist-packages\windows\shareengine-turbo-windows-x64.zip" -Force
           }
         env:
           WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}

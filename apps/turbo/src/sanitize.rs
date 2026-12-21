@@ -65,10 +65,11 @@ pub fn sanitize_segment(raw: &str) -> Option<String> {
         trimmed.to_string()
     };
     if clean.len() > 200 {
-        clean.truncate(200);
-        while !clean.is_char_boundary(clean.len()) {
-            clean.pop();
+        let mut end = 200;
+        while !clean.is_char_boundary(end) {
+            end -= 1;
         }
+        clean.truncate(end);
     }
     Some(clean)
 }
@@ -161,5 +162,13 @@ mod tests {
         let safe = sanitize_relative_path(&deep, &fallback);
         assert!(!safe.is_empty());
         assert!(safe.len() <= 1024);
+
+        // Regression test for cargo-fuzz crash on 67 * 0xFF replacement-char expansion (> 200 bytes)
+        let mut crash_bytes = vec![0xFFu8; 67];
+        crash_bytes.extend_from_slice(b" \x00\x08\x00!\x17?");
+        let lossy = String::from_utf8_lossy(&crash_bytes);
+        let single = sanitize_file_name(&lossy);
+        assert!(!single.is_empty());
+        assert!(single.len() <= 200);
     }
 }

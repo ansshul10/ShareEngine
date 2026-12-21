@@ -157,3 +157,10 @@ fn replays_fuzz_corpora_and_deterministic_mutations() {
         fuzz_step_sanitize_and_ctrl(&s_in);
     }
 }
+
+#[test]
+fn reproduces_sanitize_multibyte_replacement_regression() {
+    let mut crash_bytes = vec![0xFFu8; 67];
+    crash_bytes.extend_from_slice(b" \x00\x08\x00!\x17?");
+    fuzz_step_sanitize_and_ctrl(&crash_bytes);
+}
