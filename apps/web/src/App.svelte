@@ -179,17 +179,22 @@
       }
     });
 
+    let destroyed = false;
+    let cleanupPwa: (() => void) | undefined;
     void import("$lib/engine/pwa.js").then((pwa) => {
+      if (destroyed) return;
       pwaModule = pwa;
-      pwa.initPwa();
       unsubPwa = pwa.pwaStateStore.subscribe((val) => {
         pwaState = val;
       });
+      cleanupPwa = pwa.initPwa();
     });
 
     return () => {
+      destroyed = true;
       for (const u of unsubs) u();
       unsubPwa?.();
+      cleanupPwa?.();
       router?.destroy();
       mq.removeEventListener("change", onMqChange);
     };

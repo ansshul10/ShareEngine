@@ -1,13 +1,20 @@
-/* ShareEngine Hand-Written Service Worker (Phase 2) */
-const SHELL_CACHE = "se-shell-v3";
+/* ShareEngine Hand-Written Service Worker (Phase 2+) */
+const BUILD_ID = "__SE_BUILD_ID__";
+const SHELL_CACHE = `se-shell-${BUILD_ID}`;
 const ASSET_CACHE = "se-assets-v2";
-const PRECACHE_URLS = ["/", "/offline.html", "/manifest.webmanifest", "/favicon.svg"];
+const PRECACHE_URLS = ["/offline.html", "/manifest.webmanifest", "/favicon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then(async (cache) => {
+        const homeRes = await fetch(new Request("/", { cache: "reload" })).catch(() => null);
+        if (homeRes && homeRes.ok) {
+          await cache.put("/", homeRes);
+        }
+        await cache.addAll(PRECACHE_URLS);
+      })
       .catch(() => {}),
   );
 });
@@ -87,6 +94,11 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (req.method !== "GET") {
+    return;
+  }
+
+  // Never serve stale /sw.js or /version.json from cache
+  if (url.pathname === "/sw.js" || url.pathname === "/version.json") {
     return;
   }
 

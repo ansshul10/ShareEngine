@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +29,44 @@ function resolveSignalCspOrigin() {
   return "wss://shareengine.duckdns.org";
 }
 
+function computeBuildId() {
+  const hash = crypto.createHash("sha256");
+  const indexHtmlPath = path.join(distDir, "index.html");
+  if (fs.existsSync(indexHtmlPath)) {
+    hash.update(fs.readFileSync(indexHtmlPath));
+  }
+  const assetsDir = path.join(distDir, "assets");
+  if (fs.existsSync(assetsDir)) {
+    for (const name of fs.readdirSync(assetsDir).sort()) {
+      hash.update(name);
+    }
+  }
+  const swPath = path.join(distDir, "sw.js");
+  if (fs.existsSync(swPath)) {
+    hash.update(fs.readFileSync(swPath));
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+
+function stampBuildTokens(buildId) {
+  for (const rel of ["index.html", "sw.js"]) {
+    const filePath = path.join(distDir, rel);
+    if (!fs.existsSync(filePath)) continue;
+    const raw = fs.readFileSync(filePath, "utf8");
+    const next = raw.replaceAll("__SE_BUILD_ID__", buildId);
+    fs.writeFileSync(filePath, next, "utf8");
+  }
+  fs.writeFileSync(
+    path.join(distDir, "version.json"),
+    JSON.stringify({ build: buildId }) + "\n",
+    "utf8",
+  );
+}
+
 if (fs.existsSync(distDir)) {
+  const buildId = computeBuildId();
+  stampBuildTokens(buildId);
+
   const headersTpl = fs.readFileSync(path.join(cfDir, "_headers"), "utf8");
   const signalOrigin = resolveSignalCspOrigin();
   const domain = (process.env.SHAREENGINE_DOMAIN || "").trim();
@@ -37,6 +75,7 @@ if (fs.existsSync(distDir)) {
     .replaceAll("https://*.lan.{{DOMAIN}}:* ", domain ? `https://*.lan.${domain}:* ` : "");
   fs.writeFileSync(path.join(distDir, "_headers"), renderedHeaders, "utf8");
   fs.copyFileSync(path.join(cfDir, "_redirects"), path.join(distDir, "_redirects"));
-  console.log(`Prepared Cloudflare dist/_headers (signal CSP: ${signalOrigin}) and dist/_redirects`);
+  console.log(
+    `Prepared Cloudflare dist/_headers (signal CSP: ${signalOrigin}), dist/_redirects, and build manifest ${buildId}`,
+  );
 }
-

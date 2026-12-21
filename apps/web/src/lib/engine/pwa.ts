@@ -19,9 +19,17 @@ export const pwaStateStore = createStore<PwaState>({
   canPromptInstall: false,
 });
 
+const UPDATE_CHECK_INTERVAL_MS = 3 * 60 * 1000;
+const MIN_UPDATE_CHECK_GAP_MS = 15_000;
+
 let waitingWorker: ServiceWorker | null = null;
+let activeRegistration: ServiceWorkerRegistration | null = null;
 let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 let installDismissed = false;
+let lastUpdateCheckAt = 0;
+let hadControllerAtInit = false;
+let controllerReloading = false;
+let reloadFallbackTimer: number | null = null;
 
 function refreshInstallFlag(): void {
   const ready =
@@ -31,12 +39,57 @@ function refreshInstallFlag(): void {
   pwaStateStore.update((s) => ({ ...s, canPromptInstall: ready }));
 }
 
+export function getLocalBuildId(): string | null {
+  if (typeof document === "undefined") return null;
+  const meta = document.querySelector('meta[name="se-build"]');
+  const value = meta?.getAttribute("content")?.trim() ?? "";
+  if (!value || value === "__SE_BUILD_ID__" || value === "dev") {
+    return null;
+  }
+  return value;
+}
+
+function markUpdateAvailable(worker: ServiceWorker | null): void {
+  if (worker) {
+    waitingWorker = worker;
+  }
+  pwaStateStore.update((s) => (s.updateAvailable ? s : { ...s, updateAvailable: true }));
+}
+
+async function clearShellCachesAndReload(): Promise<void> {
+  if (reloadFallbackTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(reloadFallbackTimer);
+    reloadFallbackTimer = null;
+  }
+  try {
+    if (typeof caches !== "undefined") {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys.filter((k) => k.startsWith("se-shell-")).map((k) => caches.delete(k)),
+      );
+    }
+  } catch {
+    // Ignore cache storage cleanup errors
+  }
+  if (typeof window !== "undefined") {
+    window.location.reload();
+  }
+}
+
 export function applyServiceWorkerUpdate(): void {
   if (waitingWorker) {
     waitingWorker.postMessage({ type: "SKIP_WAITING" });
-  } else {
-    window.location.reload();
+    if (typeof window !== "undefined") {
+      if (reloadFallbackTimer !== null) {
+        window.clearTimeout(reloadFallbackTimer);
+      }
+      reloadFallbackTimer = window.setTimeout(() => {
+        void clearShellCachesAndReload();
+      }, 1500);
+    }
+    return;
   }
+  void clearShellCachesAndReload();
 }
 
 export async function triggerPwaInstall(): Promise<void> {
@@ -118,7 +171,9 @@ function consumeExtensionFragmentDraft(): void {
   if (!hash.startsWith("#se-ext=")) return;
   try {
     const b64url = hash.slice("#se-ext=".length);
-    const b64 = b64url.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (b64url.length % 4)) % 4);
+    const b64 =
+      b64url.replaceAll("-", "+").replaceAll("_", "/") +
+      "=".repeat((4 - (b64url.length % 4)) % 4);
     const json = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
     const parsed = JSON.parse(json) as { text?: string; url?: string };
     let safeUrl: string | undefined;
@@ -147,50 +202,166 @@ function consumeExtensionFragmentDraft(): void {
   }
 }
 
-export function initPwa(): void {
+export function attachRegistrationWatchers(reg: ServiceWorkerRegistration): void {
+  activeRegistration = reg;
+  if (reg.waiting) {
+    markUpdateAvailable(reg.waiting);
+  }
+
+  const watchInstalling = (worker: ServiceWorker | null): void => {
+    if (!worker) return;
+    worker.addEventListener("statechange", () => {
+      const hasActiveController =
+        hadControllerAtInit ||
+        (typeof navigator !== "undefined" && Boolean(navigator.serviceWorker?.controller));
+      if (worker.state === "installed" && hasActiveController) {
+        markUpdateAvailable(worker);
+      }
+    });
+  };
+
+  if (reg.installing) {
+    watchInstalling(reg.installing);
+  }
+
+  reg.addEventListener("updatefound", () => {
+    watchInstalling(reg.installing);
+  });
+}
+
+export async function checkVersionManifest(
+  fetchImpl: typeof fetch = fetch,
+  localBuildIdOverride?: string | null,
+): Promise<boolean> {
+  const localBuild =
+    localBuildIdOverride !== undefined ? localBuildIdOverride : getLocalBuildId();
+  if (!localBuild) return false;
+
+  try {
+    const res = await fetchImpl("/version.json", { cache: "no-store" });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { build?: unknown };
+    if (typeof data.build === "string" && data.build.length > 0 && data.build !== localBuild) {
+      markUpdateAvailable(activeRegistration?.waiting ?? waitingWorker);
+      if (activeRegistration) {
+        void activeRegistration.update().catch(() => {});
+      }
+      return true;
+    }
+  } catch {
+    // Ignore transient network or offline errors
+  }
+  return false;
+}
+
+export async function checkForAppUpdate(force = false): Promise<void> {
+  const now = Date.now();
+  if (!force && now - lastUpdateCheckAt < MIN_UPDATE_CHECK_GAP_MS) {
+    return;
+  }
+  lastUpdateCheckAt = now;
+
+  if (activeRegistration) {
+    try {
+      await activeRegistration.update();
+    } catch {
+      // Ignore update errors while offline
+    }
+    if (activeRegistration.waiting) {
+      markUpdateAvailable(activeRegistration.waiting);
+    }
+  }
+
+  await checkVersionManifest();
+}
+
+export function resetPwaStateForTest(): void {
+  waitingWorker = null;
+  activeRegistration = null;
+  lastUpdateCheckAt = 0;
+  hadControllerAtInit = false;
+  controllerReloading = false;
+  if (reloadFallbackTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(reloadFallbackTimer);
+    reloadFallbackTimer = null;
+  }
+  pwaStateStore.set({ updateAvailable: false, canPromptInstall: false });
+}
+
+export function initPwa(): () => void {
   void consumeSharedTargetDraft();
   consumeExtensionFragmentDraft();
   window.addEventListener("hashchange", consumeExtensionFragmentDraft);
 
-  window.addEventListener("beforeinstallprompt", (ev) => {
+  const onBeforeInstallPrompt = (ev: Event) => {
     ev.preventDefault();
     deferredInstallPrompt = ev as BeforeInstallPromptEvent;
     refreshInstallFlag();
-  });
+  };
+  window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
 
-  completedTransfersCountStore.subscribe(() => {
+  const unsubCompleted = completedTransfersCountStore.subscribe(() => {
     refreshInstallFlag();
   });
 
-  if (!("serviceWorker" in navigator)) return;
+  const onVisibilityOrFocus = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
+    void checkForAppUpdate(false);
+  };
+  const onOnline = () => {
+    void checkForAppUpdate(true);
+  };
 
-  const hadController = Boolean(navigator.serviceWorker.controller);
-  let refreshing = false;
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+  }
+  window.addEventListener("focus", onVisibilityOrFocus);
+  window.addEventListener("online", onOnline);
+  const pollTimer = window.setInterval(() => {
+    if (typeof document === "undefined" || document.visibilityState === "visible") {
+      void checkForAppUpdate(false);
+    }
+  }, UPDATE_CHECK_INTERVAL_MS);
+
+  const cleanupFns = () => {
+    window.removeEventListener("hashchange", consumeExtensionFragmentDraft);
+    window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+    }
+    window.removeEventListener("focus", onVisibilityOrFocus);
+    window.removeEventListener("online", onOnline);
+    window.clearInterval(pollTimer);
+    unsubCompleted();
+  };
+
+  if (!("serviceWorker" in navigator)) {
+    void checkVersionManifest();
+    return cleanupFns;
+  }
+
+  hadControllerAtInit = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!hadController || refreshing) return;
-    refreshing = true;
+    if (!hadControllerAtInit || controllerReloading) return;
+    controllerReloading = true;
+    if (reloadFallbackTimer !== null) {
+      window.clearTimeout(reloadFallbackTimer);
+      reloadFallbackTimer = null;
+    }
     window.location.reload();
   });
 
   void navigator.serviceWorker
-    .register("/sw.js")
+    .register("/sw.js", { updateViaCache: "none" })
     .then((reg) => {
-      if (reg.waiting) {
-        waitingWorker = reg.waiting;
-        pwaStateStore.update((s) => ({ ...s, updateAvailable: true }));
-      }
-      reg.addEventListener("updatefound", () => {
-        const nextWorker = reg.installing;
-        if (!nextWorker) return;
-        nextWorker.addEventListener("statechange", () => {
-          if (nextWorker.state === "installed" && navigator.serviceWorker.controller) {
-            waitingWorker = nextWorker;
-            pwaStateStore.update((s) => ({ ...s, updateAvailable: true }));
-          }
-        });
-      });
+      attachRegistrationWatchers(reg);
+      void checkForAppUpdate(true);
     })
     .catch(() => {
-      // ignore registration issues in restricted environments
+      void checkVersionManifest();
     });
+
+  return cleanupFns;
 }
