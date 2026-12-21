@@ -96,12 +96,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: pnpm
       - uses: actions/download-artifact@v4
         with:
           path: release-artifacts
+      - name: Build Chrome & Firefox MV3 extension release archives
+        env:
+          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          VERSION_CLEAN="${RELEASE_VERSION#v}"
+          pnpm install --frozen-lockfile
+          pnpm --filter @shareengine/extension build
+          mkdir -p release-artifacts/extension
+          (cd apps/extension/dist/chrome && zip -r "../../../../release-artifacts/extension/shareengine-extension-chrome-v${VERSION_CLEAN}.zip" .)
+          (cd apps/extension/dist/firefox && zip -r "../../../../release-artifacts/extension/shareengine-extension-firefox-v${VERSION_CLEAN}.zip" .)
       - name: Generate SHA256SUMS.txt & signed update-manifest.json
         env:
           RELEASE_VERSION: ${{ inputs.version || github.ref_name }}

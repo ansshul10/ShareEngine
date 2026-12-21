@@ -171,6 +171,7 @@ pub async fn bind_loopback_listener(override_port: Option<u16>) -> Result<TcpLis
 pub fn build_loopback_router(state: Arc<LoopbackState>) -> Router {
     Router::new()
         .route("/v1/hello", get(handle_hello))
+        .route("/v1/wake", any(handle_wake))
         .route("/v1/session", post(handle_session))
         .route("/v1/devices", get(handle_devices))
         .route("/v1/send", post(handle_send))
@@ -312,8 +313,25 @@ async fn handle_hello(
         } else {
             String::new()
         },
+        lan_tls_configured: state.lan_server.has_tls_cert(),
         lan_https: state.lan_server.caps(),
     })
+}
+
+async fn handle_wake(State(state): State<Arc<LoopbackState>>) -> Json<serde_json::Value> {
+    let snap = state.state_store.snapshot();
+    let _ = state.events_tx.send(TurboEvent::Ready {
+        device_id: snap.device_id.clone(),
+        name: snap.device_name,
+        cert_fp: state.local_cert_fp.clone(),
+        port: state.transport_port,
+        transport: snap.transport,
+    });
+    Json(serde_json::json!({
+        "ok": true,
+        "app": "shareengine-turbo",
+        "deviceId": snap.device_id,
+    }))
 }
 
 async fn handle_session(
@@ -520,6 +538,18 @@ async fn handle_settings(
         .flatten();
     }
 
+    let mut next_lan_caps = state.lan_server.caps();
+    if let Some(enabled) = patch.one_sided_enabled {
+        match state.lan_server.set_enabled(enabled).await {
+            Ok(caps) => {
+                next_lan_caps = caps;
+            }
+            Err(err) => {
+                return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
+            }
+        }
+    }
+
     let next_res = state.state_store.update(|s| {
         if let Some(ref name) = patch.device_name
             && !name.trim().is_empty()
@@ -539,6 +569,9 @@ async fn handle_settings(
         if let Some(tr) = patch.transport {
             s.transport = tr;
         }
+        if let Some(enabled) = patch.one_sided_enabled {
+            s.one_sided_enabled = enabled;
+        }
     });
 
     match next_res {
@@ -549,11 +582,21 @@ async fn handle_settings(
                 let _ = set_start_at_login(next.start_at_login, &exe);
             }
             let _ = fs::create_dir_all(&next.download_dir);
+            let _ = state.events_tx.send(TurboEvent::Ready {
+                device_id: next.device_id.clone(),
+                name: next.device_name.clone(),
+                cert_fp: state.local_cert_fp.clone(),
+                port: state.transport_port,
+                transport: next.transport,
+            });
             Json(serde_json::json!({
                 "deviceName": next.device_name,
                 "downloadDir": next.download_dir.display().to_string(),
                 "startAtLogin": next.start_at_login,
                 "transport": next.transport,
+                "oneSidedEnabled": next_lan_caps.is_some(),
+                "lanTlsConfigured": state.lan_server.has_tls_cert(),
+                "lanHttps": next_lan_caps,
             }))
             .into_response()
         }

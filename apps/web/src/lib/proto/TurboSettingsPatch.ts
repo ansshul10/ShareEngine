@@ -4,4 +4,4 @@ import type { TurboTransportKind } from "./TurboTransportKind";
 /**
  * Loopback `POST /v1/settings` agent preferences update payload.
  */
-export type TurboSettingsPatch = { deviceName?: string, downloadDir?: string, pickDownloadDir?: boolean, startAtLogin?: boolean, transport?: TurboTransportKind, };
+export type TurboSettingsPatch = { deviceName?: string, downloadDir?: string, pickDownloadDir?: boolean, startAtLogin?: boolean, transport?: TurboTransportKind, oneSidedEnabled?: boolean, };

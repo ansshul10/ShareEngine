@@ -35,11 +35,16 @@ Section "Install"
   SetOutPath "`$INSTDIR"
   File "shareengine-turbo.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ShareEngineTurbo" '"`$INSTDIR\shareengine-turbo.exe"'
+  WriteRegStr HKCU "Software\Classes\shareengine" "" "URL:ShareEngine Protocol"
+  WriteRegStr HKCU "Software\Classes\shareengine" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\shareengine\DefaultIcon" "" '"`$INSTDIR\shareengine-turbo.exe",0'
+  WriteRegStr HKCU "Software\Classes\shareengine\shell\open\command" "" '"`$INSTDIR\shareengine-turbo.exe" "%1"'
   WriteUninstaller "`$INSTDIR\Uninstall.exe"
 SectionEnd
 
 Section "Uninstall"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ShareEngineTurbo"
+  DeleteRegKey HKCU "Software\Classes\shareengine"
   Delete "`$INSTDIR\shareengine-turbo.exe"
   Delete "`$INSTDIR\Uninstall.exe"
   RMDir "`$INSTDIR"

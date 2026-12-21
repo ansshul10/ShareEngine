@@ -5,6 +5,7 @@ pub mod cert;
 pub mod discovery;
 pub mod lan_server;
 pub mod loopback;
+pub mod protocol;
 pub mod sanitize;
 pub mod sas;
 pub mod state_store;

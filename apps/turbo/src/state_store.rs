@@ -31,6 +31,8 @@ pub struct AgentPersistedState {
     pub device_name: String,
     pub download_dir: PathBuf,
     pub start_at_login: bool,
+    #[serde(default)]
+    pub one_sided_enabled: bool,
     pub transport: TurboTransportKind,
     pub approved_origins: Vec<String>,
     pub trusted_peers: HashMap<String, TrustedTurboPeer>,
@@ -117,6 +119,7 @@ impl StateStore {
                 device_name: default_name.clone().unwrap_or_else(default_hostname),
                 download_dir: dl_dir,
                 start_at_login: false,
+                one_sided_enabled: false,
                 transport: default_transport,
                 approved_origins: Vec::new(),
                 trusted_peers: HashMap::new(),

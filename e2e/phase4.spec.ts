@@ -289,10 +289,32 @@ test("enforces explicit LNA consent (no load probe), CORP headers, and completes
     fs.mkdirSync(screenshotsDir, { recursive: true });
     await pageA.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(pageA.getByTestId("settings-turbo-status")).toBeVisible();
+    const oneSidedSwitch = pageA.getByRole("switch", { name: "One-Sided LAN Mode" });
+    await expect(oneSidedSwitch).toHaveAttribute("aria-checked", "false");
+    await oneSidedSwitch.click();
+    await expect(oneSidedSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(pageA.getByTestId("settings-one-sided-status")).toContainText(/Active \(Local HTTP mode/);
+    await oneSidedSwitch.click();
+    await expect(oneSidedSwitch).toHaveAttribute("aria-checked", "false");
     await pageA.screenshot({
       path: path.join(screenshotsDir, "desktop-dark-turbo-settings-1440x900.png"),
       fullPage: true,
     });
+
+    // Verify clean end-user Download + Launch Turbo UX when agent port has no listener
+    const ctxUnavail = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const unavailPage = await ctxUnavail.newPage();
+    await unavailPage.goto(`${ORIGIN}/?signal=ws://127.0.0.1:${SIGNAL_PORT}/ws&turboPort=47849`);
+    await unavailPage.getByTestId("nav-turbo-btn").click();
+    await unavailPage.getByTestId("turbo-connect-confirm-btn").click();
+    await expect(unavailPage.getByTestId("turbo-error-box")).toBeVisible();
+    await expect(unavailPage.getByTestId("turbo-download-link")).toHaveAttribute(
+      "href",
+      "https://github.com/ansshul10/ShareEngine/releases/latest",
+    );
+    await expect(unavailPage.getByTestId("turbo-launch-btn")).toBeVisible();
+    await expect(unavailPage.getByText(/cargo run/)).toHaveCount(0);
+    await ctxUnavail.close();
 
     const ctxMobile = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const mbPage = await ctxMobile.newPage();

@@ -5,6 +5,11 @@
   import ThemePillToggle from "../../components/shared/ThemePillToggle.svelte";
   import DesktopHome from "./DesktopHome.svelte";
   import { attachFocusTrap } from "$lib/a11y/focus-trap.js";
+  import {
+    detectDesktopPlatform,
+    RELEASES_LATEST_URL,
+    triggerTurboProtocolLaunch,
+  } from "$lib/state/apps-links.js";
   import type { CollectedBundle } from "$lib/engine/file-collector.js";
   import type { ProbeStepMeasurement } from "$lib/engine/probe.js";
   import type { PwaState } from "$lib/engine/pwa.js";
@@ -140,6 +145,26 @@
   let modalInitialBundle = $state<CollectedBundle | null>(null);
   let modalInitialText = $state<string | null>(null);
   let showTurboModal = $state(false);
+  let launchingTurbo = $state(false);
+  let cancelLaunchTimer: (() => void) | null = null;
+  const desktopPlatform = detectDesktopPlatform();
+
+  function handleLaunchTurbo(): void {
+    cancelLaunchTimer?.();
+    launchingTurbo = true;
+    cancelLaunchTimer = triggerTurboProtocolLaunch(async () => {
+      launchingTurbo = false;
+      cancelLaunchTimer = null;
+      await onConnectTurbo?.();
+    });
+  }
+
+  function closeTurboModal(): void {
+    cancelLaunchTimer?.();
+    cancelLaunchTimer = null;
+    launchingTurbo = false;
+    showTurboModal = false;
+  }
 
   const showTransferPanel = $derived(
     transfer.status !== "idle" && !(transfer.direction === "receive" && transfer.status === "offered"),
@@ -364,6 +389,7 @@
               <li><a href="/devices" onclick={(e) => { e.preventDefault(); onNavigate("/devices"); }}>My Devices</a></li>
               <li><a href="/history" onclick={(e) => { e.preventDefault(); onNavigate("/history"); }}>History</a></li>
               <li><a href="/lab" onclick={(e) => { e.preventDefault(); onNavigate("/lab"); }}>Speed Lab</a></li>
+              <li><a href="/apps" onclick={(e) => { e.preventDefault(); onNavigate("/apps"); }}>Get Turbo &amp; Extension</a></li>
             </ul>
           </div>
 
@@ -471,13 +497,13 @@
       role="dialog"
       aria-modal="true"
       aria-labelledby="turbo-connect-title"
-      {@attach attachFocusTrap({ onEscape: () => (showTurboModal = false) })}
+      {@attach attachFocusTrap({ onEscape: closeTurboModal })}
     >
       <div class="se-flex se-justify-between se-items-center se-gap-12">
         <h2 id="turbo-connect-title" class="se-m-0 se-fs-24 se-fw-500">
           Connect to Turbo app on this computer
         </h2>
-        <NeumorphicButton variant="icon" ariaLabel="Close Turbo dialog" onclick={() => (showTurboModal = false)}>
+        <NeumorphicButton variant="icon" ariaLabel="Close Turbo dialog" onclick={closeTurboModal}>
           ✕
         </NeumorphicButton>
       </div>
@@ -504,7 +530,7 @@
             </p>
           {:else}
             <p class="se-m-0 se-mt-6 se-ink-3 se-fs-13">
-              Local Network Access is separate from running the native app: start <code>shareengine-turbo.exe</code> (or run <code>cargo run --release -p turbo</code>) on this computer first. Both peers need the desktop helper for Turbo Mode (use Web Mode for phones).
+              Web Mode works in any browser or phone; install and launch the native Turbo desktop app to unlock multi-stream native desktop and One-Sided LAN speeds.
             </p>
           {/if}
         </div>
@@ -514,20 +540,58 @@
           <NeumorphicButton variant="secondary" onclick={() => void onDisconnectTurbo?.()}>
             Disconnect
           </NeumorphicButton>
-          <NeumorphicButton variant="primary" onclick={() => (showTurboModal = false)}>
+          <NeumorphicButton variant="primary" onclick={closeTurboModal}>
             Done
           </NeumorphicButton>
-        {:else}
-          <NeumorphicButton variant="secondary" onclick={() => (showTurboModal = false)}>
+        {:else if turbo.status === "unavailable"}
+          <NeumorphicButton variant="secondary" onclick={closeTurboModal}>
             Cancel
           </NeumorphicButton>
+          <NeumorphicButton
+            variant="secondary"
+            disabled={launchingTurbo}
+            testId="turbo-connect-confirm-btn"
+            onclick={() => void onConnectTurbo?.()}
+          >
+            Retry Connect
+          </NeumorphicButton>
+          <NeumorphicButton
+            variant="secondary"
+            disabled={launchingTurbo}
+            testId="turbo-launch-btn"
+            onclick={handleLaunchTurbo}
+          >
+            {launchingTurbo ? "Launching Turbo…" : "Launch Turbo App"}
+          </NeumorphicButton>
+          <a
+            href={RELEASES_LATEST_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="se-btn se-btn-primary"
+            data-testid="turbo-download-link"
+          >
+            Download Turbo App ({desktopPlatform.label})
+          </a>
+        {:else}
+          <NeumorphicButton variant="secondary" onclick={closeTurboModal}>
+            Cancel
+          </NeumorphicButton>
+          <a
+            href={RELEASES_LATEST_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="se-btn se-btn-secondary"
+            data-testid="turbo-download-link"
+          >
+            Download Turbo App ({desktopPlatform.label})
+          </a>
           <NeumorphicButton
             variant="primary"
             disabled={turbo.status === "connecting"}
             testId="turbo-connect-confirm-btn"
             onclick={() => void onConnectTurbo?.()}
           >
-            {turbo.status === "connecting" ? "Connecting…" : turbo.status === "denied" || turbo.status === "unavailable" ? "Retry Connect" : "Connect to Turbo"}
+            {turbo.status === "connecting" ? "Connecting…" : turbo.status === "denied" ? "Retry Connect" : "Connect to Turbo"}
           </NeumorphicButton>
         {/if}
       </div>

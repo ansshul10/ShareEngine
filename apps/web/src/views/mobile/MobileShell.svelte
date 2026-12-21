@@ -418,6 +418,7 @@
             <li><a href="/devices" onclick={(e) => { e.preventDefault(); onNavigate("/devices"); }}>My Devices</a></li>
             <li><a href="/history" onclick={(e) => { e.preventDefault(); onNavigate("/history"); }}>History</a></li>
             <li><a href="/lab" onclick={(e) => { e.preventDefault(); onNavigate("/lab"); }}>Speed Lab</a></li>
+            <li><a href="/apps" onclick={(e) => { e.preventDefault(); onNavigate("/apps"); }}>Get Turbo &amp; Extension</a></li>
           </ul>
         </div>
         <div>

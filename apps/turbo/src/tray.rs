@@ -2,13 +2,14 @@
 
 use crate::autostart::set_start_at_login;
 use crate::discovery::DiscoveryManager;
+use crate::lan_server::LanServerManager;
 use crate::state_store::StateStore;
 use crate::transfer::TransferCoordinator;
 use se_proto::TurboPickMode;
 use std::sync::Arc;
 use tokio::runtime::Handle;
 use tracing::warn;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
 
 const ICON_SIZE: u32 = 32;
@@ -84,16 +85,27 @@ fn make_shareengine_rgba_icon() -> Option<Icon> {
     Icon::from_rgba(rgba, ICON_SIZE, ICON_SIZE).ok()
 }
 
-/// Spawns OS tray event loop on desktop when not running headless.
-#[cfg(target_os = "windows")]
-pub fn run_tray_loop(
-    rt: Handle,
-    state_store: Arc<StateStore>,
-    discovery: Arc<DiscoveryManager>,
-    transfer: Arc<TransferCoordinator>,
-    shutdown_tx: tokio::sync::oneshot::Sender<()>,
-) {
+struct TrayMenuIds {
+    send_id: MenuId,
+    folder_id: MenuId,
+    one_sided_item: CheckMenuItem,
+    one_sided_id: MenuId,
+    start_login_item: CheckMenuItem,
+    login_id: MenuId,
+    quit_id: MenuId,
+}
+
+fn build_tray_menu(
+    state_store: &StateStore,
+    lan_server: &LanServerManager,
+) -> (Menu, TrayMenuIds, String) {
     let snap = state_store.snapshot();
+    let lan_active = lan_server.caps().is_some();
+    let lan_label = if lan_server.has_tls_cert() {
+        "One-Sided LAN Mode (HTTPS)"
+    } else {
+        "One-Sided LAN Mode (Local HTTP)"
+    };
     let menu = Menu::new();
     let status_item = MenuItem::new(
         format!("ShareEngine Turbo · {}", snap.device_name),
@@ -102,6 +114,7 @@ pub fn run_tray_loop(
     );
     let send_item = MenuItem::new("Send files to nearby peer…", true, None);
     let folder_item = MenuItem::new("Change download folder…", true, None);
+    let one_sided_item = CheckMenuItem::new(lan_label, true, lan_active, None);
     let start_login_item = CheckMenuItem::new("Start at login", true, snap.start_at_login, None);
     let quit_item = MenuItem::new("Quit ShareEngine Turbo", true, None);
 
@@ -109,9 +122,105 @@ pub fn run_tray_loop(
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&send_item);
     let _ = menu.append(&folder_item);
+    let _ = menu.append(&one_sided_item);
     let _ = menu.append(&start_login_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&quit_item);
+
+    let ids = TrayMenuIds {
+        send_id: send_item.id().clone(),
+        folder_id: folder_item.id().clone(),
+        one_sided_id: one_sided_item.id().clone(),
+        one_sided_item,
+        login_id: start_login_item.id().clone(),
+        start_login_item,
+        quit_id: quit_item.id().clone(),
+    };
+    (menu, ids, snap.device_name)
+}
+
+struct TrayContext {
+    rt: Handle,
+    state_store: Arc<StateStore>,
+    discovery: Arc<DiscoveryManager>,
+    transfer: Arc<TransferCoordinator>,
+    lan_server: Arc<LanServerManager>,
+    ids: TrayMenuIds,
+}
+
+fn handle_tray_event(
+    ctx: &TrayContext,
+    ev_id: &MenuId,
+    shutdown_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+) -> bool {
+    if ev_id == &ctx.ids.quit_id {
+        if let Some(tx) = shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        return true;
+    } else if ev_id == &ctx.ids.folder_id {
+        if let Some(dir) = rfd::FileDialog::new()
+            .set_title("ShareEngine Turbo — Download Folder")
+            .pick_folder()
+        {
+            let _ = ctx.state_store.update(|s| s.download_dir = dir);
+        }
+    } else if ev_id == &ctx.ids.one_sided_id {
+        let next = ctx.lan_server.caps().is_none();
+        match ctx.rt.block_on(ctx.lan_server.set_enabled(next)) {
+            Ok(caps) => {
+                let is_on = caps.is_some();
+                let _ = ctx.state_store.update(|s| s.one_sided_enabled = is_on);
+                ctx.ids.one_sided_item.set_checked(is_on);
+            }
+            Err(err) => {
+                warn!("failed toggling One-Sided LAN mode: {err:#}");
+                ctx.ids
+                    .one_sided_item
+                    .set_checked(ctx.lan_server.caps().is_some());
+            }
+        }
+    } else if ev_id == &ctx.ids.login_id {
+        let next = !ctx.state_store.snapshot().start_at_login;
+        if ctx.state_store.update(|s| s.start_at_login = next).is_ok()
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let _ = set_start_at_login(next, &exe);
+        }
+        ctx.ids.start_login_item.set_checked(next);
+    } else if ev_id == &ctx.ids.send_id
+        && let Some(first) = ctx.discovery.list_peers().into_iter().next()
+    {
+        let tr = Arc::clone(&ctx.transfer);
+        ctx.rt.spawn(async move {
+            let _ = tr
+                .start_send_request(se_proto::TurboSendRequest {
+                    target_device_id: first.device_id,
+                    target_name: Some(first.name),
+                    target_addr: first.addresses.first().cloned(),
+                    target_port: Some(first.port),
+                    target_cert_fp: Some(first.cert_fp),
+                    pick_mode: Some(TurboPickMode::Files),
+                    paths: None,
+                    allow_compression: Some(false),
+                })
+                .await;
+        });
+    }
+    false
+}
+
+/// Spawns OS tray event loop on desktop when not running headless.
+#[cfg(target_os = "windows")]
+pub fn run_tray_loop(
+    rt: Handle,
+    state_store: Arc<StateStore>,
+    discovery: Arc<DiscoveryManager>,
+    transfer: Arc<TransferCoordinator>,
+    lan_server: Arc<LanServerManager>,
+    shutdown_tx: tokio::sync::oneshot::Sender<()>,
+) {
+    let (menu, ids, device_name) = build_tray_menu(&state_store, &lan_server);
 
     let Some(icon) = make_shareengine_rgba_icon() else {
         warn!("failed to construct tray icon pixels");
@@ -120,7 +229,7 @@ pub fn run_tray_loop(
 
     let _tray = match TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip(format!("ShareEngine Turbo · {}", snap.device_name))
+        .with_tooltip(format!("ShareEngine Turbo · {device_name}"))
         .with_icon(icon)
         .build()
     {
@@ -131,52 +240,21 @@ pub fn run_tray_loop(
         }
     };
 
-    let send_id = send_item.id().clone();
-    let folder_id = folder_item.id().clone();
-    let login_id = start_login_item.id().clone();
-    let quit_id = quit_item.id().clone();
-
+    let ctx = TrayContext {
+        rt,
+        state_store,
+        discovery,
+        transfer,
+        lan_server,
+        ids,
+    };
+    let mut shutdown_opt = Some(shutdown_tx);
     let rx = MenuEvent::receiver();
     loop {
         pump_win32_messages();
         while let Ok(ev) = rx.try_recv() {
-            if ev.id == quit_id {
-                let _ = shutdown_tx.send(());
+            if handle_tray_event(&ctx, &ev.id, &mut shutdown_opt) {
                 return;
-            } else if ev.id == folder_id {
-                if let Some(dir) = rfd::FileDialog::new()
-                    .set_title("ShareEngine Turbo — Download Folder")
-                    .pick_folder()
-                {
-                    let _ = state_store.update(|s| s.download_dir = dir);
-                }
-            } else if ev.id == login_id {
-                let next = !state_store.snapshot().start_at_login;
-                if state_store.update(|s| s.start_at_login = next).is_ok()
-                    && let Ok(exe) = std::env::current_exe()
-                {
-                    let _ = set_start_at_login(next, &exe);
-                }
-                start_login_item.set_checked(next);
-            } else if ev.id == send_id {
-                let peers = discovery.list_peers();
-                if let Some(first) = peers.into_iter().next() {
-                    let tr = Arc::clone(&transfer);
-                    rt.spawn(async move {
-                        let _ = tr
-                            .start_send_request(se_proto::TurboSendRequest {
-                                target_device_id: first.device_id,
-                                target_name: Some(first.name),
-                                target_addr: first.addresses.first().cloned(),
-                                target_port: Some(first.port),
-                                target_cert_fp: Some(first.cert_fp),
-                                pick_mode: Some(TurboPickMode::Files),
-                                paths: None,
-                                allow_compression: Some(false),
-                            })
-                            .await;
-                    });
-                }
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -195,72 +273,31 @@ pub fn run_tray_loop(
     state_store: Arc<StateStore>,
     discovery: Arc<DiscoveryManager>,
     transfer: Arc<TransferCoordinator>,
+    lan_server: Arc<LanServerManager>,
     shutdown_tx: tokio::sync::oneshot::Sender<()>,
 ) {
-    let snap = state_store.snapshot();
-    let menu = Menu::new();
-    let status_item = MenuItem::new(
-        format!("ShareEngine Turbo · {}", snap.device_name),
-        false,
-        None,
-    );
-    let send_item = MenuItem::new("Send files…", true, None);
-    let folder_item = MenuItem::new("Change download folder…", true, None);
-    let start_login_item = CheckMenuItem::new("Start at login", true, snap.start_at_login, None);
-    let quit_item = MenuItem::new("Quit ShareEngine Turbo", true, None);
-    let _ = menu.append(&status_item);
-    let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&send_item);
-    let _ = menu.append(&folder_item);
-    let _ = menu.append(&start_login_item);
-    let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&quit_item);
+    let (menu, ids, device_name) = build_tray_menu(&state_store, &lan_server);
 
     if let Some(icon) = make_shareengine_rgba_icon() {
         let _tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip(format!("ShareEngine Turbo · {}", snap.device_name))
+            .with_tooltip(format!("ShareEngine Turbo · {device_name}"))
             .with_icon(icon)
             .build()
             .ok();
-        let send_id = send_item.id().clone();
-        let folder_id = folder_item.id().clone();
-        let login_id = start_login_item.id().clone();
-        let quit_id = quit_item.id().clone();
+        let ctx = TrayContext {
+            rt,
+            state_store,
+            discovery,
+            transfer,
+            lan_server,
+            ids,
+        };
+        let mut shutdown_opt = Some(shutdown_tx);
         let rx = MenuEvent::receiver();
         while let Ok(ev) = rx.recv() {
-            if ev.id == quit_id {
-                let _ = shutdown_tx.send(());
+            if handle_tray_event(&ctx, &ev.id, &mut shutdown_opt) {
                 return;
-            } else if ev.id == folder_id {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    let _ = state_store.update(|s| s.download_dir = dir);
-                }
-            } else if ev.id == login_id {
-                let next = !state_store.snapshot().start_at_login;
-                let _ = state_store.update(|s| s.start_at_login = next);
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = set_start_at_login(next, &exe);
-                }
-                start_login_item.set_checked(next);
-            } else if ev.id == send_id
-                && let Some(first) = discovery.list_peers().into_iter().next()
-            {
-                let tr = Arc::clone(&transfer);
-                rt.spawn(async move {
-                    let _ = tr
-                        .start_send_request(se_proto::TurboSendRequest {
-                            target_device_id: first.device_id,
-                            target_name: Some(first.name),
-                            target_addr: first.addresses.first().cloned(),
-                            target_port: Some(first.port),
-                            target_cert_fp: Some(first.cert_fp),
-                            pick_mode: Some(TurboPickMode::Files),
-                            paths: None,
-                            allow_compression: Some(false),
-                        })
-                        .await;
-                });
             }
         }
     } else {

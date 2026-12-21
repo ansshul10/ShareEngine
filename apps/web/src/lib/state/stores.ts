@@ -240,6 +240,7 @@ export interface TurboViewState {
   transport: "tcpTls" | "quic" | null;
   startAtLogin: boolean;
   downloadDir: string;
+  lanTlsConfigured: boolean;
   lanHttps: TurboLanCaps | null;
   peers: TurboPeerInfo[];
   eventChannel: "ws" | "sse" | null;
@@ -256,6 +257,7 @@ export const INITIAL_TURBO_VIEW: TurboViewState = {
   transport: null,
   startAtLogin: false,
   downloadDir: "",
+  lanTlsConfigured: false,
   lanHttps: null,
   peers: [],
   eventChannel: null,

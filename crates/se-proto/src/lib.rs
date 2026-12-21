@@ -375,6 +375,8 @@ pub struct TurboHelloResponse {
     pub start_at_login: bool,
     pub download_dir: String,
     #[serde(default)]
+    pub lan_tls_configured: bool,
+    #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub lan_https: Option<TurboLanCaps>,
@@ -605,6 +607,10 @@ pub struct TurboSettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub transport: Option<TurboTransportKind>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub one_sided_enabled: Option<bool>,
 }
 
 /// Real-time Turbo agent events streamed over `/v1/events` (WebSocket or SSE).

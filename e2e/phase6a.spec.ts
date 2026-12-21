@@ -382,6 +382,13 @@ test("transfers 256 MiB Desktop Turbo -> Mobile Browser and enforces 401/403 tok
   try {
     await connectTurboOnPage(pageHost);
     await expect(pageHost.locator('[data-testid^="peer-tile-"]')).toHaveCount(1, { timeout: 20_000 });
+    await expect(pageMobile.locator('[data-testid^="peer-tile-"]')).toHaveCount(1, { timeout: 20_000 });
+    await expect(pageMobile.locator('[data-testid^="peer-tile-"]').getByText("Turbo LAN")).toBeVisible({
+      timeout: 15_000,
+    });
+    await pageMobile.locator('[data-testid^="peer-tile-"]').first().click();
+    await expect(pageMobile.getByText(/One-Sided Turbo \(Direct LAN HTTP\/HTTPS\)/)).toBeVisible();
+    await pageMobile.getByRole("button", { name: "Close send sheet" }).click();
 
     await pageHost.locator('[data-testid^="peer-tile-"]').first().click();
     await expect(pageHost.getByTestId("one-sided-native-files-btn")).toBeVisible();

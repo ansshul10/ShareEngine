@@ -8,6 +8,12 @@
   import ToggleSwitch from "../../components/shared/ToggleSwitch.svelte";
   import { detectCapabilityMatrix } from "$lib/engine/capabilities.js";
   import { MEASURED_BENCHMARKS } from "$lib/data/measured-benchmarks.js";
+  import {
+    detectDesktopPlatform,
+    RELEASES_LATEST_URL,
+    REPO_EXTENSION_README_URL,
+    REPO_MOBILE_URL,
+  } from "$lib/state/apps-links.js";
   import { filterHistoryRecords, type HistoryFilterKind } from "$lib/engine/history-store.js";
   import { formatSasWords } from "$lib/engine/sas.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
@@ -91,6 +97,7 @@
     return { sent, received, verified, totalBytes };
   });
   const capabilityRows = $derived(detectCapabilityMatrix());
+  const platform = detectDesktopPlatform();
   const roomUrl = $derived(
     signalState.roomCode ? `${window.location.origin}/j/${signalState.roomCode}` : window.location.origin,
   );
@@ -791,6 +798,7 @@
       </div>
 
       <div class="mb-settings-links">
+        <a href="/apps" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/apps"); }}>Get Turbo &amp; Extension</a>
         <a href="/lab" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/lab"); }}>Speed Lab</a>
         <a href="/how-it-works" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/how-it-works"); }}>How we get the speed</a>
         <a href="/help" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/help"); }}>Help</a>
@@ -1164,6 +1172,88 @@
         <p class="mb-guide-body">
           Provided without warranty or SLA. Verify important transfers show <code>BLAKE3 verified</code> before removing original source copies.
         </p>
+      </article>
+    </div>
+  </div>
+{:else if route === "apps"}
+  <div class="mb-subpage-stack">
+    <section class="mb-hero hero-block" aria-label="ShareEngine Apps and Extension">
+      <div>
+        <span class="mb-hero-kicker">
+          <span class="mb-kicker-dot" aria-hidden="true"></span>
+          Apps &amp; Tools
+        </span>
+      </div>
+
+      <div>
+        <h1 class="mb-page-title">Get Apps &amp; Extension</h1>
+        <p class="mb-hero-sub mb-hero-sub-mt8">
+          Web Mode runs straight in mobile browsers with zero install. Add the Turbo Desktop Helper or browser extension for even faster workflows.
+        </p>
+      </div>
+
+      <div class="mb-hero-actions">
+        <a
+          href={RELEASES_LATEST_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="se-btn se-btn-primary"
+        >
+          Download Releases ({platform.label})
+        </a>
+        <NeumorphicButton variant="secondary" onclick={() => onNavigate("/")}>
+          Use Web Mode
+        </NeumorphicButton>
+      </div>
+    </section>
+
+    <div class="mb-device-list">
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">01</span>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Turbo Desktop App</h2>
+        </div>
+        <p class="mb-guide-body">
+          Native Rust desktop helper for Windows, macOS, and Linux unlocking multi-stream TCP+TLS / QUIC and One-Sided LAN transfers to phones.
+        </p>
+        <div class="se-flex se-gap-8 se-wrap">
+          <a href={RELEASES_LATEST_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            Windows / macOS / Linux
+          </a>
+        </div>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">02</span>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Browser Extension (“Send to ShareEngine”)</h2>
+        </div>
+        <p class="mb-guide-body">
+          Right-click links, selected text, or images in Chrome, Edge, or Firefox to beam directly to nearby LAN devices using minimal permissions.
+        </p>
+        <div class="se-flex se-gap-8 se-wrap">
+          <a href={RELEASES_LATEST_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            Download Extension ZIP
+          </a>
+          <a href={REPO_EXTENSION_README_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            Setup Guide
+          </a>
+        </div>
+      </article>
+
+      <article class="mb-guide-card surface-card">
+        <div class="mb-guide-head">
+          <span class="mb-step-chip tabular" aria-hidden="true">03</span>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Mobile App (Coming Soon / Open Source)</h2>
+        </div>
+        <p class="mb-guide-body">
+          Native Android (Wi&#8209;Fi Direct) &amp; iOS (Network framework) Tauri 2 shell sharing ShareEngine’s Rust core is open source at <code>apps/mobile</code>. Meanwhile, mobile Safari &amp; Chrome run full Web Mode &amp; One-Sided Turbo directly here.
+        </p>
+        <div class="se-flex se-gap-8 se-wrap">
+          <a href={REPO_MOBILE_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            View Source (apps/mobile)
+          </a>
+        </div>
       </article>
     </div>
   </div>

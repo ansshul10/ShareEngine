@@ -6,4 +6,4 @@ import type { TurboTransportKind } from "./TurboTransportKind";
 /**
  * Loopback `GET /v1/hello` discovery and identity payload.
  */
-export type TurboHelloResponse = { version: number, deviceId: string, name: string, kind: DeviceKind, port: number, certFp: string, transport: TurboTransportKind, pairedCount: number, authorized: boolean, startAtLogin: boolean, downloadDir: string, lanHttps?: TurboLanCaps, };
+export type TurboHelloResponse = { version: number, deviceId: string, name: string, kind: DeviceKind, port: number, certFp: string, transport: TurboTransportKind, pairedCount: number, authorized: boolean, startAtLogin: boolean, downloadDir: string, lanTlsConfigured: boolean, lanHttps?: TurboLanCaps, };

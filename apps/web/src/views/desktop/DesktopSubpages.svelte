@@ -8,6 +8,13 @@
   import ToggleSwitch from "../../components/shared/ToggleSwitch.svelte";
   import { detectCapabilityMatrix } from "$lib/engine/capabilities.js";
   import { MEASURED_BENCHMARKS } from "$lib/data/measured-benchmarks.js";
+  import {
+    detectDesktopPlatform,
+    RELEASES_LATEST_URL,
+    REPO_EXTENSION_README_URL,
+    REPO_MOBILE_URL,
+    triggerTurboProtocolLaunch,
+  } from "$lib/state/apps-links.js";
   import { filterHistoryRecords, type HistoryFilterKind } from "$lib/engine/history-store.js";
   import { formatSasWords } from "$lib/engine/sas.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
@@ -82,6 +89,16 @@
   let historyFilter = $state<HistoryFilterKind>("all");
   let storageUsage = $state<{ used: number; quota: number } | null>(null);
   let cacheStatusMsg = $state<string | null>(null);
+  let launchingTurboSettings = $state(false);
+  const desktopPlatform = detectDesktopPlatform();
+
+  function launchTurboFromSubpage(): void {
+    launchingTurboSettings = true;
+    triggerTurboProtocolLaunch(async () => {
+      launchingTurboSettings = false;
+      await onConnectTurbo?.();
+    });
+  }
 
   const trustedMap = $derived(new Map(trustedDevices.map((d) => [d.deviceId, d])));
   const nearbyRows = $derived(
@@ -1127,6 +1144,117 @@
       </div>
     </section>
   </div>
+{:else if route === "apps"}
+  <div class="dt-subpage-stack">
+    <section class="dt-page-hero hero-block" aria-label="Get ShareEngine Apps and Extension">
+      <div class="dt-page-hero-copy">
+        <div>
+          <span class="dt-hero-kicker">
+            <span class="dt-kicker-dot" aria-hidden="true"></span>
+            Native Helpers &amp; Tools
+          </span>
+          <h1 class="dt-page-title">Get Apps &amp; Extension</h1>
+          <p class="dt-hero-sub">
+            ShareEngine works directly in any browser with zero install. Download the native Turbo desktop app or right-click browser extension for faster workflows.
+          </p>
+        </div>
+
+        <div class="dt-trust-metrics">
+          <a
+            href={RELEASES_LATEST_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="se-btn se-btn-primary"
+            data-testid="apps-download-primary"
+          >
+            Download Turbo App ({desktopPlatform.label})
+          </a>
+          <NeumorphicButton
+            variant="secondary"
+            disabled={launchingTurboSettings}
+            onclick={launchTurboFromSubpage}
+          >
+            {launchingTurboSettings ? "Launching Turbo…" : "Launch Turbo App"}
+          </NeumorphicButton>
+        </div>
+      </div>
+
+      <div class="dt-history-stats" aria-label="Platform availability">
+        <div class="dt-history-stat-cell">
+          <span class="dt-history-stat-label">Web App / PWA</span>
+          <span class="dt-history-stat-val">Instant (No Install)</span>
+        </div>
+        <div class="dt-history-stat-cell">
+          <span class="dt-history-stat-label">Turbo Desktop</span>
+          <span class="dt-history-stat-val">Windows · macOS · Linux</span>
+        </div>
+        <div class="dt-history-stat-cell">
+          <span class="dt-history-stat-label">Browser Extension</span>
+          <span class="dt-history-stat-val">Chrome · Edge · Firefox</span>
+        </div>
+        <div class="dt-history-stat-cell">
+          <span class="dt-history-stat-label">Mobile Native</span>
+          <span class="dt-history-stat-val">Open Source Preview</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="dt-saved-grid">
+      <article class="dt-guide-card surface-card">
+        <div class="dt-guide-head">
+          <span class="dt-step-chip tabular" aria-hidden="true">01</span>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Turbo Desktop App (Windows / macOS / Linux)</h2>
+        </div>
+        <p class="dt-guide-body">
+          Small native Rust helper app that unlocks Multi-TCP+TLS / QUIC loopback &amp; LAN speeds, OS folder saving, <code>shareengine://</code> one-click launch, and One-Sided LAN transfers to phones.
+        </p>
+        <div class="se-flex se-gap-10 se-wrap">
+          <a href={RELEASES_LATEST_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            Windows (.exe / .zip)
+          </a>
+          <a href={RELEASES_LATEST_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            macOS (.dmg)
+          </a>
+          <a href={RELEASES_LATEST_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            Linux (.deb / AppImage)
+          </a>
+        </div>
+      </article>
+
+      <article class="dt-guide-card surface-card">
+        <div class="dt-guide-head">
+          <span class="dt-step-chip tabular" aria-hidden="true">02</span>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Browser Extension (“Send to ShareEngine”)</h2>
+        </div>
+        <p class="dt-guide-body">
+          Lightweight Manifest V3 extension for Chrome, Edge, and Firefox: right-click any link, selected text, or image to beam directly to ShareEngine or paired Turbo devices using minimal permissions.
+        </p>
+        <div class="se-flex se-gap-10 se-wrap">
+          <a href={RELEASES_LATEST_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            Chrome / Edge / Firefox ZIPs
+          </a>
+          <a href={REPO_EXTENSION_README_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            Extension Setup Guide
+          </a>
+        </div>
+      </article>
+
+      <article class="dt-guide-card surface-card">
+        <div class="dt-guide-head">
+          <span class="dt-step-chip tabular" aria-hidden="true">03</span>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Mobile App (Coming Soon / Open Source)</h2>
+        </div>
+        <p class="dt-guide-body">
+          Tauri 2 Android (Wi&#8209;Fi Direct) &amp; iOS (Network framework) native scaffold sharing ShareEngine’s Rust core is open source at <code>apps/mobile</code>. Phone browsers already run full Web Mode &amp; One-Sided Turbo directly without an install.
+        </p>
+        <div class="se-flex se-gap-10 se-wrap">
+          <a href={REPO_MOBILE_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            View Source (apps/mobile)
+          </a>
+        </div>
+      </article>
+    </div>
+  </div>
 {:else}
 <section class="dt-surface-card surface-card">
   {#if route === "settings"}
@@ -1244,6 +1372,21 @@
               Change folder…
             </NeumorphicButton>
           {:else}
+            <a
+              href={RELEASES_LATEST_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="se-btn se-btn-secondary"
+            >
+              Download Turbo App ({desktopPlatform.label})
+            </a>
+            <NeumorphicButton
+              variant="secondary"
+              disabled={launchingTurboSettings || turbo.status === "connecting"}
+              onclick={launchTurboFromSubpage}
+            >
+              {launchingTurboSettings ? "Launching Turbo…" : "Launch Turbo App"}
+            </NeumorphicButton>
             <NeumorphicButton
               variant="secondary"
               disabled={turbo.status === "connecting"}
@@ -1274,6 +1417,28 @@
               { value: "quic", label: "QUIC fallback" },
             ]}
             onchange={(v) => void onUpdateTurboSettings?.({ transport: v as TurboTransportKind })}
+          />
+        </div>
+
+        <div class="se-flex se-justify-between se-items-center se-gap-16 se-wrap se-mt-12 se-sep-t-12">
+          <div>
+            <div class="se-fs-14 se-fw-500">One-Sided LAN Mode (Browser ↔ Desktop)</div>
+            <p class="se-m-0 se-mt-4 se-fs-13 se-ink-2 se-maxw-56ch" data-testid="settings-one-sided-status">
+              {#if turbo.lanHttps}
+                {turbo.lanHttps.tlsTrusted
+                  ? `Active (Trusted HTTPS · ${turbo.lanHttps.baseUrl}) — browsers and phones on LAN can transfer directly.`
+                  : `Active (Local HTTP mode · ${turbo.lanHttps.baseUrl}) — works on local http:// origins; https:// pages require a LAN TLS certificate.`}
+              {:else}
+                {turbo.lanTlsConfigured
+                  ? "Off — custom LAN TLS cert configured; enable to serve trusted HTTPS LAN transfers."
+                  : "Off — runs in local HTTP mode (or pass a LAN TLS cert for HTTPS origins)."}
+              {/if}
+            </p>
+          </div>
+          <ToggleSwitch
+            checked={Boolean(turbo.lanHttps)}
+            label="One-Sided LAN Mode"
+            onchange={(next) => void onUpdateTurboSettings?.({ oneSidedEnabled: next })}
           />
         </div>
       {/if}

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 use turbo::lan_server::{LanListenerMode, LanServerConfig};
+use turbo::protocol::{parse_protocol_action, register_protocol_handler, wake_existing_instance};
 use turbo::transfer::run_loopback_benchmark;
 use turbo::{AgentConfig, RunningTurboAgent};
 
@@ -96,6 +97,10 @@ struct Cli {
     #[arg(long)]
     lan_key: Option<PathBuf>,
 
+    /// Optional custom protocol launch URI (e.g. `shareengine://start`).
+    #[arg(value_name = "URI")]
+    uri: Option<String>,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -130,6 +135,23 @@ async fn main() -> Result<()> {
         let report = run_loopback_benchmark(bytes_mib, streams, out.as_deref()).await?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
+    }
+
+    let protocol_action = cli.uri.as_deref().and_then(parse_protocol_action);
+    if !cli.headless
+        && (protocol_action.is_some() || cli.loopback_port.is_none())
+        && wake_existing_instance(cli.loopback_port).await
+    {
+        info!(
+            uri = ?cli.uri,
+            "Existing ShareEngine Turbo instance woken; exiting duplicate launch"
+        );
+        return Ok(());
+    }
+    if !cli.headless
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let _ = register_protocol_handler(&exe);
     }
 
     let lan_cert = cli
@@ -190,6 +212,12 @@ async fn main() -> Result<()> {
     }
 
     let mut agent = RunningTurboAgent::start(cfg.clone()).await?;
+    if !cli.headless
+        && agent.lan_server.caps().is_none()
+        && agent.state_store.snapshot().one_sided_enabled
+    {
+        let _ = agent.lan_server.set_enabled(true).await;
+    }
     info!(
         device_id = %agent.device_id,
         cert_fp = %agent.cert.cert_fp,
@@ -218,9 +246,10 @@ async fn main() -> Result<()> {
         let store = std::sync::Arc::clone(&agent.state_store);
         let disc = std::sync::Arc::clone(&agent.discovery);
         let tr = std::sync::Arc::clone(&agent.transfer);
+        let lan = std::sync::Arc::clone(&agent.lan_server);
         if let Some(tx) = agent.take_shutdown_sender() {
             let tray_handle = std::thread::spawn(move || {
-                turbo::tray::run_tray_loop(rt, store, disc, tr, tx);
+                turbo::tray::run_tray_loop(rt, store, disc, tr, lan, tx);
             });
             let _ = tokio::signal::ctrl_c().await;
             let _ = tray_handle;

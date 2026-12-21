@@ -3,6 +3,7 @@ export type RouteName =
   | "devices"
   | "history"
   | "lab"
+  | "apps"
   | "settings"
   | "join"
   | "help"
@@ -22,6 +23,7 @@ export function parseRoute(pathname: string): ParsedRoute {
   if (clean === "/devices") return { name: "devices", path: "/devices" };
   if (clean === "/history") return { name: "history", path: "/history" };
   if (clean === "/lab") return { name: "lab", path: "/lab" };
+  if (clean === "/apps") return { name: "apps", path: "/apps" };
   if (clean === "/settings") return { name: "settings", path: "/settings" };
   if (clean === "/help") return { name: "help", path: "/help" };
   if (clean === "/how-it-works") return { name: "how-it-works", path: "/how-it-works" };

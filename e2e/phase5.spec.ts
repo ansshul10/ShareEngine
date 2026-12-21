@@ -198,13 +198,15 @@ test("enforces strict Cloudflare style-src 'self' CSP with zero violations acros
 
   try {
     const dt = await wireStrictCsp(dtCtx, "desktop");
-    for (const p of ["/", "/devices", "/history", "/lab", "/how-it-works", "/help", "/privacy", "/terms", "/settings"]) {
+    for (const p of ["/", "/devices", "/history", "/lab", "/apps", "/how-it-works", "/help", "/privacy", "/terms", "/settings"]) {
       await dt.page.goto(`${ORIGIN}${p}?signal=ws://127.0.0.1:${SIGNAL_PORT}/ws`);
       await dt.page.waitForLoadState("networkidle");
       if (p === "/") {
         await dt.page.getByRole("button", { name: "Connect Turbo" }).click();
         await expect(dt.page.getByRole("dialog")).toBeVisible();
         await dt.page.getByRole("button", { name: "Cancel", exact: true }).click();
+      } else if (p === "/apps") {
+        await expect(dt.page.getByRole("heading", { name: "Get Apps & Extension" })).toBeVisible();
       } else if (p === "/settings") {
         await expect(dt.page.getByRole("switch", { name: "Allow STUN" })).toHaveAttribute("aria-checked", "true");
       }
@@ -212,10 +214,12 @@ test("enforces strict Cloudflare style-src 'self' CSP with zero violations acros
     }
 
     const mb = await wireStrictCsp(mbCtx, "mobile");
-    for (const p of ["/", "/devices", "/history", "/lab", "/how-it-works", "/help", "/privacy", "/terms", "/settings"]) {
+    for (const p of ["/", "/devices", "/history", "/lab", "/apps", "/how-it-works", "/help", "/privacy", "/terms", "/settings"]) {
       await mb.page.goto(`${ORIGIN}${p}?signal=ws://127.0.0.1:${SIGNAL_PORT}/ws`);
       await mb.page.waitForLoadState("networkidle");
-      if (p === "/settings") {
+      if (p === "/apps") {
+        await expect(mb.page.getByRole("heading", { name: "Get Apps & Extension" })).toBeVisible();
+      } else if (p === "/settings") {
         await expect(mb.page.getByRole("switch", { name: "Allow STUN" })).toHaveAttribute("aria-checked", "true");
       }
       await mb.collectViolations();

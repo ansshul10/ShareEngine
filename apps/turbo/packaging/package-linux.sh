@@ -36,9 +36,10 @@ cat <<'EOF' > "${DEB_ROOT}/usr/share/applications/shareengine-turbo.desktop"
 [Desktop Entry]
 Type=Application
 Name=ShareEngine Turbo
-Exec=shareengine-turbo
+Exec=shareengine-turbo %u
 Terminal=false
 Categories=Network;FileTransfer;
+MimeType=x-scheme-handler/shareengine;
 EOF
 
 if command -v dpkg-deb >/dev/null 2>&1; then

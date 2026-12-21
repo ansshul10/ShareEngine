@@ -22,20 +22,25 @@ let wired = false;
 let boundSignaling: SignalingClient | null = null;
 const turboOfferTargets = new Map<number, { name: string; rootName: string }>();
 
+export function syncSignalingTurboCaps(): void {
+  if (!boundSignaling) return;
+  const snap = turboStore.get();
+  const hello = getTurboClient().getSnapshot().hello;
+  if (snap.status === "connected" && snap.port && snap.certFp && hello?.port) {
+    // Advertise native transport port (not loopback API port) + optional LAN HTTPS caps to peers
+    boundSignaling.setTurboCaps({
+      port: hello.port,
+      certFp: snap.certFp,
+      ...(hello.lanHttps ? { lanHttps: hello.lanHttps } : {}),
+    });
+  } else if (snap.status === "disconnected") {
+    boundSignaling.setTurboCaps(null);
+  }
+}
+
 export function bindTurboSignaling(signal: SignalingClient): void {
   boundSignaling = signal;
-  const snap = turboStore.get();
-  if (snap.status === "connected" && snap.port && snap.certFp && snap.transport) {
-    // Advertise native transport port (not loopback API port) + optional LAN HTTPS caps to peers
-    const hello = getTurboClient().getSnapshot().hello;
-    if (hello?.port) {
-      signal.setTurboCaps({
-        port: hello.port,
-        certFp: snap.certFp,
-        ...(hello.lanHttps ? { lanHttps: hello.lanHttps } : {}),
-      });
-    }
-  }
+  syncSignalingTurboCaps();
 }
 
 function ensureWired(): void {
@@ -54,6 +59,7 @@ function ensureWired(): void {
       transport: snap.hello?.transport ?? null,
       startAtLogin: snap.hello?.startAtLogin ?? false,
       downloadDir: snap.hello?.downloadDir ?? "",
+      lanTlsConfigured: Boolean(snap.hello?.lanTlsConfigured),
       lanHttps: snap.hello?.lanHttps ?? null,
       peers: snap.peers,
       eventChannel: snap.eventChannel,
@@ -253,12 +259,8 @@ function ensureWired(): void {
 export async function connectTurbo(explicitPorts?: number[]): Promise<void> {
   ensureWired();
   const snap = await getTurboClient().connect(explicitPorts);
-  if (snap.status === "connected" && snap.hello && boundSignaling) {
-    boundSignaling.setTurboCaps({
-      port: snap.hello.port,
-      certFp: snap.hello.certFp,
-      ...(snap.hello.lanHttps ? { lanHttps: snap.hello.lanHttps } : {}),
-    });
+  if (snap.status === "connected") {
+    syncSignalingTurboCaps();
   }
 }
 
@@ -381,6 +383,7 @@ export async function openFolderViaTurbo(transferId?: number, path?: string): Pr
 
 export async function updateSettingsViaTurbo(patch: TurboSettingsPatch): Promise<void> {
   await getTurboClient().updateSettings(patch);
+  syncSignalingTurboCaps();
 }
 
 export async function provisionOneSidedReceiveCapability(

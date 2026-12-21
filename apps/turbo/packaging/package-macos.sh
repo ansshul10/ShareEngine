@@ -30,6 +30,17 @@ cat <<'EOF' > "${APP_DIR}/Contents/Info.plist"
   <string>0.1.0</string>
   <key>CFBundleExecutable</key>
   <string>shareengine-turbo</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>app.shareengine.turbo</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>shareengine</string>
+      </array>
+    </dict>
+  </array>
   <key>LSUIElement</key>
   <true/>
 </dict>

@@ -4,6 +4,7 @@
   import { attachFocusTrap } from "$lib/a11y/focus-trap.js";
   import { attachSwipeDismiss } from "$lib/a11y/swipe-dismiss.js";
   import { collectFromFileList, type CollectedBundle } from "$lib/engine/file-collector.js";
+  import { isLanEndpointCompatible } from "$lib/engine/one-sided-utils.js";
   import { formatBytes } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
 
@@ -26,6 +27,13 @@
   }: Props = $props();
 
   const isBroadcast = $derived(peers.length > 1);
+  const targetSupportsOneSided = $derived(
+    !isBroadcast &&
+      Boolean(
+        peers[0]?.caps.turbo?.lanHttps &&
+          isLanEndpointCompatible(peers[0].caps.turbo.lanHttps.baseUrl),
+      ),
+  );
   let mode = $state<"files" | "text">("files");
   let pickedBundle = $state<CollectedBundle | null>(null);
   let textDraft = $state("");
@@ -105,7 +113,11 @@
             {isBroadcast ? `Broadcast to ${peers.length} devices` : `Send to ${peers[0]?.name ?? "Peer"}`}
           </h2>
           <p class="se-m-0 se-mt-2 se-fs-13 se-ink-2">
-            {isBroadcast ? peers.map((p) => p.name).join(", ") : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E`}
+            {isBroadcast
+              ? peers.map((p) => p.name).join(", ")
+              : targetSupportsOneSided
+                ? `${peers[0]?.browser ?? "Desktop"} · One-Sided Turbo (Direct LAN HTTP/HTTPS)`
+                : `${peers[0]?.browser ?? "Browser"} · WebRTC E2E`}
           </p>
         </div>
       </div>

@@ -125,23 +125,30 @@ impl Drop for InflightGuard<'_> {
     }
 }
 
+struct LanRuntimeHandle {
+    bound_addr: SocketAddr,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    server_task: Option<tokio::task::JoinHandle<()>>,
+}
+
 /// Manages active per-transfer capability sessions and spawns the LAN HTTP/HTTPS server.
 pub struct LanServerManager {
+    cfg: LanServerConfig,
     state_store: Arc<StateStore>,
     events_tx: broadcast::Sender<TurboEvent>,
     completed_paths: Arc<DashMap<u32, PathBuf>>,
     sessions: DashMap<u32, Arc<ActiveLanSession>>,
     next_transfer_id: AtomicU32,
     allowed_origins: HashSet<String>,
-    allowed_hosts: HashSet<String>,
-    caps: Option<TurboLanCaps>,
-    bound_addr: Option<SocketAddr>,
-    shutdown_tx: StdMutex<Option<oneshot::Sender<()>>>,
-    server_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+    base_allowed_hosts: HashSet<String>,
+    allowed_hosts: StdMutex<HashSet<String>>,
+    cached_caps: StdMutex<Option<TurboLanCaps>>,
+    runtime: StdMutex<Option<LanRuntimeHandle>>,
+    toggle_lock: tokio::sync::Mutex<()>,
 }
 
 impl LanServerManager {
-    /// Starts the LAN server if `cfg.mode` is enabled, or returns a dormant manager cleanly.
+    /// Starts the LAN server if `cfg.mode` is enabled, or returns a toggleable dormant manager.
     pub async fn start(
         cfg: LanServerConfig,
         allowed_origins: HashSet<String>,
@@ -149,27 +156,52 @@ impl LanServerManager {
         events_tx: broadcast::Sender<TurboEvent>,
         completed_paths: Arc<DashMap<u32, PathBuf>>,
     ) -> Result<Arc<Self>> {
-        let mut allowed_hosts = HashSet::new();
-        allowed_hosts.insert("127.0.0.1".to_string());
-        allowed_hosts.insert("localhost".to_string());
+        let mut base_allowed_hosts = HashSet::new();
+        base_allowed_hosts.insert("127.0.0.1".to_string());
+        base_allowed_hosts.insert("localhost".to_string());
 
-        let (tls_cfg, scheme): (Option<Arc<ServerConfig>>, &str) = match &cfg.mode {
-            LanListenerMode::Disabled => {
-                return Ok(Arc::new(Self {
-                    state_store,
-                    events_tx,
-                    completed_paths,
-                    sessions: DashMap::new(),
-                    next_transfer_id: AtomicU32::new(100_000),
-                    allowed_origins,
-                    allowed_hosts,
-                    caps: None,
-                    bound_addr: None,
-                    shutdown_tx: StdMutex::new(None),
-                    server_task: StdMutex::new(None),
-                }));
-            }
-            LanListenerMode::LocalHttp => (None, "http"),
+        let initially_enabled = !matches!(cfg.mode, LanListenerMode::Disabled);
+        let mgr = Arc::new(Self {
+            cfg,
+            state_store,
+            events_tx,
+            completed_paths,
+            sessions: DashMap::new(),
+            next_transfer_id: AtomicU32::new(100_000),
+            allowed_origins,
+            base_allowed_hosts: base_allowed_hosts.clone(),
+            allowed_hosts: StdMutex::new(base_allowed_hosts),
+            cached_caps: StdMutex::new(None),
+            runtime: StdMutex::new(None),
+            toggle_lock: tokio::sync::Mutex::new(()),
+        });
+
+        if initially_enabled {
+            mgr.set_enabled(true).await?;
+        }
+
+        Ok(mgr)
+    }
+
+    /// Returns `true` when custom/trusted LAN TLS cert paths are configured.
+    #[must_use]
+    pub fn has_tls_cert(&self) -> bool {
+        matches!(self.cfg.mode, LanListenerMode::Tls { .. })
+    }
+
+    /// Enables or stops the opt-in One-Sided LAN listener dynamically at runtime.
+    pub async fn set_enabled(self: &Arc<Self>, enabled: bool) -> Result<Option<TurboLanCaps>> {
+        let _guard = self.toggle_lock.lock().await;
+        if !enabled {
+            self.shutdown();
+            return Ok(None);
+        }
+
+        if let Some(existing) = self.caps() {
+            return Ok(Some(existing));
+        }
+
+        let (tls_cfg, scheme): (Option<Arc<ServerConfig>>, &str) = match &self.cfg.mode {
             LanListenerMode::Tls {
                 cert_path,
                 key_path,
@@ -177,24 +209,30 @@ impl LanServerManager {
                 let sc = build_lan_tls_server_config(cert_path, key_path)?;
                 (Some(Arc::new(sc)), "https")
             }
+            LanListenerMode::LocalHttp | LanListenerMode::Disabled => (None, "http"),
         };
 
-        let bind_ip = cfg.bind_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        let listener = bind_lan_tcp_listener(bind_ip, cfg.port).await?;
+        let bind_ip = self
+            .cfg
+            .bind_ip
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let listener = bind_lan_tcp_listener(bind_ip, self.cfg.port).await?;
         let bound_addr = listener.local_addr()?;
 
+        let mut next_hosts = self.base_allowed_hosts.clone();
         let detected_lan_ip = detect_primary_lan_ip();
         if let Some(ip) = detected_lan_ip {
-            allowed_hosts.insert(ip.to_string());
+            next_hosts.insert(ip.to_string());
         }
-        if let Some(ref h) = cfg.public_host {
+        if let Some(ref h) = self.cfg.public_host {
             let clean = h.trim().to_ascii_lowercase();
             if !clean.is_empty() {
-                allowed_hosts.insert(clean);
+                next_hosts.insert(clean);
             }
         }
 
-        let advertised_host = cfg
+        let advertised_host = self
+            .cfg
             .public_host
             .as_deref()
             .map(str::trim)
@@ -219,21 +257,7 @@ impl LanServerManager {
         };
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-        let mgr = Arc::new(Self {
-            state_store,
-            events_tx,
-            completed_paths,
-            sessions: DashMap::new(),
-            next_transfer_id: AtomicU32::new(100_000),
-            allowed_origins,
-            allowed_hosts,
-            caps: Some(caps),
-            bound_addr: Some(bound_addr),
-            shutdown_tx: StdMutex::new(Some(shutdown_tx)),
-            server_task: StdMutex::new(None),
-        });
-
-        let router = build_lan_router(Arc::clone(&mgr));
+        let router = build_lan_router(Arc::clone(self));
         let task = if let Some(server_cfg) = tls_cfg {
             let tls_listener = ConcurrentTlsListener::new(listener, TlsAcceptor::from(server_cfg));
             tokio::spawn(async move {
@@ -254,19 +278,30 @@ impl LanServerManager {
                     .await;
             })
         };
-        *mgr.server_task.lock().expect("server_task lock") = Some(task);
 
-        Ok(mgr)
+        *self.allowed_hosts.lock().expect("allowed_hosts lock") = next_hosts;
+        *self.cached_caps.lock().expect("cached_caps lock") = Some(caps.clone());
+        *self.runtime.lock().expect("runtime lock") = Some(LanRuntimeHandle {
+            bound_addr,
+            shutdown_tx: Some(shutdown_tx),
+            server_task: Some(task),
+        });
+
+        Ok(Some(caps))
     }
 
     #[must_use]
     pub fn caps(&self) -> Option<TurboLanCaps> {
-        self.caps.clone()
+        self.cached_caps.lock().expect("cached_caps lock").clone()
     }
 
     #[must_use]
     pub fn bound_addr(&self) -> Option<SocketAddr> {
-        self.bound_addr
+        self.runtime
+            .lock()
+            .expect("runtime lock")
+            .as_ref()
+            .map(|r| r.bound_addr)
     }
 
     /// Provisions a scoped, short-lived capability session after explicit consent/selection.
@@ -274,9 +309,9 @@ impl LanServerManager {
         &self,
         req: TurboLanSessionRequest,
     ) -> Result<TurboLanSessionResponse> {
-        let Some(ref caps) = self.caps else {
+        let Some(caps) = self.caps() else {
             anyhow::bail!(
-                "One-Sided Turbo LAN listener is not active (start helper with --lan-http or LAN TLS cert)"
+                "One-Sided Turbo LAN listener is not active (enable in tray/Settings or start helper with --lan-http / LAN TLS cert)"
             );
         };
 
@@ -561,11 +596,14 @@ impl LanServerManager {
 
     pub fn shutdown(&self) {
         self.sessions.clear();
-        if let Some(tx) = self.shutdown_tx.lock().expect("shutdown lock").take() {
-            let _ = tx.send(());
-        }
-        if let Some(h) = self.server_task.lock().expect("server_task lock").take() {
-            h.abort();
+        *self.cached_caps.lock().expect("cached_caps lock") = None;
+        if let Some(mut handle) = self.runtime.lock().expect("runtime lock").take() {
+            if let Some(tx) = handle.shutdown_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(h) = handle.server_task.take() {
+                h.abort();
+            }
         }
     }
 }
@@ -798,11 +836,13 @@ async fn lan_security_middleware(
         );
     }
 
-    let host_ok = req
-        .headers()
-        .get(HOST)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|h| is_allowed_lan_host(h, &mgr.allowed_hosts));
+    let host_ok = {
+        let allowed = mgr.allowed_hosts.lock().expect("allowed_hosts lock");
+        req.headers()
+            .get(HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|h| is_allowed_lan_host(h, &allowed))
+    };
     if !host_ok {
         return with_lan_headers(
             (StatusCode::FORBIDDEN, "Invalid LAN Host").into_response(),

@@ -879,3 +879,86 @@ async fn one_sided_lan_tls_listener_serves_https_with_custom_cert() {
 
     agent.shutdown().await;
 }
+
+#[tokio::test]
+async fn wake_protocol_and_runtime_one_sided_toggle() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let origin = "https://shareengine.example".to_string();
+    let agent = RunningTurboAgent::start(AgentConfig {
+        data_dir: tmp.path().join("agent"),
+        device_name: Some("ToggleHost".into()),
+        transport: TurboTransportKind::TcpTls,
+        enable_mdns: false,
+        enable_quic: false,
+        headless: true,
+        loopback_port: Some(0),
+        extra_allowed_origins: vec![origin.clone()],
+        auto_approve_origins: vec![origin.clone()],
+        ..AgentConfig::default()
+    })
+    .await
+    .expect("start agent");
+
+    assert!(agent.lan_server.caps().is_none());
+    let port = agent.loopback_addr.port();
+    assert!(turbo::protocol::wake_existing_instance(Some(port)).await);
+
+    let host_hdr = format!("127.0.0.1:{port}");
+    let sess_body = format!("{{\"origin\":\"{origin}\"}}");
+    let sess_raw = raw_http_request(
+        agent.loopback_addr,
+        &format!(
+            "POST /v1/session HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sess_body}",
+            sess_body.len()
+        ),
+    )
+    .await;
+    let sess_json: TurboSessionResponse =
+        serde_json::from_str(sess_raw.split("\r\n\r\n").nth(1).expect("sess body"))
+            .expect("parse session");
+
+    let on_body = "{\"oneSidedEnabled\":true}";
+    let on_raw = raw_http_request(
+        agent.loopback_addr,
+        &format!(
+            "POST /v1/settings HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {origin}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{on_body}",
+            sess_json.token,
+            on_body.len()
+        ),
+    )
+    .await;
+    assert!(on_raw.starts_with("HTTP/1.1 200"), "enable resp: {on_raw}");
+    assert!(agent.lan_server.caps().is_some());
+
+    let hello_raw = raw_http_request(
+        agent.loopback_addr,
+        &format!(
+            "GET /v1/hello HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {origin}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+            sess_json.token
+        ),
+    )
+    .await;
+    let hello: TurboHelloResponse =
+        serde_json::from_str(hello_raw.split("\r\n\r\n").nth(1).expect("hello body"))
+            .expect("parse hello");
+    assert!(hello.lan_https.is_some());
+    assert!(!hello.lan_tls_configured);
+
+    let off_body = "{\"oneSidedEnabled\":false}";
+    let off_raw = raw_http_request(
+        agent.loopback_addr,
+        &format!(
+            "POST /v1/settings HTTP/1.1\r\nHost: {host_hdr}\r\nOrigin: {origin}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{off_body}",
+            sess_json.token,
+            off_body.len()
+        ),
+    )
+    .await;
+    assert!(
+        off_raw.starts_with("HTTP/1.1 200"),
+        "disable resp: {off_raw}"
+    );
+    assert!(agent.lan_server.caps().is_none());
+
+    agent.shutdown().await;
+}
