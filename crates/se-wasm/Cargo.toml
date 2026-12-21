@@ -7,6 +7,10 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+simd128 = ["blake3/wasm32_simd"]
+
 [dependencies]
 blake3 = { version = "1.8", default-features = false }
 

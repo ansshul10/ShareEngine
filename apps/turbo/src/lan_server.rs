@@ -8,14 +8,15 @@ use crate::transfer::{
     CollectedSourceManifest, SendBlockDesc, SourceFileSpec, collect_source_manifest,
     open_sequential_read, pick_native_paths, positional_read_exact, positional_write_all,
 };
+use crate::transport::tcp_tls::{SOCKET_BUF_BYTES, tune_socket, tune_tcp_stream};
 use anyhow::{Context, Result};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::header::{
     ACCEPT_RANGES, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
-    ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_EXPOSE_HEADERS, AUTHORIZATION, CONTENT_DISPOSITION,
-    CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue, ORIGIN,
-    RANGE, RETRY_AFTER, VARY,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_EXPOSE_HEADERS, ACCESS_CONTROL_MAX_AGE,
+    AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST,
+    HeaderMap, HeaderName, HeaderValue, ORIGIN, RANGE, RETRY_AFTER, VARY,
 };
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -24,6 +25,8 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use dashmap::DashMap;
 use futures_util::stream;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as AutoHttpBuilder;
 use rand::RngCore;
 use rustls::ServerConfig;
 use se_core::{DEFAULT_BLOCK_SIZE, hash_block, hash_block_hashes};
@@ -32,26 +35,34 @@ use se_proto::{
     TurboLanSessionResponse,
 };
 use serde::{Deserialize, Serialize};
+use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite};
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, Notify, broadcast, mpsc, watch};
 use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
 use tracing::{debug, warn};
 
 static HEADER_CORP: HeaderName = HeaderName::from_static("cross-origin-resource-policy");
 static HEADER_PNA: HeaderName = HeaderName::from_static("access-control-allow-private-network");
 static HEADER_BLOCK_BLAKE3: HeaderName = HeaderName::from_static("x-block-blake3");
+static HEADER_BLOCK_INDEX: HeaderName = HeaderName::from_static("x-block-index");
 
 const MAX_INFLIGHT_BLOCK_WRITES: usize = 16;
+const LAN_READ_POOL_BUFFERS: usize = 16;
+const LAN_H2_INITIAL_STREAM_WINDOW: u32 = 8 * 1024 * 1024;
+const LAN_H2_INITIAL_CONN_WINDOW: u32 = 32 * 1024 * 1024;
+const LAN_H2_MAX_FRAME_SIZE: u32 = 64 * 1024;
+const RESUME_SAVE_BLOCK_INTERVAL: u32 = 32;
+const RESUME_SAVE_MIN_INTERVAL_MS: u64 = 1000;
 const SESSION_TTL_MS: u64 = 30 * 60 * 1000;
 const STREAM_CHUNK_BYTES: usize = 256 * 1024;
 
@@ -82,22 +93,111 @@ struct RecvBlockSlot {
     byte_len: usize,
 }
 
+struct PendingWriteGuard {
+    inflight: Arc<AtomicUsize>,
+    drain_notify: Arc<Notify>,
+}
+
+impl Drop for PendingWriteGuard {
+    fn drop(&mut self) {
+        self.inflight.fetch_sub(1, Ordering::AcqRel);
+        self.drain_notify.notify_waiters();
+    }
+}
+
+struct QueuedBlockWrite {
+    file: Arc<File>,
+    offset: u64,
+    data: Bytes,
+    _guard: PendingWriteGuard,
+}
+
+struct LanReadBufferPool {
+    bufs: StdMutex<Vec<Vec<u8>>>,
+    buf_cap: usize,
+}
+
+impl LanReadBufferPool {
+    fn new(count: usize, buf_cap: usize) -> Arc<Self> {
+        let mut prealloc = Vec::with_capacity(count);
+        for _ in 0..count {
+            prealloc.push(vec![0u8; buf_cap]);
+        }
+        Arc::new(Self {
+            bufs: StdMutex::new(prealloc),
+            buf_cap,
+        })
+    }
+
+    fn acquire(&self, min_len: usize) -> Vec<u8> {
+        let mut guard = self.bufs.lock().expect("lan read pool lock");
+        if let Some(mut buf) = guard.pop() {
+            if buf.len() < min_len {
+                buf.resize(min_len, 0);
+            }
+            return buf;
+        }
+        vec![0u8; min_len.max(self.buf_cap)]
+    }
+
+    fn release(&self, mut buf: Vec<u8>) {
+        if buf.capacity() < self.buf_cap {
+            return;
+        }
+        if buf.len() != self.buf_cap {
+            buf.resize(self.buf_cap, 0);
+        }
+        let mut guard = self.bufs.lock().expect("lan read pool lock");
+        if guard.len() < LAN_READ_POOL_BUFFERS {
+            guard.push(buf);
+        }
+    }
+}
+
+struct PooledReadBytes {
+    buf: Vec<u8>,
+    len: usize,
+    pool: Arc<LanReadBufferPool>,
+}
+
+impl AsRef<[u8]> for PooledReadBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+impl Drop for PooledReadBytes {
+    fn drop(&mut self) {
+        let buf = std::mem::take(&mut self.buf);
+        if buf.capacity() > 0 {
+            self.pool.release(buf);
+        }
+    }
+}
+
 enum SessionPayload {
     Send {
         sources: Vec<SourceFileSpec>,
         blocks: Vec<SendBlockDesc>,
+        open_files: DashMap<u32, Arc<File>>,
+        read_pool: Arc<LanReadBufferPool>,
         cached_block_hashes: StdMutex<Vec<Option<String>>>,
         bytes_served: AtomicU64,
     },
     Receive {
         entries: Vec<LanSessionFileEntry>,
         save_root: PathBuf,
-        files: Vec<Arc<StdMutex<File>>>,
+        files: Vec<Arc<File>>,
         blocks: Vec<RecvBlockSlot>,
         verified_blocks: StdMutex<Vec<bool>>,
         block_hashes: StdMutex<Vec<Option<String>>>,
         bytes_received: AtomicU64,
-        inflight_writes: AtomicUsize,
+        inflight_writes: Arc<AtomicUsize>,
+        drain_notify: Arc<Notify>,
+        write_tx: StdMutex<Option<mpsc::Sender<QueuedBlockWrite>>>,
+        writer_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+        write_error: Arc<StdMutex<Option<String>>>,
+        last_resume_save_ms: AtomicU64,
     },
 }
 
@@ -117,17 +217,9 @@ struct ActiveLanSession {
     payload: SessionPayload,
 }
 
-struct InflightGuard<'a>(&'a AtomicUsize);
-
-impl Drop for InflightGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 struct LanRuntimeHandle {
     bound_addr: SocketAddr,
-    shutdown_tx: Option<oneshot::Sender<()>>,
+    shutdown_tx: Option<watch::Sender<bool>>,
     server_task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -256,26 +348,16 @@ impl LanServerManager {
             tls_trusted: tls_cfg.is_some(),
         };
 
-        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let router = build_lan_router(Arc::clone(self));
         let task = if let Some(server_cfg) = tls_cfg {
-            let tls_listener = ConcurrentTlsListener::new(listener, TlsAcceptor::from(server_cfg));
+            let acceptor = TlsAcceptor::from(server_cfg);
             tokio::spawn(async move {
-                let svc = router.into_make_service_with_connect_info::<LanPeerAddr>();
-                let _ = axum::serve(tls_listener, svc)
-                    .with_graceful_shutdown(async {
-                        let _ = shutdown_rx.await;
-                    })
-                    .await;
+                serve_lan_tls(listener, acceptor, router, shutdown_rx).await;
             })
         } else {
             tokio::spawn(async move {
-                let svc = router.into_make_service_with_connect_info::<LanPeerAddr>();
-                let _ = axum::serve(listener, svc)
-                    .with_graceful_shutdown(async {
-                        let _ = shutdown_rx.await;
-                    })
-                    .await;
+                serve_lan_plain(listener, router, shutdown_rx).await;
             })
         };
 
@@ -386,6 +468,11 @@ impl LanServerManager {
                     payload: SessionPayload::Send {
                         sources: collected.sources,
                         blocks: collected.blocks,
+                        open_files: DashMap::new(),
+                        read_pool: LanReadBufferPool::new(
+                            LAN_READ_POOL_BUFFERS,
+                            DEFAULT_BLOCK_SIZE,
+                        ),
                         cached_block_hashes: StdMutex::new(cached_hashes),
                         bytes_served: AtomicU64::new(0),
                     },
@@ -472,7 +559,7 @@ impl LanServerManager {
                         .with_context(|| format!("open {}", target_path.display()))?;
                     f.set_len(entry.size)?;
                     temp_paths.push(target_path.display().to_string());
-                    files.push(Arc::new(StdMutex::new(f)));
+                    files.push(Arc::new(f));
 
                     let count = if entry.size == 0 {
                         0
@@ -539,6 +626,25 @@ impl LanServerManager {
                 };
                 let _ = self.state_store.save_resume(&resume_rec);
 
+                let inflight_writes = Arc::new(AtomicUsize::new(0));
+                let drain_notify = Arc::new(Notify::new());
+                let write_error = Arc::new(StdMutex::new(None));
+                let (write_tx, mut write_rx) =
+                    mpsc::channel::<QueuedBlockWrite>(MAX_INFLIGHT_BLOCK_WRITES);
+                let err_slot = Arc::clone(&write_error);
+                let writer_task = tokio::task::spawn_blocking(move || {
+                    while let Some(job) = write_rx.blocking_recv() {
+                        if let Err(err) = positional_write_all(&job.file, job.offset, &job.data) {
+                            let mut guard = err_slot.lock().expect("write_error lock");
+                            if guard.is_none() {
+                                *guard = Some(err.to_string());
+                            }
+                        }
+                        // Ensure `_guard` drops after `positional_write_all` completes and records any error.
+                        drop(job);
+                    }
+                });
+
                 let sess = Arc::new(ActiveLanSession {
                     transfer_id,
                     direction: OneSidedDirection::Receive,
@@ -560,7 +666,12 @@ impl LanServerManager {
                         verified_blocks: StdMutex::new(verified),
                         block_hashes: StdMutex::new(block_hashes),
                         bytes_received: AtomicU64::new(already_bytes),
-                        inflight_writes: AtomicUsize::new(0),
+                        inflight_writes,
+                        drain_notify,
+                        write_tx: StdMutex::new(Some(write_tx)),
+                        writer_task: Mutex::new(Some(writer_task)),
+                        write_error,
+                        last_resume_save_ms: AtomicU64::new(0),
                     },
                 });
                 self.sessions.insert(transfer_id, sess);
@@ -586,7 +697,14 @@ impl LanServerManager {
 
     /// Cancels an active LAN session by ID (used by loopback `/v1/cancel`).
     pub fn cancel_session(&self, transfer_id: u32) -> bool {
-        self.sessions.remove(&transfer_id).is_some()
+        if let Some((_, sess)) = self.sessions.remove(&transfer_id) {
+            if let SessionPayload::Receive { write_tx, .. } = &sess.payload {
+                *write_tx.lock().expect("write_tx lock") = None;
+            }
+            true
+        } else {
+            false
+        }
     }
 
     fn purge_expired(&self) {
@@ -599,7 +717,7 @@ impl LanServerManager {
         *self.cached_caps.lock().expect("cached_caps lock") = None;
         if let Some(mut handle) = self.runtime.lock().expect("runtime lock").take() {
             if let Some(tx) = handle.shutdown_tx.take() {
-                let _ = tx.send(());
+                let _ = tx.send(true);
             }
             if let Some(h) = handle.server_task.take() {
                 h.abort();
@@ -689,115 +807,183 @@ fn detect_primary_lan_ip() -> Option<IpAddr> {
     None
 }
 
+fn bind_tuned_tcp_listener(addr: SocketAddr) -> Result<TcpListener> {
+    let domain = if addr.is_ipv4() {
+        Domain::IPV4
+    } else {
+        Domain::IPV6
+    };
+    let sock =
+        Socket::new(domain, Type::STREAM, Some(Protocol::TCP)).context("create LAN TCP socket")?;
+    sock.set_reuse_address(true).ok();
+    tune_socket(&sock);
+    sock.bind(&addr.into())
+        .with_context(|| format!("failed to bind One-Sided Turbo LAN listener on {addr}"))?;
+    sock.listen(256).context("LAN TCP listen")?;
+    sock.set_nonblocking(true)?;
+    let std_listener: std::net::TcpListener = sock.into();
+    TcpListener::from_std(std_listener).context("convert LAN TcpListener")
+}
+
 async fn bind_lan_tcp_listener(bind_ip: IpAddr, explicit_port: Option<u16>) -> Result<TcpListener> {
     if let Some(port) = explicit_port {
-        let addr = SocketAddr::new(bind_ip, port);
-        return TcpListener::bind(addr)
-            .await
-            .with_context(|| format!("failed to bind One-Sided Turbo LAN listener on {addr}"));
+        return bind_tuned_tcp_listener(SocketAddr::new(bind_ip, port));
     }
     for port in 47901..=47910u16 {
-        let addr = SocketAddr::new(bind_ip, port);
-        if let Ok(l) = TcpListener::bind(addr).await {
+        if let Ok(l) = bind_tuned_tcp_listener(SocketAddr::new(bind_ip, port)) {
             return Ok(l);
         }
     }
-    TcpListener::bind(SocketAddr::new(bind_ip, 0))
-        .await
+    bind_tuned_tcp_listener(SocketAddr::new(bind_ip, 0))
         .context("failed to bind fallback ephemeral LAN port")
-}
-
-struct ConcurrentTlsListener {
-    rx: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
-    local_addr: SocketAddr,
-    accept_task: tokio::task::JoinHandle<()>,
-}
-
-impl ConcurrentTlsListener {
-    fn new(listener: TcpListener, acceptor: TlsAcceptor) -> Self {
-        let local_addr = listener
-            .local_addr()
-            .unwrap_or_else(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
-        let (tx, rx) = mpsc::channel(64);
-        let accept_task = tokio::spawn(async move {
-            loop {
-                match listener.accept().await {
-                    Ok((stream, addr)) => {
-                        if !is_lan_or_loopback_ip(addr.ip()) {
-                            continue;
-                        }
-                        let _ = stream.set_nodelay(true);
-                        let acc = acceptor.clone();
-                        let tx_conn = tx.clone();
-                        tokio::spawn(async move {
-                            match tokio::time::timeout(Duration::from_secs(5), acc.accept(stream))
-                                .await
-                            {
-                                Ok(Ok(tls)) => {
-                                    let _ = tx_conn.send((tls, addr)).await;
-                                }
-                                Ok(Err(err)) => {
-                                    debug!("LAN TLS handshake error from {addr}: {err}");
-                                }
-                                Err(_) => {
-                                    debug!("LAN TLS handshake timeout from {addr}");
-                                }
-                            }
-                        });
-                    }
-                    Err(err) => {
-                        warn!("LAN TLS accept loop error: {err}");
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                }
-            }
-        });
-        Self {
-            rx,
-            local_addr,
-            accept_task,
-        }
-    }
-}
-
-impl Drop for ConcurrentTlsListener {
-    fn drop(&mut self) {
-        self.accept_task.abort();
-    }
-}
-
-impl axum::serve::Listener for ConcurrentTlsListener {
-    type Io = TlsStream<TcpStream>;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        match self.rx.recv().await {
-            Some(pair) => pair,
-            None => std::future::pending().await,
-        }
-    }
-
-    fn local_addr(&self) -> io::Result<Self::Addr> {
-        Ok(self.local_addr)
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
 struct LanPeerAddr(SocketAddr);
 
-impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, ConcurrentTlsListener>>
-    for LanPeerAddr
-{
-    fn connect_info(stream: axum::serve::IncomingStream<'_, ConcurrentTlsListener>) -> Self {
-        Self(*stream.remote_addr())
+struct LanHyperService {
+    router: Router,
+    peer_addr: SocketAddr,
+}
+
+impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for LanHyperService {
+    type Response = Response;
+    type Error = std::convert::Infallible;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn call(&self, req: hyper::Request<hyper::body::Incoming>) -> Self::Future {
+        let mut svc = self.router.clone();
+        let mut req = req.map(Body::new);
+        req.extensions_mut()
+            .insert(ConnectInfo(LanPeerAddr(self.peer_addr)));
+        Box::pin(async move {
+            let _ = std::future::poll_fn(|cx| {
+                <Router as tower_service::Service<Request>>::poll_ready(&mut svc, cx)
+            })
+            .await;
+            <Router as tower_service::Service<Request>>::call(&mut svc, req).await
+        })
     }
 }
 
-impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TcpListener>>
-    for LanPeerAddr
+async fn serve_lan_conn<I>(
+    io: I,
+    peer_addr: SocketAddr,
+    router: Router,
+    mut shutdown_rx: watch::Receiver<bool>,
+) where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    fn connect_info(stream: axum::serve::IncomingStream<'_, TcpListener>) -> Self {
-        Self(*stream.remote_addr())
+    let mut builder = AutoHttpBuilder::new(TokioExecutor::new());
+    builder.http1().max_buf_size(SOCKET_BUF_BYTES).writev(true);
+    builder
+        .http2()
+        .initial_stream_window_size(LAN_H2_INITIAL_STREAM_WINDOW)
+        .initial_connection_window_size(LAN_H2_INITIAL_CONN_WINDOW)
+        .max_frame_size(LAN_H2_MAX_FRAME_SIZE)
+        .max_send_buf_size(SOCKET_BUF_BYTES)
+        .enable_connect_protocol();
+
+    let svc = LanHyperService { router, peer_addr };
+    let mut conn = pin!(builder.serve_connection_with_upgrades(TokioIo::new(io), svc));
+    let mut closed = pin!(async {
+        let _ = shutdown_rx.wait_for(|&stop| stop).await;
+    });
+    tokio::select! {
+        res = conn.as_mut() => {
+            if let Err(err) = res {
+                debug!("LAN HTTP connection closed ({peer_addr}): {err:#}");
+            }
+        }
+        _ = &mut closed => {
+            conn.as_mut().graceful_shutdown();
+            let _ = tokio::time::timeout(Duration::from_millis(250), conn).await;
+        }
+    }
+}
+
+async fn serve_lan_plain(
+    listener: TcpListener,
+    router: Router,
+    mut loop_rx: watch::Receiver<bool>,
+) {
+    let base_rx = loop_rx.clone();
+    loop {
+        let accepted = tokio::select! {
+            biased;
+            _ = loop_rx.wait_for(|&stop| stop) => None,
+            res = listener.accept() => Some(res),
+        };
+        let Some(res) = accepted else {
+            break;
+        };
+        match res {
+            Ok((stream, addr)) => {
+                if !is_lan_or_loopback_ip(addr.ip()) {
+                    continue;
+                }
+                tune_tcp_stream(&stream);
+                tokio::spawn(serve_lan_conn(
+                    stream,
+                    addr,
+                    router.clone(),
+                    base_rx.clone(),
+                ));
+            }
+            Err(err) => {
+                warn!("LAN accept loop error: {err}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+}
+
+async fn serve_lan_tls(
+    listener: TcpListener,
+    acceptor: TlsAcceptor,
+    router: Router,
+    mut loop_rx: watch::Receiver<bool>,
+) {
+    let base_rx = loop_rx.clone();
+    loop {
+        let accepted = tokio::select! {
+            biased;
+            _ = loop_rx.wait_for(|&stop| stop) => None,
+            res = listener.accept() => Some(res),
+        };
+        let Some(res) = accepted else {
+            break;
+        };
+        match res {
+            Ok((stream, addr)) => {
+                if !is_lan_or_loopback_ip(addr.ip()) {
+                    continue;
+                }
+                tune_tcp_stream(&stream);
+                let acc = acceptor.clone();
+                let r = router.clone();
+                let rx = base_rx.clone();
+                tokio::spawn(async move {
+                    match tokio::time::timeout(Duration::from_secs(5), acc.accept(stream)).await {
+                        Ok(Ok(tls)) => {
+                            serve_lan_conn(tls, addr, r, rx).await;
+                        }
+                        Ok(Err(err)) => {
+                            debug!("LAN TLS handshake error from {addr}: {err}");
+                        }
+                        Err(_) => {
+                            debug!("LAN TLS handshake timeout from {addr}");
+                        }
+                    }
+                });
+            }
+            Err(err) => {
+                warn!("LAN TLS accept loop error: {err}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
     }
 }
 
@@ -808,6 +994,10 @@ fn build_lan_router(mgr: Arc<LanServerManager>) -> Router {
         .route(
             "/lan/v1/download/{transfer_id}/{file_index}",
             get(handle_download),
+        )
+        .route(
+            "/lan/v1/upload/{transfer_id}",
+            put(handle_upload_with_header),
         )
         .route(
             "/lan/v1/upload/{transfer_id}/{block_index}",
@@ -896,7 +1086,9 @@ fn with_lan_headers(mut resp: Response, validated_origin: Option<&str>) -> Respo
         );
         headers.insert(
             ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Authorization, Content-Type, Range, X-Block-Blake3"),
+            HeaderValue::from_static(
+                "Authorization, Content-Type, Range, X-Block-Blake3, X-Block-Index",
+            ),
         );
         headers.insert(
             ACCESS_CONTROL_EXPOSE_HEADERS,
@@ -904,6 +1096,7 @@ fn with_lan_headers(mut resp: Response, validated_origin: Option<&str>) -> Respo
                 "Content-Range, Content-Length, Accept-Ranges, X-Block-Blake3",
             ),
         );
+        headers.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
     }
     resp
 }
@@ -1077,6 +1270,8 @@ async fn handle_download(
     let SessionPayload::Send {
         sources,
         blocks,
+        open_files,
+        read_pool,
         cached_block_hashes,
         bytes_served,
     } = &sess.payload
@@ -1127,21 +1322,44 @@ async fn handle_download(
         .replace('"', "_");
 
     if len <= sess.block_size as u64 {
-        // Fast aligned / single-block read + native BLAKE3 hash header for immediate client verify
-        let path_clone = spec.disk_path.clone();
-        let read_res = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String)> {
-            let mut buf = vec![0u8; len as usize];
-            if len > 0 {
-                let f = open_sequential_read(&path_clone)?;
-                positional_read_exact(&f, start, &mut buf)?;
-            }
-            let hash_hex = hex::encode(hash_block(&buf));
-            Ok((buf, hash_hex))
-        })
-        .await;
+        // Check if this read maps to an aligned tracked block & cache/reuse file handle + pooled buffer
+        let tracked_block_idx = blocks.iter().position(|b| {
+            b.file_index == file_index && b.offset_in_file == start && b.byte_len == len as usize
+        });
+        let pre_cached_hash = tracked_block_idx.and_then(|idx| {
+            cached_block_hashes
+                .lock()
+                .expect("cached hash lock")
+                .get(idx)
+                .and_then(|v| v.clone())
+        });
 
-        let (buf, hash_hex) = match read_res {
-            Ok(Ok(pair)) => pair,
+        let cached_handle = open_files.get(&file_index).map(|r| Arc::clone(r.value()));
+        let path_clone = spec.disk_path.clone();
+        let pool_ref = Arc::clone(read_pool);
+        let skip_rehash = pre_cached_hash.is_some();
+
+        let read_res =
+            tokio::task::spawn_blocking(move || -> Result<(Arc<File>, Vec<u8>, Option<String>)> {
+                let f = match cached_handle {
+                    Some(existing) => existing,
+                    None => Arc::new(open_sequential_read(&path_clone)?),
+                };
+                let mut buf = pool_ref.acquire(len as usize);
+                if len > 0 {
+                    positional_read_exact(&f, start, &mut buf[..len as usize])?;
+                }
+                let hash_hex = if skip_rehash {
+                    None
+                } else {
+                    Some(hex::encode(hash_block(&buf[..len as usize])))
+                };
+                Ok((f, buf, hash_hex))
+            })
+            .await;
+
+        let (file_handle, buf, computed_hash) = match read_res {
+            Ok(Ok(triple)) => triple,
             Ok(Err(err)) => {
                 return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
             }
@@ -1150,12 +1368,17 @@ async fn handle_download(
             }
         };
 
-        // If this read matches a tracked block, cache its digest for rootHashHex finalize
-        if let Some(block_pos) = blocks.iter().position(|b| {
-            b.file_index == file_index && b.offset_in_file == start && b.byte_len == buf.len()
-        }) {
+        open_files.entry(file_index).or_insert(file_handle);
+        let hash_hex = match pre_cached_hash.or(computed_hash) {
+            Some(h) => h,
+            None => hex::encode(hash_block(&buf[..len as usize])),
+        };
+
+        if let Some(block_pos) = tracked_block_idx {
             let mut guard = cached_block_hashes.lock().expect("cached hash lock");
-            if let Some(slot) = guard.get_mut(block_pos) {
+            if let Some(slot) = guard.get_mut(block_pos)
+                && slot.is_none()
+            {
                 *slot = Some(hash_hex.clone());
             }
         }
@@ -1163,7 +1386,12 @@ async fn handle_download(
         let total_sent = bytes_served.fetch_add(len, Ordering::AcqRel) + len;
         emit_lan_progress_if_due(&mgr.events_tx, &sess, total_sent, 4, None);
 
-        let mut resp = Response::new(Body::from(buf));
+        let body_bytes = Bytes::from_owner(PooledReadBytes {
+            buf,
+            len: len as usize,
+            pool: Arc::clone(read_pool),
+        });
+        let mut resp = Response::new(Body::from(body_bytes));
         *resp.status_mut() = status;
         let h = resp.headers_mut();
         h.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -1246,9 +1474,39 @@ async fn handle_download(
     resp
 }
 
+async fn handle_upload_with_header(
+    State(mgr): State<Arc<LanServerManager>>,
+    AxumPath(transfer_id): AxumPath<u32>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(block_index) = headers
+        .get(&HEADER_BLOCK_INDEX)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Missing or invalid X-Block-Index header",
+        )
+            .into_response();
+    };
+    handle_upload_inner(mgr, transfer_id, block_index, headers, body).await
+}
+
 async fn handle_upload(
     State(mgr): State<Arc<LanServerManager>>,
     AxumPath((transfer_id, block_index)): AxumPath<(u32, u32)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle_upload_inner(mgr, transfer_id, block_index, headers, body).await
+}
+
+async fn handle_upload_inner(
+    mgr: Arc<LanServerManager>,
+    transfer_id: u32,
+    block_index: u32,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1265,11 +1523,20 @@ async fn handle_upload(
         block_hashes,
         bytes_received,
         inflight_writes,
+        drain_notify,
+        write_tx,
+        write_error,
+        last_resume_save_ms,
         entries,
+        ..
     } = &sess.payload
     else {
         return (StatusCode::BAD_REQUEST, "Transfer session is send-only").into_response();
     };
+
+    if let Some(err) = write_error.lock().expect("write_error lock").clone() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
+    }
 
     let Some(slot) = blocks.get(block_index as usize).cloned() else {
         return (StatusCode::NOT_FOUND, "Block index out of range").into_response();
@@ -1290,6 +1557,7 @@ async fn handle_upload(
     let prev = inflight_writes.fetch_add(1, Ordering::AcqRel);
     if prev >= MAX_INFLIGHT_BLOCK_WRITES {
         inflight_writes.fetch_sub(1, Ordering::AcqRel);
+        drain_notify.notify_waiters();
         let mut resp = (
             StatusCode::TOO_MANY_REQUESTS,
             "Write credit window full; retry shortly",
@@ -1299,40 +1567,72 @@ async fn handle_upload(
             .insert(RETRY_AFTER, HeaderValue::from_static("1"));
         return resp;
     }
-    let _guard = InflightGuard(inflight_writes);
+    let guard = PendingWriteGuard {
+        inflight: Arc::clone(inflight_writes),
+        drain_notify: Arc::clone(drain_notify),
+    };
 
     let expected_hash = headers
         .get(&HEADER_BLOCK_BLAKE3)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_ascii_lowercase());
 
-    let file_arc = Arc::clone(&files[slot.file_slot]);
-    let data = body.to_vec();
-    let write_res = tokio::task::spawn_blocking(move || -> Result<String> {
-        let hash_hex = hex::encode(hash_block(&data));
+    let data_for_hash = body.clone();
+    let hash_res = tokio::task::spawn_blocking(move || -> Result<String> {
+        let hash_hex = hex::encode(hash_block(&data_for_hash));
         if let Some(ref exp) = expected_hash
             && !constant_time_eq(hash_hex.as_bytes(), exp.as_bytes())
         {
             anyhow::bail!("BLAKE3 block hash mismatch at block {block_index}");
         }
-        let guard = file_arc.lock().expect("target file mutex poisoned");
-        positional_write_all(&guard, slot.offset_in_file, &data)?;
         Ok(hash_hex)
     })
     .await;
 
-    let hash_hex = match write_res {
+    let hash_hex = match hash_res {
         Ok(Ok(hex)) => hex,
         Ok(Err(err)) => {
+            drop(guard);
             return (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response();
         }
         Err(err) => {
+            drop(guard);
             return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
         }
     };
 
+    let file_arc = Arc::clone(&files[slot.file_slot]);
+    let tx_opt = write_tx.lock().expect("write_tx lock").clone();
+    let Some(tx) = tx_opt else {
+        drop(guard);
+        return (StatusCode::CONFLICT, "Upload writer closed").into_response();
+    };
+    let enqueue_res = tx.try_send(QueuedBlockWrite {
+        file: file_arc,
+        offset: slot.offset_in_file,
+        data: body,
+        _guard: guard,
+    });
+    if let Err(err) = enqueue_res {
+        return match err {
+            mpsc::error::TrySendError::Full(_) => {
+                let mut resp = (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Write credit window full; retry shortly",
+                )
+                    .into_response();
+                resp.headers_mut()
+                    .insert(RETRY_AFTER, HeaderValue::from_static("1"));
+                resp
+            }
+            mpsc::error::TrySendError::Closed(_) => {
+                (StatusCode::CONFLICT, "Upload writer closed").into_response()
+            }
+        };
+    }
+
     let mut newly_added = false;
-    let verified_count = {
+    let (verified_count, resume_to_save) = {
         let mut vb = verified_blocks.lock().expect("verified lock");
         let mut bh = block_hashes.lock().expect("hash lock");
         if !vb[block_index as usize] {
@@ -1341,8 +1641,17 @@ async fn handle_upload(
         }
         bh[block_index as usize] = Some(hash_hex.clone());
         let count = vb.iter().filter(|v| **v).count() as u32;
-        if count.is_multiple_of(8) || count == sess.total_blocks {
-            let rec = TurboResumeRecord {
+        let now = now_ms();
+        let prev_save = last_resume_save_ms.load(Ordering::Relaxed);
+        let should_save = (count == sess.total_blocks)
+            || (count.is_multiple_of(RESUME_SAVE_BLOCK_INTERVAL)
+                && now.saturating_sub(prev_save) >= RESUME_SAVE_MIN_INTERVAL_MS);
+        let rec = if should_save
+            && last_resume_save_ms
+                .compare_exchange(prev_save, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            Some(TurboResumeRecord {
                 fingerprint_key: sess.fingerprint_key.clone(),
                 root_name: sess.root_name.clone(),
                 is_folder: sess.is_folder,
@@ -1352,11 +1661,19 @@ async fn handle_upload(
                 verified_blocks: vb.clone(),
                 block_hashes: bh.clone(),
                 temp_paths: Vec::new(),
-            };
-            let _ = mgr.state_store.save_resume(&rec);
-        }
-        count
+            })
+        } else {
+            None
+        };
+        (count, rec)
     };
+
+    if let Some(rec) = resume_to_save {
+        let store = Arc::clone(&mgr.state_store);
+        tokio::task::spawn_blocking(move || {
+            let _ = store.save_resume(&rec);
+        });
+    }
 
     let total_rx = if newly_added {
         bytes_received.fetch_add(slot.byte_len as u64, Ordering::AcqRel) + slot.byte_len as u64
@@ -1371,10 +1688,10 @@ async fn handle_upload(
     } else {
         save_root.display().to_string()
     };
-    emit_lan_progress_if_due(&mgr.events_tx, &sess, total_rx, 4, Some(save_path_str));
+    emit_lan_progress_if_due(&mgr.events_tx, &sess, total_rx, 6, Some(save_path_str));
 
-    let credits_left = MAX_INFLIGHT_BLOCK_WRITES
-        .saturating_sub(inflight_writes.load(Ordering::Acquire).saturating_sub(1));
+    let credits_left =
+        MAX_INFLIGHT_BLOCK_WRITES.saturating_sub(inflight_writes.load(Ordering::Acquire));
 
     Json(serde_json::json!({
         "ok": true,
@@ -1424,8 +1741,32 @@ async fn handle_finalize(
             files,
             verified_blocks,
             block_hashes,
+            inflight_writes,
+            drain_notify,
+            write_tx,
+            writer_task,
+            write_error,
             ..
         } => {
+            // Drain all queued background block writes before verifying & flushing to disk
+            loop {
+                let notified = drain_notify.notified();
+                tokio::pin!(notified);
+                if inflight_writes.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                notified.await;
+            }
+
+            if let Some(err) = write_error.lock().expect("write_error lock").clone() {
+                mgr.sessions.remove(&transfer_id);
+                let _ = mgr.events_tx.send(TurboEvent::TransferFailed {
+                    transfer_id,
+                    message: err.clone(),
+                });
+                return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
+            }
+
             let (missing, root_hash_hex) = {
                 let vb = verified_blocks.lock().expect("verified lock");
                 let bh = block_hashes.lock().expect("hash lock");
@@ -1476,6 +1817,10 @@ async fn handle_finalize(
                     expected.trim().to_ascii_lowercase().as_bytes(),
                 )
             {
+                *write_tx.lock().expect("write_tx lock") = None;
+                if let Some(handle) = writer_task.lock().await.take() {
+                    let _ = handle.await;
+                }
                 mgr.sessions.remove(&transfer_id);
                 let _ = mgr.events_tx.send(TurboEvent::TransferFailed {
                     transfer_id,
@@ -1484,16 +1829,32 @@ async fn handle_finalize(
                 return (StatusCode::UNPROCESSABLE_ENTITY, "Root BLAKE3 mismatch").into_response();
             }
 
-            // Flush files cleanly on blocking thread
+            // Close the session writer channel, await writer task exit, and flush all files cleanly
+            *write_tx.lock().expect("write_tx lock") = None;
+            if let Some(handle) = writer_task.lock().await.take() {
+                let _ = handle.await;
+            }
+            if let Some(err) = write_error.lock().expect("write_error lock").clone() {
+                mgr.sessions.remove(&transfer_id);
+                let _ = mgr.events_tx.send(TurboEvent::TransferFailed {
+                    transfer_id,
+                    message: err.clone(),
+                });
+                return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
+            }
+
             let file_list = files.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let flush_res = tokio::task::spawn_blocking(move || -> Result<()> {
                 for f in file_list {
-                    if let Ok(guard) = f.lock() {
-                        let _ = guard.sync_all();
-                    }
+                    f.sync_all()?;
                 }
+                Ok(())
             })
             .await;
+            if let Ok(Err(err)) = flush_res {
+                mgr.sessions.remove(&transfer_id);
+                return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
+            }
 
             mgr.state_store.delete_resume(&sess.fingerprint_key);
             mgr.sessions.remove(&transfer_id);
@@ -1619,7 +1980,18 @@ async fn handle_cancel(
     if let Err(err) = authorize_session(&mgr, transfer_id, &headers) {
         return err;
     }
-    if mgr.sessions.remove(&transfer_id).is_some() {
+    if let Some((_, sess)) = mgr.sessions.remove(&transfer_id) {
+        if let SessionPayload::Receive {
+            write_tx,
+            writer_task,
+            ..
+        } = &sess.payload
+        {
+            *write_tx.lock().expect("write_tx lock") = None;
+            if let Some(handle) = writer_task.lock().await.take() {
+                let _ = handle.await;
+            }
+        }
         let _ = mgr.events_tx.send(TurboEvent::TransferFailed {
             transfer_id,
             message: "One-Sided Turbo transfer canceled.".into(),

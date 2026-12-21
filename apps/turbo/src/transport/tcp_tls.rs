@@ -20,15 +20,14 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 const ALPN_TCP_TURBO: &[u8] = b"se-turbo-tcp-1";
 const STREAM_PREFACE_MAGIC: &[u8; 4] = b"SET1";
-const SOCKET_BUF_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const SOCKET_BUF_BYTES: usize = 8 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
-fn set_best_effort_congestion(sock: &Socket) {
-    use std::os::fd::AsRawFd;
+fn set_best_effort_congestion_fd(fd: std::os::fd::RawFd) {
     let algo = b"bbr\0";
     let _ = unsafe {
         libc::setsockopt(
-            sock.as_raw_fd(),
+            fd,
             libc::IPPROTO_TCP,
             libc::TCP_CONGESTION,
             algo.as_ptr().cast(),
@@ -37,14 +36,32 @@ fn set_best_effort_congestion(sock: &Socket) {
     };
 }
 
+#[cfg(target_os = "linux")]
+fn set_best_effort_congestion(sock: &Socket) {
+    use std::os::fd::AsRawFd;
+    set_best_effort_congestion_fd(sock.as_raw_fd());
+}
+
 #[cfg(not(target_os = "linux"))]
 fn set_best_effort_congestion(_sock: &Socket) {}
 
-fn tune_socket(sock: &Socket) {
+pub(crate) fn tune_socket(sock: &Socket) {
     let _ = sock.set_nodelay(true);
     let _ = sock.set_send_buffer_size(SOCKET_BUF_BYTES);
     let _ = sock.set_recv_buffer_size(SOCKET_BUF_BYTES);
     set_best_effort_congestion(sock);
+}
+
+pub(crate) fn tune_tcp_stream(stream: &TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let sock_ref = socket2::SockRef::from(stream);
+    let _ = sock_ref.set_send_buffer_size(SOCKET_BUF_BYTES);
+    let _ = sock_ref.set_recv_buffer_size(SOCKET_BUF_BYTES);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        set_best_effort_congestion_fd(sock_ref.as_raw_fd());
+    }
 }
 
 struct PartialSession {

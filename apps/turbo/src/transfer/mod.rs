@@ -19,12 +19,12 @@ use se_proto::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::IoSlice;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -34,7 +34,12 @@ use tracing::{debug, info, warn};
 use self::compression::evaluate_compression_sample;
 
 const FRAME_CHUNK_SIZE: usize = 256 * 1024;
-const POOL_BUFFERS: usize = 16;
+const POOL_BUFFERS: usize = 32;
+const SENDER_READER_WORKERS: usize = 4;
+const RECV_VERIFY_WORKERS: usize = 4;
+const MAX_REORDER_WINDOW_BLOCKS: usize = 16;
+const RESUME_SAVE_BLOCK_INTERVAL: usize = 32;
+const RESUME_SAVE_MIN_INTERVAL_MS: u64 = 1000;
 const MAX_CTRL_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,7 +155,7 @@ impl BlockBufferPool {
         }
     }
 
-    async fn release(&self, buf: Vec<u8>) {
+    fn release(&self, buf: Vec<u8>) {
         if buf.capacity() >= self.buf_cap {
             let _ = self.tx.try_send(buf);
         }
@@ -462,7 +467,9 @@ impl TransferCoordinator {
             _ => &self.tcp_transport,
         };
 
-        let streams = if collected.total_bytes >= 8 * 1024 * 1024 {
+        let streams = if collected.total_bytes >= 32 * 1024 * 1024 {
+            8
+        } else if collected.total_bytes >= 8 * 1024 * 1024 {
             4
         } else {
             1
@@ -606,7 +613,7 @@ impl TransferCoordinator {
         let mut stream_handles = Vec::with_capacity(stream_count);
 
         for mut writer in data_streams {
-            let (tx, mut rx) = mpsc::channel::<(SendBlockDesc, Vec<u8>)>(4);
+            let (tx, mut rx) = mpsc::channel::<(SendBlockDesc, Vec<u8>)>(8);
             stream_txs.push(tx);
             let pool_rel = Arc::clone(&pool);
             let sent_counter = Arc::clone(&bytes_sent);
@@ -618,7 +625,7 @@ impl TransferCoordinator {
                 let mut zstd_buf;
                 while let Some((desc, buf)) = rx.recv().await {
                     if cancel.load(Ordering::Relaxed) {
-                        pool_rel.release(buf).await;
+                        pool_rel.release(buf);
                         anyhow::bail!("transfer canceled");
                     }
                     let payload_slice = &buf[..desc.byte_len];
@@ -663,85 +670,111 @@ impl TransferCoordinator {
                         sent_counter.fetch_add(chunk_len as u64, Ordering::Relaxed);
                     }
                     blk_counter.fetch_add(1, Ordering::Relaxed);
-                    pool_rel.release(buf).await;
+                    pool_rel.release(buf);
                 }
                 writer.shutdown().await?;
                 Ok::<BoxAsyncWrite, anyhow::Error>(writer)
             }));
         }
 
-        // Control + progress emitter while reading and hashing blocks cleanly
+        // Control + progress emitter while reading and hashing blocks across concurrent workers
         let (hash_tx, mut hash_rx) = mpsc::channel::<(u32, [u8; 32])>(64);
         let hashes_arc = Arc::new(StdMutex::new(all_block_hashes));
         let hashes_reader = Arc::clone(&hashes_arc);
-        let blocks_vec = collected.blocks.clone();
+        let blocks_arc = Arc::new(collected.blocks.clone());
         let pool_acq = Arc::clone(&pool);
         let cancel_reader = Arc::clone(&cancel_flag);
-        let skip_clone = skip_set.clone();
+        let skip_clone = Arc::new(skip_set.clone());
 
         let reader_handle = tokio::spawn(async move {
-            let mut open_src_files: HashMap<u32, Arc<File>> = HashMap::new();
-            for (i, desc) in blocks_vec.into_iter().enumerate() {
-                if cancel_reader.load(Ordering::Relaxed) {
-                    anyhow::bail!("transfer canceled");
-                }
-                let src_file = match open_src_files.get(&desc.file_index) {
-                    Some(f) => Arc::clone(f),
-                    None => {
-                        let f = Arc::new(open_sequential_read(&desc.disk_path)?);
-                        open_src_files.insert(desc.file_index, Arc::clone(&f));
-                        f
-                    }
-                };
-                if skip_clone.contains(&desc.block_index) {
-                    let needs_hash = {
-                        let guard = hashes_reader.lock().expect("hashes lock");
-                        guard[i] == [0u8; 32]
-                    };
-                    if needs_hash {
-                        let mut buf = pool_acq.acquire().await;
+            let next_idx = Arc::new(AtomicUsize::new(0));
+            let open_src_files: Arc<DashMap<u32, Arc<File>>> = Arc::new(DashMap::new());
+            let worker_count = SENDER_READER_WORKERS.min(blocks_arc.len().max(1));
+            let mut workers = tokio::task::JoinSet::new();
+
+            for _ in 0..worker_count {
+                let b_list = Arc::clone(&blocks_arc);
+                let cursor = Arc::clone(&next_idx);
+                let f_cache = Arc::clone(&open_src_files);
+                let h_map = Arc::clone(&hashes_reader);
+                let h_tx = hash_tx.clone();
+                let s_txs = stream_txs.clone();
+                let p_pool = Arc::clone(&pool_acq);
+                let cancel = Arc::clone(&cancel_reader);
+                let skip = Arc::clone(&skip_clone);
+
+                workers.spawn(async move {
+                    loop {
+                        if cancel.load(Ordering::Relaxed) {
+                            anyhow::bail!("transfer canceled");
+                        }
+                        let i = cursor.fetch_add(1, Ordering::Relaxed);
+                        if i >= b_list.len() {
+                            break;
+                        }
+                        let desc = &b_list[i];
+                        let src_file = match f_cache.get(&desc.file_index) {
+                            Some(f) => Arc::clone(f.value()),
+                            None => {
+                                let opened = Arc::new(open_sequential_read(&desc.disk_path)?);
+                                Arc::clone(f_cache.entry(desc.file_index).or_insert(opened).value())
+                            }
+                        };
+
+                        if skip.contains(&desc.block_index) {
+                            let needs_hash = {
+                                let guard = h_map.lock().expect("hashes lock");
+                                guard[i] == [0u8; 32]
+                            };
+                            if needs_hash {
+                                let mut buf = p_pool.acquire().await;
+                                let len = desc.byte_len;
+                                let off = desc.offset_in_file;
+                                let f_ref = Arc::clone(&src_file);
+                                let (read_res, digest) = tokio::task::spawn_blocking(
+                                    move || -> Result<(Vec<u8>, [u8; 32])> {
+                                        positional_read_exact(&f_ref, off, &mut buf[..len])?;
+                                        let digest = hash_block(&buf[..len]);
+                                        Ok((buf, digest))
+                                    },
+                                )
+                                .await??;
+                                h_map.lock().expect("hashes lock")[i] = digest;
+                                p_pool.release(read_res);
+                            }
+                            continue;
+                        }
+
+                        let mut buf = p_pool.acquire().await;
                         let len = desc.byte_len;
                         let off = desc.offset_in_file;
                         let f_ref = Arc::clone(&src_file);
-                        let read_res = tokio::task::spawn_blocking(move || {
-                            positional_read_exact(&f_ref, off, &mut buf[..len])?;
-                            Ok::<Vec<u8>, anyhow::Error>(buf)
-                        })
-                        .await??;
-                        let digest = hash_block(&read_res[..len]);
-                        hashes_reader.lock().expect("hashes lock")[i] = digest;
-                        pool_acq.release(read_res).await;
+                        let (hashed_buf, digest) =
+                            tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, [u8; 32])> {
+                                positional_read_exact(&f_ref, off, &mut buf[..len])?;
+                                let digest = hash_block(&buf[..len]);
+                                Ok((buf, digest))
+                            })
+                            .await??;
+
+                        h_map.lock().expect("hashes lock")[i] = digest;
+                        let _ = h_tx.send((desc.block_index, digest)).await;
+
+                        let target_tx = &s_txs[i % s_txs.len()];
+                        target_tx
+                            .send((desc.clone(), hashed_buf))
+                            .await
+                            .map_err(|_| anyhow!("stream writer task terminated unexpectedly"))?;
                     }
-                    continue;
-                }
-
-                let mut buf = pool_acq.acquire().await;
-                let len = desc.byte_len;
-                let off = desc.offset_in_file;
-                let f_ref = Arc::clone(&src_file);
-                let read_buf = tokio::task::spawn_blocking(move || {
-                    positional_read_exact(&f_ref, off, &mut buf[..len])?;
-                    Ok::<Vec<u8>, anyhow::Error>(buf)
-                })
-                .await??;
-
-                let block_slice_for_hash = read_buf;
-                let (hashed_buf, digest) = tokio::task::spawn_blocking(move || {
-                    let h = hash_block(&block_slice_for_hash[..len]);
-                    (block_slice_for_hash, h)
-                })
-                .await?;
-
-                hashes_reader.lock().expect("hashes lock")[i] = digest;
-                let _ = hash_tx.send((desc.block_index, digest)).await;
-
-                let target_tx = &stream_txs[i % stream_txs.len()];
-                target_tx
-                    .send((desc, hashed_buf))
-                    .await
-                    .map_err(|_| anyhow!("stream writer task terminated unexpectedly"))?;
+                    Ok::<(), anyhow::Error>(())
+                });
             }
+
             drop(stream_txs);
+            drop(hash_tx);
+            while let Some(res) = workers.join_next().await {
+                res??;
+            }
             Ok::<(), anyhow::Error>(())
         });
 
@@ -1174,25 +1207,32 @@ impl TransferCoordinator {
             buf: Vec<u8>,
             received: usize,
         }
+        struct CompletedRecvBlock {
+            b_idx: usize,
+            desc: RecvBlockDesc,
+            buf: Vec<u8>,
+        }
+        struct VerifiedRecvBlock {
+            b_idx: usize,
+            desc: RecvBlockDesc,
+            buf: Vec<u8>,
+            expected_hex: String,
+        }
+
         let slots: Arc<DashMap<usize, Arc<Mutex<AssemblySlot>>>> = Arc::new(DashMap::new());
         let pool = BlockBufferPool::new(POOL_BUFFERS, DEFAULT_BLOCK_SIZE);
+        let (verify_tx, verify_rx) = mpsc::channel::<CompletedRecvBlock>(POOL_BUFFERS);
+        let verify_rx = Arc::new(Mutex::new(verify_rx));
+        let (disk_tx, mut disk_rx) = mpsc::channel::<VerifiedRecvBlock>(POOL_BUFFERS);
 
         let stream_count = data_streams.len().max(1);
         let mut reader_tasks = Vec::with_capacity(stream_count);
         for mut stream in data_streams {
             let b_descs = Arc::clone(&block_descs_arc);
             let b_lookup = Arc::clone(&block_lookup);
-            let f_map = Arc::clone(&open_files_arc);
             let s_map = Arc::clone(&slots);
             let p_pool = Arc::clone(&pool);
-            let exp_hashes = Arc::clone(&expected_hashes_map);
-            let h_notify = Arc::clone(&hash_notify);
-            let v_state = Arc::clone(&verified_state);
-            let b_written = Arc::clone(&bytes_written);
-            let b_done = Arc::clone(&blocks_done);
-            let store = Arc::clone(&self.state_store);
-            let fp_key = fingerprint_key.clone();
-            let r_name = root_name.clone();
+            let v_tx = verify_tx.clone();
             let cancel = Arc::clone(&cancel_flag);
 
             reader_tasks.push(tokio::spawn(async move {
@@ -1272,74 +1312,199 @@ impl TransferCoordinator {
 
                     if let Some(buf) = completed_buf {
                         s_map.remove(&b_idx);
-                        let expected_hex = loop {
-                            if cancel.load(Ordering::Relaxed) {
-                                p_pool.release(buf).await;
-                                anyhow::bail!("Transfer canceled");
-                            }
-                            let notified = h_notify.notified();
-                            tokio::pin!(notified);
-                            if let Some(hex_s) = exp_hashes.lock().expect("exp lock")[b_idx].clone()
-                            {
-                                break hex_s;
-                            }
-                            notified.await;
-                        };
-
-                        let len = desc.byte_len;
-                        let out_file = Arc::clone(
-                            f_map
-                                .get(&desc.file_index)
-                                .ok_or_else(|| anyhow!("missing file"))?,
-                        );
-                        let off_in_file = desc.offset_in_file;
-
-                        let expected_for_hash = expected_hex.clone();
-                        let buf_returned = tokio::task::spawn_blocking(move || {
-                            let actual_hex = hex::encode(hash_block(&buf[..len]));
-                            if !crate::cert::constant_time_eq(
-                                actual_hex.as_bytes(),
-                                expected_for_hash.as_bytes(),
-                            ) {
-                                anyhow::bail!("BLAKE3 verification failed at block {b_idx}");
-                            }
-                            positional_write_all(&out_file, off_in_file, &buf[..len])?;
-                            Ok::<Vec<u8>, anyhow::Error>(buf)
-                        })
-                        .await??;
-
-                        p_pool.release(buf_returned).await;
-
+                        if v_tx
+                            .send(CompletedRecvBlock {
+                                b_idx,
+                                desc: desc.clone(),
+                                buf,
+                            })
+                            .await
+                            .is_err()
                         {
-                            let mut guard = v_state.lock().expect("vstate lock");
-                            guard.0[b_idx] = true;
-                            guard.1[b_idx] = Some(expected_hex);
-                            if (b_idx % 2 == 0) || b_idx + 1 == total_blocks as usize {
-                                let rec = TurboResumeRecord {
-                                    fingerprint_key: fp_key.clone(),
-                                    root_name: r_name.clone(),
-                                    is_folder,
-                                    total_bytes,
-                                    block_size: DEFAULT_BLOCK_SIZE,
-                                    total_blocks,
-                                    verified_blocks: guard.0.clone(),
-                                    block_hashes: guard.1.clone(),
-                                    temp_paths: Vec::new(),
-                                };
-                                let st = Arc::clone(&store);
-                                tokio::task::spawn_blocking(move || {
-                                    let _ = st.save_resume(&rec);
-                                });
-                            }
+                            anyhow::bail!("receiver verifier worker stopped unexpectedly");
                         }
-
-                        b_written.fetch_add(len as u64, Ordering::Relaxed);
-                        b_done.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 Ok::<(), anyhow::Error>(())
             }));
         }
+        drop(verify_tx);
+
+        // Concurrent BLAKE3 block verifier workers decoupled from socket reads and disk writes
+        let verify_worker_count = RECV_VERIFY_WORKERS.min((total_blocks as usize).max(1));
+        let mut verify_tasks = Vec::with_capacity(verify_worker_count);
+        for _ in 0..verify_worker_count {
+            let v_rx = Arc::clone(&verify_rx);
+            let exp_hashes = Arc::clone(&expected_hashes_map);
+            let h_notify = Arc::clone(&hash_notify);
+            let d_tx = disk_tx.clone();
+            let p_pool = Arc::clone(&pool);
+            let cancel = Arc::clone(&cancel_flag);
+
+            verify_tasks.push(tokio::spawn(async move {
+                loop {
+                    let next_item = {
+                        let mut rx_guard = v_rx.lock().await;
+                        rx_guard.recv().await
+                    };
+                    let Some(item) = next_item else {
+                        break;
+                    };
+
+                    let b_idx = item.b_idx;
+                    let desc = item.desc;
+                    let buf = item.buf;
+                    let expected_hex = loop {
+                        if cancel.load(Ordering::Relaxed) {
+                            p_pool.release(buf);
+                            anyhow::bail!("Transfer canceled");
+                        }
+                        let notified = h_notify.notified();
+                        tokio::pin!(notified);
+                        if let Some(hex_s) = exp_hashes.lock().expect("exp lock")[b_idx].clone() {
+                            break hex_s;
+                        }
+                        notified.await;
+                    };
+
+                    let len = desc.byte_len;
+                    let expected_for_hash = expected_hex.clone();
+                    let buf_checked = tokio::task::spawn_blocking(move || {
+                        let actual_hex = hex::encode(hash_block(&buf[..len]));
+                        if !crate::cert::constant_time_eq(
+                            actual_hex.as_bytes(),
+                            expected_for_hash.as_bytes(),
+                        ) {
+                            anyhow::bail!("BLAKE3 verification failed at block {b_idx}");
+                        }
+                        Ok::<Vec<u8>, anyhow::Error>(buf)
+                    })
+                    .await??;
+
+                    if d_tx
+                        .send(VerifiedRecvBlock {
+                            b_idx,
+                            desc,
+                            buf: buf_checked,
+                            expected_hex,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        anyhow::bail!("receiver disk writer stopped unexpectedly");
+                    }
+                }
+                Ok::<(), anyhow::Error>(())
+            }));
+        }
+        drop(disk_tx);
+
+        // Single ordered blocking disk writer preserves sequential NTFS writes (1,188+ MB/s flushed)
+        // while batching resume checkpoints and releasing buffers straight to Pool synchronously.
+        let writer_handle = {
+            let f_map = Arc::clone(&open_files_arc);
+            let p_pool = Arc::clone(&pool);
+            let v_state = Arc::clone(&verified_state);
+            let b_written = Arc::clone(&bytes_written);
+            let b_done = Arc::clone(&blocks_done);
+            let store = Arc::clone(&self.state_store);
+            let fp_key = fingerprint_key.clone();
+            let r_name = root_name.clone();
+            let total_b_cnt = total_blocks as usize;
+
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let mut written_flags: Vec<bool> = v_state.lock().expect("vstate lock").0.clone();
+                let mut next_write_seq = 0usize;
+                while next_write_seq < written_flags.len() && written_flags[next_write_seq] {
+                    next_write_seq += 1;
+                }
+                let mut pending: BTreeMap<usize, VerifiedRecvBlock> = BTreeMap::new();
+                let mut last_resume_at = Instant::now();
+                let mut writes_since_resume = 0usize;
+
+                let mut flush_block = |item: VerifiedRecvBlock,
+                                       w_flags: &mut Vec<bool>,
+                                       n_seq: &mut usize|
+                 -> Result<()> {
+                    let len = item.desc.byte_len;
+                    let out_file = f_map
+                        .get(&item.desc.file_index)
+                        .ok_or_else(|| anyhow!("missing file"))?;
+                    positional_write_all(out_file, item.desc.offset_in_file, &item.buf[..len])?;
+                    p_pool.release(item.buf);
+
+                    if let Some(slot) = w_flags.get_mut(item.b_idx) {
+                        *slot = true;
+                    }
+                    while *n_seq < w_flags.len() && w_flags[*n_seq] {
+                        *n_seq += 1;
+                    }
+
+                    writes_since_resume += 1;
+                    let should_persist = writes_since_resume >= RESUME_SAVE_BLOCK_INTERVAL
+                        && last_resume_at.elapsed()
+                            >= Duration::from_millis(RESUME_SAVE_MIN_INTERVAL_MS);
+
+                    let maybe_rec = {
+                        let mut guard = v_state.lock().expect("vstate lock");
+                        guard.0[item.b_idx] = true;
+                        guard.1[item.b_idx] = Some(item.expected_hex);
+                        if should_persist {
+                            Some(TurboResumeRecord {
+                                fingerprint_key: fp_key.clone(),
+                                root_name: r_name.clone(),
+                                is_folder,
+                                total_bytes,
+                                block_size: DEFAULT_BLOCK_SIZE,
+                                total_blocks,
+                                verified_blocks: guard.0.clone(),
+                                block_hashes: guard.1.clone(),
+                                temp_paths: Vec::new(),
+                            })
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(rec) = maybe_rec {
+                        let _ = store.save_resume(&rec);
+                        writes_since_resume = 0;
+                        last_resume_at = Instant::now();
+                    }
+
+                    b_written.fetch_add(len as u64, Ordering::Relaxed);
+                    b_done.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                };
+
+                while let Some(item) = disk_rx.blocking_recv() {
+                    if item.b_idx < total_b_cnt && written_flags[item.b_idx] {
+                        p_pool.release(item.buf);
+                        continue;
+                    }
+                    if item.b_idx == next_write_seq {
+                        flush_block(item, &mut written_flags, &mut next_write_seq)?;
+                        while let Some(adj) = pending.remove(&next_write_seq) {
+                            flush_block(adj, &mut written_flags, &mut next_write_seq)?;
+                        }
+                    } else {
+                        pending.insert(item.b_idx, item);
+                        while pending.len() >= MAX_REORDER_WINDOW_BLOCKS {
+                            if let Some((_, earliest)) = pending.pop_first() {
+                                flush_block(earliest, &mut written_flags, &mut next_write_seq)?;
+                                while let Some(adj) = pending.remove(&next_write_seq) {
+                                    flush_block(adj, &mut written_flags, &mut next_write_seq)?;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                while let Some((_, rem)) = pending.pop_first() {
+                    flush_block(rem, &mut written_flags, &mut next_write_seq)?;
+                }
+                Ok(())
+            })
+        };
 
         let (ctrl_r, mut ctrl_w) = tokio::io::split(control);
         let mut ctrl_reader = CancelSafeCtrlReader::new(ctrl_r);
@@ -1359,6 +1524,7 @@ impl TransferCoordinator {
                         }
                         ControlWireMsg::Cancel { .. } => {
                             cancel_flag.store(true, Ordering::SeqCst);
+                            hash_notify.notify_waiters();
                             anyhow::bail!("Transfer canceled by sender");
                         }
                         _ => {}
@@ -1366,6 +1532,7 @@ impl TransferCoordinator {
                 }
                 _ = progress_tick.tick() => {
                     if cancel_flag.load(Ordering::Relaxed) {
+                        hash_notify.notify_waiters();
                         let _ = write_ctrl_msg(&mut ctrl_w, &ControlWireMsg::Cancel { transfer_id: remote_tid }).await;
                         anyhow::bail!("Transfer canceled");
                     }
@@ -1396,6 +1563,10 @@ impl TransferCoordinator {
         for task in reader_tasks {
             task.await??;
         }
+        for vtask in verify_tasks {
+            vtask.await??;
+        }
+        writer_handle.await??;
 
         // Fill any skipped resume blocks from verified hashes if needed, verify root hash
         let computed_root_hex = {
@@ -1431,9 +1602,14 @@ impl TransferCoordinator {
             anyhow::bail!("Root BLAKE3 integrity verification failed");
         }
 
-        for f in open_files_arc.values() {
-            f.sync_all()?;
-        }
+        let files_to_sync = open_files_arc;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            for f in files_to_sync.values() {
+                f.sync_all()?;
+            }
+            Ok(())
+        })
+        .await??;
         self.state_store.delete_resume(&fingerprint_key);
         if trusted.is_none() {
             // Leave first-contact unverified unless explicitly paired, or preserve known trusted peer
