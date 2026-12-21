@@ -3,7 +3,6 @@
   import DeviceIcon from "../../components/shared/DeviceIcon.svelte";
   import InputPill from "../../components/shared/InputPill.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
-  import QrCodeBox from "../../components/shared/QrCodeBox.svelte";
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import ToggleSwitch from "../../components/shared/ToggleSwitch.svelte";
   import { detectCapabilityMatrix } from "$lib/engine/capabilities.js";
@@ -20,13 +19,12 @@
   import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
   import type { RouteName } from "$lib/router.js";
   import type { PeerInfo } from "$lib/proto/index.js";
-  import type { HistoryEntry, SettingsState, SignalConnectionState, ThemeChoice } from "$lib/state/stores.js";
+  import type { HistoryEntry, SettingsState, ThemeChoice } from "$lib/state/stores.js";
 
   interface Props {
     route: RouteName;
     peers: PeerInfo[];
     trustedDevices: TrustedDeviceRecord[];
-    signalState: SignalConnectionState;
     history: HistoryEntry[];
     settings: SettingsState;
     theme: ThemeChoice;
@@ -37,8 +35,6 @@
     onTogglePairedAutoAccept: (deviceId: string, enabled: boolean) => Promise<void>;
     onTogglePeerBlocked: (peer: PeerInfo, blocked: boolean) => Promise<void>;
     onForgetPairedDevice: (deviceId: string) => Promise<void>;
-    onCreateCode: () => void;
-    onJoinCode: (code: string) => void;
     onChangeTheme: (choice: ThemeChoice) => void;
     onUpdateSettings: (patch: Partial<SettingsState>) => void;
     onClearHistory: () => void;
@@ -48,7 +44,6 @@
     route,
     peers,
     trustedDevices,
-    signalState,
     history,
     settings,
     theme,
@@ -59,16 +54,12 @@
     onTogglePairedAutoAccept,
     onTogglePeerBlocked,
     onForgetPairedDevice,
-    onCreateCode,
-    onJoinCode,
     onChangeTheme,
     onUpdateSettings,
     onClearHistory,
   }: Props = $props();
 
   let draftName = $derived(settings.deviceName);
-  let joinCodeInput = $state("");
-  let copiedPairingLink = $state(false);
   let nicknameDrafts = $state<Record<string, string>>({});
   let historySearch = $state("");
   let historyFilter = $state<HistoryFilterKind>("all");
@@ -98,19 +89,6 @@
   });
   const capabilityRows = $derived(detectCapabilityMatrix());
   const platform = detectDesktopPlatform();
-  const roomUrl = $derived(
-    signalState.roomCode ? `${window.location.origin}/j/${signalState.roomCode}` : window.location.origin,
-  );
-
-  async function copyRoomUrl(): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(roomUrl);
-      copiedPairingLink = true;
-      window.setTimeout(() => (copiedPairingLink = false), 2200);
-    } catch {
-      copiedPairingLink = false;
-    }
-  }
 
   async function refreshStorageEstimate(): Promise<void> {
     if (!navigator.storage?.estimate) return;
@@ -171,7 +149,7 @@
       <div>
         <h1 class="mb-page-title">My Devices &amp; Pairing</h1>
         <p class="mb-hero-sub mb-hero-sub-mt8">
-          Pair trusted local devices via QR, 6-digit code, and 4-word SAS confirmation. Auto-accept applies only to verified devices.
+          Nearby Wi&#8209;Fi devices appear automatically. Pair via 4-word SAS on any device below to verify identity, rename it, or turn on Auto-Accept.
         </p>
       </div>
 
@@ -188,64 +166,6 @@
         </span>
       </div>
     </section>
-
-    <div class="mb-room-card mb-room-card-flush surface-card">
-      <div class="mb-room-head">
-        <strong class="se-fs-17 se-fw-600">Pair via Code &amp; QR</strong>
-        <button
-          type="button"
-          class="mb-room-code-btn tabular"
-          data-active={signalState.roomCode ? "true" : "false"}
-          onclick={onCreateCode}
-        >
-          {signalState.roomCode ? `Code: ${signalState.roomCode}` : "Create pairing code"}
-        </button>
-      </div>
-
-      <form
-        class="mb-code-row"
-        onsubmit={(ev) => {
-          ev.preventDefault();
-          onJoinCode(joinCodeInput);
-        }}
-      >
-        <InputPill
-          bind:value={joinCodeInput}
-          placeholder="6-digit pairing code"
-          ariaLabel="Pairing 6-digit code"
-          maxlength={6}
-          inputmode="numeric"
-        />
-        <NeumorphicButton
-          type="submit"
-          variant="primary"
-          disabled={joinCodeInput.replace(/\D/g, "").length !== 6}
-        >
-          Join
-        </NeumorphicButton>
-      </form>
-
-      <div class="mb-qr-split">
-        <div class="mb-qr-info">
-          <strong class="se-fs-14 se-fw-600">Cross-subnet pairing</strong>
-          <p class="se-m-0 se-fs-12 se-ink-2 se-lh-145">
-            Scan with another device camera or share the room link when routers isolate LAN discovery.
-          </p>
-          <div class="mb-qr-actions">
-            <NeumorphicButton variant="secondary" onclick={() => void copyRoomUrl()}>
-              {copiedPairingLink ? "Copied ✓" : "Copy link"}
-            </NeumorphicButton>
-          </div>
-        </div>
-
-        <div class="mb-qr-wrap">
-          <QrCodeBox url={roomUrl} sizePx={110} />
-          <span class="tabular se-fs-11 se-fw-600">
-            {signalState.roomCode ? `Room ${signalState.roomCode}` : "Scan to pair"}
-          </span>
-        </div>
-      </div>
-    </div>
 
     <section aria-labelledby="mb-nearby-devices-heading">
       <div class="mb-section-head">
@@ -269,11 +189,11 @@
             </strong>
           </div>
           <p class="se-m-0 se-ink-2 se-fs-13 se-lh-15">
-            Open ShareEngine on another phone or computer on this Wi&#8209;Fi, or share the pairing code above.
+            Open ShareEngine on another device on this Wi&#8209;Fi. On separate networks or hotspots, use the 6-digit code or QR on Send.
           </p>
           <div>
             <NeumorphicButton variant="secondary" onclick={() => onNavigate("/")}>
-              Open Send Radar
+              Open Send &amp; Room Code
             </NeumorphicButton>
           </div>
         </div>
@@ -795,15 +715,6 @@
             </div>
           {/each}
         </div>
-      </div>
-
-      <div class="mb-settings-links">
-        <a href="/apps" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/apps"); }}>Get Turbo &amp; Extension</a>
-        <a href="/lab" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/lab"); }}>Speed Lab</a>
-        <a href="/how-it-works" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/how-it-works"); }}>How we get the speed</a>
-        <a href="/help" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/help"); }}>Help</a>
-        <a href="/privacy" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/privacy"); }}>Privacy</a>
-        <a href="/terms" class="se-badge" onclick={(e) => { e.preventDefault(); onNavigate("/terms"); }}>Terms</a>
       </div>
     </section>
   </div>

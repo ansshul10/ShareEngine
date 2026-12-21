@@ -4,11 +4,23 @@
   import InputPill from "../../components/shared/InputPill.svelte";
   import NeumorphicButton from "../../components/shared/NeumorphicButton.svelte";
   import QrCodeBox from "../../components/shared/QrCodeBox.svelte";
+  import SpeedometerDial from "../../components/shared/SpeedometerDial.svelte";
   import type { ResumeTransferRecord } from "$lib/engine/resume-store.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
-  import { formatBytes, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import {
+    formatBytes,
+    formatMeasuredSpeed,
+    formatRoomCountdown,
+    formatSixDigitCode,
+    type SpeedUnit,
+  } from "$lib/state/format.js";
   import type { PeerInfo } from "$lib/proto/index.js";
-  import type { ActiveTransferView, SignalConnectionState } from "$lib/state/stores.js";
+  import {
+    clearRoomNotice,
+    expireRoomCodeIfNeeded,
+    type ActiveTransferView,
+    type SignalConnectionState,
+  } from "$lib/state/stores.js";
 
   interface Props {
     peers: PeerInfo[];
@@ -52,6 +64,9 @@
   let broadcastMode = $state(false);
   let selectedPeerIds = $state<string[]>([]);
   let copiedLink = $state(false);
+  let copiedCode = $state(false);
+  let pendingJoinSubmit = $state(false);
+  let roomNowMs = $state(Date.now());
 
   const visiblePeers = $derived.by(() => {
     const map = new Map(trustedDevices.map((d) => [d.deviceId, d]));
@@ -90,6 +105,51 @@
   const roomUrl = $derived(
     signalState.roomCode ? `${window.location.origin}/j/${signalState.roomCode}` : window.location.origin,
   );
+  const roomCountdown = $derived(formatRoomCountdown(signalState.roomCodeExpiresAt, roomNowMs));
+  const joinDigitsCount = $derived(joinInput.replace(/\D/g, "").length);
+
+  $effect(() => {
+    const expiresAt = signalState.roomCodeExpiresAt;
+    if (!expiresAt) return;
+    roomNowMs = Date.now();
+    expireRoomCodeIfNeeded();
+    const timer = window.setInterval(() => {
+      roomNowMs = Date.now();
+      expireRoomCodeIfNeeded();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  });
+
+  $effect(() => {
+    if (pendingJoinSubmit && signalState.roomAction === "idle" && signalState.roomNotice) {
+      if (signalState.roomNotice.kind === "success") {
+        joinInput = "";
+      }
+      pendingJoinSubmit = false;
+    }
+  });
+
+  async function copyRoomCode(): Promise<void> {
+    if (!signalState.roomCode) return;
+    try {
+      await navigator.clipboard.writeText(signalState.roomCode);
+      copiedCode = true;
+      window.setTimeout(() => (copiedCode = false), 2000);
+    } catch {
+      copiedCode = false;
+    }
+  }
+
+  function submitJoinCode(): void {
+    clearRoomNotice();
+    pendingJoinSubmit = true;
+    onJoinCode(joinInput);
+  }
+
+  function handleJoinInput(): void {
+    pendingJoinSubmit = false;
+    clearRoomNotice();
+  }
 
   async function copyRoomUrl(): Promise<void> {
     try {
@@ -108,12 +168,13 @@
       <span class="mb-kicker-dot" aria-hidden="true"></span>
       LAN Direct · P2P
     </span>
-    <svg width="62" height="38" viewBox="0 0 180 110" aria-hidden="true">
-      <path d="M22 96 A 68 68 0 0 1 158 96" fill="none" stroke="rgba(248, 105, 57, 0.22)" stroke-width="12" stroke-linecap="round" />
-      <path d="M36 96 A 54 54 0 0 1 144 96" fill="none" stroke="var(--hairline)" stroke-width="2" stroke-dasharray="4 6" stroke-linecap="round" />
-      <path d="M22 96 A 68 68 0 0 1 128 38" fill="none" stroke="#F86939" stroke-width="12" stroke-linecap="round" />
-      <circle cx="128" cy="38" r="5" fill="#F86939" />
-    </svg>
+    <SpeedometerDial
+      compact
+      speedBytesPerSec={transfer.speedBytesPerSec}
+      best1sBps={transfer.best1sBps}
+      linkEfficiencyPct={transfer.linkEfficiencyPct}
+      speedText={heroSpeed}
+    />
   </div>
 
   <div>
@@ -260,8 +321,12 @@
         <div class="mb-radar-wrap" aria-hidden="true">
           <div class="mb-radar-circle radar-ring"></div>
           <div class="mb-radar-circle-inner"></div>
-          <div class="se-icon-chip">
-            <DeviceIcon kind="mobile" size={20} />
+          <div class="se-radar-core">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.5 9.5a10.6 10.6 0 0 1 15 0" />
+              <path d="M7.9 12.9a5.8 5.8 0 0 1 8.2 0" />
+              <circle cx="12" cy="17" r="1.5" fill="currentColor" stroke="none" />
+            </svg>
           </div>
         </div>
         <span class="se-badge">
@@ -300,9 +365,14 @@
         type="button"
         class="mb-room-code-btn tabular"
         data-active={signalState.roomCode ? "true" : "false"}
+        disabled={signalState.roomAction !== "idle"}
         onclick={onCreateCode}
       >
-        {signalState.roomCode ? `Code: ${signalState.roomCode}` : "Create code"}
+        {signalState.roomAction === "creating"
+          ? "Creating…"
+          : signalState.roomCode
+            ? "New code"
+            : "Create code"}
       </button>
     </div>
 
@@ -310,7 +380,7 @@
       class="mb-code-row"
       onsubmit={(ev) => {
         ev.preventDefault();
-        onJoinCode(joinInput);
+        submitJoinCode();
       }}
     >
       <InputPill
@@ -319,30 +389,87 @@
         ariaLabel="6-digit room code"
         maxlength={6}
         inputmode="numeric"
+        oninput={handleJoinInput}
       />
-      <NeumorphicButton type="submit" variant="primary" disabled={joinInput.replace(/\D/g, "").length !== 6}>
-        Join
+      <NeumorphicButton
+        type="submit"
+        variant="primary"
+        disabled={joinDigitsCount !== 6 || signalState.roomAction !== "idle"}
+      >
+        {signalState.roomAction === "joining" ? "Joining…" : "Join"}
       </NeumorphicButton>
     </form>
 
+    {#if signalState.roomCode}
+      <div class="mb-room-active" aria-live="polite">
+        <div class="mb-room-active-top">
+          <span class="mb-room-active-label">Active code</span>
+          {#if roomCountdown}
+            <span class="mb-room-timer tabular">
+              <span class="se-live-dot" aria-hidden="true"></span>
+              {roomCountdown} left
+            </span>
+          {/if}
+        </div>
+        <div class="mb-room-active-main">
+          <span class="mb-room-code-num tabular">{formatSixDigitCode(signalState.roomCode)}</span>
+          <button type="button" class="mb-room-copy-btn" onclick={() => void copyRoomCode()}>
+            {copiedCode ? "Copied ✓" : "Copy code"}
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    {#if signalState.roomNotice}
+      <div
+        class="se-room-notice"
+        data-kind={signalState.roomNotice.kind}
+        role={signalState.roomNotice.kind === "error" ? "alert" : "status"}
+        aria-live={signalState.roomNotice.kind === "error" ? "assertive" : "polite"}
+      >
+        <span>{signalState.roomNotice.text}</span>
+      </div>
+    {/if}
+
     <div class="mb-qr-split">
       <div class="mb-qr-info">
-        <strong class="se-fs-14 se-fw-600">Scan to join fast</strong>
-        <p class="se-m-0 se-fs-12 se-ink-2 se-lh-145">
-          Open camera on your second device or share a direct link across separate subnets. Codes expire in 5 min.
-        </p>
-        <div class="mb-qr-actions">
-          <NeumorphicButton variant="secondary" onclick={() => void copyRoomUrl()}>
-            {copiedLink ? "Copied ✓" : "Copy link"}
-          </NeumorphicButton>
+        <div class="mb-qr-head">
+          <strong class="se-fs-15 se-fw-600">Scan to join fast</strong>
+          <span class="se-badge tabular">
+            {signalState.roomCode ? `Room ${formatSixDigitCode(signalState.roomCode)}` : "QR Invite"}
+          </span>
         </div>
+        <p class="se-m-0 se-fs-12 se-ink-2 se-lh-145">
+          Point another camera at this code or share the invite link across separate subnets.
+        </p>
       </div>
 
       <div class="mb-qr-wrap">
-        <QrCodeBox url={roomUrl} sizePx={112} />
-        <span class="tabular se-fs-11 se-fw-600">
-          {signalState.roomCode ? `Room ${signalState.roomCode}` : "Scan link"}
+        <QrCodeBox url={roomUrl} sizePx={148} />
+        <span class="mb-qr-tag tabular">
+          <span class="se-live-dot" aria-hidden="true"></span>
+          {signalState.roomCode ? `Room ${formatSixDigitCode(signalState.roomCode)}` : "Direct room link"}
         </span>
+      </div>
+
+      <div class="mb-qr-actions">
+        <NeumorphicButton variant="secondary" onclick={() => void copyRoomUrl()}>
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="9" y="9" width="13" height="13" rx="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+          {copiedLink ? "Invite link copied ✓" : "Copy invite link"}
+        </NeumorphicButton>
       </div>
     </div>
   </div>

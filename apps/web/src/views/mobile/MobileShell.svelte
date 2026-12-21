@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import "../../styles/mobile.css";
   import LogoSvg from "../../components/shared/LogoSvg.svelte";
   import ThemePillToggle from "../../components/shared/ThemePillToggle.svelte";
+  import LiquidGlassDock from "./LiquidGlassDock.svelte";
   import MobileHome from "./MobileHome.svelte";
   import type { CollectedBundle } from "$lib/engine/file-collector.js";
   import type { ProbeStepMeasurement } from "$lib/engine/probe.js";
@@ -120,121 +120,10 @@
   let sheetPeers = $state<PeerInfo[] | null>(null);
   let sheetInitialBundle = $state<CollectedBundle | null>(null);
   let sheetInitialText = $state<string | null>(null);
-  let navTrack = $state<HTMLDivElement | undefined>(undefined);
-  let sliderX = $state(0);
-  let sliderW = $state(0);
-  let sliderReady = $state(false);
-  let isSlidingNav = $state(false);
-  let pointerTracking = false;
-  let dragStartX = 0;
-  let dragStartSliderX = 0;
-  let didSlideNav = false;
-  let activeSlideHref = "";
 
-  const navItems = [
-    { href: "/", label: "Send", icon: "send" },
-    { href: "/devices", label: "Devices", icon: "devices" },
-    { href: "/history", label: "History", icon: "history" },
-    { href: "/settings", label: "Settings", icon: "settings" },
-  ] as const;
-
-  function isTabActive(href: string): boolean {
-    if (href === "/") return route.name === "home" || route.name === "join";
-    return route.path === href;
-  }
-
-  async function syncSliderToActive(): Promise<void> {
-    await tick();
-    if (!navTrack) return;
-    const activeBtn = navTrack.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!activeBtn) {
-      sliderReady = false;
-      return;
-    }
-    sliderW = activeBtn.offsetWidth;
-    if (!isSlidingNav) {
-      sliderX = activeBtn.offsetLeft;
-    }
-    sliderReady = true;
-  }
-
-  $effect(() => {
-    void route.path;
-    void route.name;
-    void syncSliderToActive();
-  });
-
-  $effect(() => {
-    if (!navTrack || typeof ResizeObserver === "undefined") return;
-    const obs = new ResizeObserver(() => {
-      if (!isSlidingNav) void syncSliderToActive();
-    });
-    obs.observe(navTrack);
-    return () => obs.disconnect();
-  });
-
-  function selectTabByClientX(clientX: number): void {
-    if (!navTrack) return;
-    const rect = navTrack.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.max(0, Math.min(0.999, (clientX - rect.left) / rect.width));
-    const idx = Math.floor(ratio * navItems.length);
-    const target = navItems[idx];
-    if (target && target.href !== activeSlideHref) {
-      activeSlideHref = target.href;
-      if (!isTabActive(target.href)) {
-        onNavigate(target.href);
-      }
-    }
-  }
-
-  function onNavPointerDown(ev: PointerEvent): void {
-    if (ev.button !== 0 && ev.pointerType === "mouse") return;
-    if (!navTrack) return;
-    const rect = navTrack.getBoundingClientRect();
-    const relX = ev.clientX - rect.left;
-    const insidePill = sliderReady && relX >= sliderX && relX <= sliderX + sliderW;
-    dragStartX = ev.clientX;
-    dragStartSliderX = insidePill
-      ? sliderX
-      : Math.max(0, Math.min(Math.max(0, rect.width - sliderW), relX - sliderW / 2));
-    pointerTracking = true;
-    isSlidingNav = false;
-    didSlideNav = false;
-    activeSlideHref = route.path;
-  }
-
-  function onNavPointerMove(ev: PointerEvent): void {
-    if (!pointerTracking || !navTrack) return;
-    const dx = ev.clientX - dragStartX;
-    if (!isSlidingNav && Math.abs(dx) > 6) {
-      isSlidingNav = true;
-      didSlideNav = true;
-      if (ev.currentTarget instanceof HTMLElement) {
-        ev.currentTarget.setPointerCapture?.(ev.pointerId);
-      }
-    }
-    if (isSlidingNav) {
-      const maxX = Math.max(0, navTrack.clientWidth - sliderW);
-      sliderX = Math.max(0, Math.min(maxX, dragStartSliderX + dx));
-      selectTabByClientX(ev.clientX);
-    }
-  }
-
-  function onNavPointerEnd(ev: PointerEvent): void {
-    if (!pointerTracking) return;
-    pointerTracking = false;
-    if (didSlideNav && ev.currentTarget instanceof HTMLElement) {
-      if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
-        ev.currentTarget.releasePointerCapture(ev.pointerId);
-      }
-    }
-    isSlidingNav = false;
-    void syncSliderToActive();
-    window.setTimeout(() => {
-      didSlideNav = false;
-    }, 0);
-  }
+  const activeNavPath = $derived(
+    route.name === "home" || route.name === "join" ? "/" : route.path,
+  );
 
   const showTransferCard = $derived(
     transfer.status !== "idle" && !(transfer.direction === "receive" && transfer.status === "offered"),
@@ -313,6 +202,29 @@
     </header>
   </div>
 
+  {#if pwaState.updateAvailable}
+    <div class="mb-inline-toast-wrap">
+      {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
+        <ToastBanner
+          message="Update available"
+          actionLabel="Reload"
+          onAction={onApplySwUpdate}
+        />
+      {/await}
+    </div>
+  {:else if pwaState.canPromptInstall}
+    <div class="mb-inline-toast-wrap">
+      {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
+        <ToastBanner
+          message="Install ShareEngine on this device"
+          actionLabel="Install"
+          onAction={onInstallPwa}
+          onDismiss={onDismissPwaInstall}
+        />
+      {/await}
+    </div>
+  {/if}
+
   <main class="mb-main">
     {#if showTransferCard}
       {#await import("./MobileTransferCard.svelte") then { default: MobileTransferCard }}
@@ -360,7 +272,6 @@
           route={route.name}
           {peers}
           {trustedDevices}
-          {signalState}
           {history}
           {settings}
           {theme}
@@ -376,8 +287,6 @@
           {onTogglePairedAutoAccept}
           {onTogglePeerBlocked}
           {onForgetPairedDevice}
-          {onCreateCode}
-          {onJoinCode}
           {onChangeTheme}
           {onUpdateSettings}
           {onClearHistory}
@@ -439,64 +348,8 @@
     </div>
   </footer>
 
-  <nav class="mb-tabbar" aria-label="Mobile navigation">
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div
-      bind:this={navTrack}
-      class="mb-tabbar-track"
-      data-slider-ready={sliderReady ? "true" : "false"}
-      onpointerdown={onNavPointerDown}
-      onpointermove={onNavPointerMove}
-      onpointerup={onNavPointerEnd}
-      onpointercancel={onNavPointerEnd}
-    >
-      {#if sliderReady}
-        <div
-          class="mb-tab-slider"
-          aria-hidden="true"
-          data-dragging={isSlidingNav ? "true" : "false"}
-          style:transform={`translate3d(${sliderX}px, 0, 0)`}
-          style:width={`${sliderW}px`}
-        ></div>
-      {/if}
-      {#each navItems as item (item.href)}
-        <button
-          type="button"
-          class="mb-tab"
-          aria-label={item.label}
-          aria-current={isTabActive(item.href) ? "page" : undefined}
-          onclick={() => {
-            if (didSlideNav) return;
-            onNavigate(item.href);
-          }}
-        >
-          {#if item.icon === "send"}
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M22 2 11 13" />
-              <path d="m22 2-7 20-4-9-9-4Z" />
-            </svg>
-          {:else if item.icon === "devices"}
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="2" y="3" width="20" height="14" rx="2" />
-              <line x1="8" y1="21" x2="16" y2="21" />
-              <line x1="12" y1="17" x2="12" y2="21" />
-            </svg>
-          {:else if item.icon === "history"}
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" />
-              <polyline points="12 7 12 12 15 15" />
-            </svg>
-          {:else}
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-          {/if}
-          <span class="mb-tab-label" aria-hidden="true">{item.label}</span>
-        </button>
-      {/each}
-    </div>
-  </nav>
+
+  <LiquidGlassDock activePath={activeNavPath} {onNavigate} />
 </div>
 
 {#if sheetPeers && sheetPeers.length > 0}
@@ -548,25 +401,6 @@
       prompt={pairingPrompt}
       onConfirm={onConfirmPairing}
       onReject={onRejectPairing}
-    />
-  {/await}
-{/if}
-
-{#if pwaState.updateAvailable}
-  {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
-    <ToastBanner
-      message="Update available"
-      actionLabel="Reload"
-      onAction={onApplySwUpdate}
-    />
-  {/await}
-{:else if pwaState.canPromptInstall}
-  {#await import("../../components/shared/ToastBanner.svelte") then { default: ToastBanner }}
-    <ToastBanner
-      message="Install ShareEngine on this device"
-      actionLabel="Install"
-      onAction={onInstallPwa}
-      onDismiss={onDismissPwaInstall}
     />
   {/await}
 {/if}
