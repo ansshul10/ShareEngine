@@ -1,6 +1,9 @@
 import "./styles/tokens.css";
 import { mount, type Component } from "svelte";
+import { installChunkRecovery, recoverFromStaleChunk } from "./lib/engine/chunk-recovery.js";
 import App from "./App.svelte";
+
+installChunkRecovery();
 
 async function afterFirstPaint(): Promise<void> {
   await new Promise<void>((resolve) => {
@@ -20,7 +23,13 @@ async function loadInitialShell(isMobile: boolean): Promise<{ default: unknown }
 
 async function bootstrap(): Promise<void> {
   const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 768px)").matches;
-  const [shellMod] = await Promise.all([loadInitialShell(isMobile), afterFirstPaint()]);
+  let shellMod: { default: unknown };
+  try {
+    [shellMod] = await Promise.all([loadInitialShell(isMobile), afterFirstPaint()]);
+  } catch (err) {
+    if (await recoverFromStaleChunk()) return;
+    throw err;
+  }
 
   const target = document.getElementById("app");
   if (target) {

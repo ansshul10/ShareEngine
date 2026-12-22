@@ -1,8 +1,28 @@
 /* ShareEngine Hand-Written Service Worker (Phase 2+) */
 const BUILD_ID = "__SE_BUILD_ID__";
 const SHELL_CACHE = `se-shell-${BUILD_ID}`;
-const ASSET_CACHE = "se-assets-v2";
+const ASSET_CACHE = "se-assets-v3";
 const PRECACHE_URLS = ["/offline.html", "/manifest.webmanifest", "/favicon.svg"];
+
+function isValidAssetResponse(pathname, resp) {
+  if (!resp || !resp.ok) return false;
+  const ct = (resp.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("text/html")) return false;
+  if (
+    (pathname.endsWith(".js") || pathname.endsWith(".mjs")) &&
+    !ct.includes("javascript") &&
+    !ct.includes("ecmascript")
+  ) {
+    return false;
+  }
+  if (pathname.endsWith(".wasm") && !ct.includes("wasm")) {
+    return false;
+  }
+  if (pathname.endsWith(".css") && !ct.includes("css")) {
+    return false;
+  }
+  return true;
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -102,7 +122,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Immutable hashed assets, subsetted fonts, WASM, and icons -> cache-first
+  // Immutable hashed assets, subsetted fonts, WASM, and icons -> MIME-verified cache-first
   if (
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/fonts/") ||
@@ -113,10 +133,25 @@ self.addEventListener("fetch", (event) => {
       (async () => {
         const cache = await caches.open(ASSET_CACHE);
         const cached = await cache.match(req);
-        if (cached) return cached;
+        if (cached && isValidAssetResponse(url.pathname, cached)) {
+          return cached;
+        }
+        if (cached) {
+          await cache.delete(req);
+        }
         const fresh = await fetch(req);
-        if (fresh.ok) {
+        if (isValidAssetResponse(url.pathname, fresh)) {
           void cache.put(req, fresh.clone());
+          return fresh;
+        }
+        const ct = (fresh.headers.get("content-type") || "").toLowerCase();
+        if (ct.includes("text/html")) {
+          // Expired asset hash hit Cloudflare SPA fallback: purge stale shell HTML cache
+          await caches.delete(SHELL_CACHE);
+          return new Response("Expired asset chunk", {
+            status: 404,
+            headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+          });
         }
         return fresh;
       })(),
@@ -124,27 +159,26 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation HTML shell -> stale-while-revalidate with offline explanation fallback
+  // Navigation HTML shell -> network-first so reloads always load latest matching asset hashes,
+  // falling back cleanly to cached shell / offline page only when unreachable.
   if (req.mode === "navigate") {
     event.respondWith(
       (async () => {
         const cache = await caches.open(SHELL_CACHE);
-        const cached = await cache.match("/");
-        const networkPromise = fetch(req)
-          .then((resp) => {
-            if (resp.ok) {
-              void cache.put("/", resp.clone());
+        try {
+          const fresh = await fetch(new Request(req.url, { cache: "no-cache" }));
+          if (fresh && fresh.ok) {
+            const ct = (fresh.headers.get("content-type") || "").toLowerCase();
+            if (ct.includes("text/html")) {
+              void cache.put("/", fresh.clone());
             }
-            return resp;
-          })
-          .catch(() => null);
-
-        if (cached) {
-          void networkPromise;
-          return cached;
+            return fresh;
+          }
+        } catch {
+          // Offline or transient network error -> serve cached shell
         }
-        const net = await networkPromise;
-        if (net) return net;
+        const cached = await cache.match("/");
+        if (cached) return cached;
         const offline = await cache.match("/offline.html");
         return (
           offline ||

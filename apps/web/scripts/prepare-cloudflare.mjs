@@ -75,7 +75,14 @@ if (fs.existsSync(distDir)) {
     .replaceAll("https://*.lan.{{DOMAIN}}:* ", domain ? `https://*.lan.${domain}:* ` : "");
   fs.writeFileSync(path.join(distDir, "_headers"), renderedHeaders, "utf8");
   fs.copyFileSync(path.join(cfDir, "_redirects"), path.join(distDir, "_redirects"));
+  const notFoundHtml = "<!doctype html><meta charset=\"utf-8\"><title>404 Not Found</title>\n";
+  for (const dirName of ["assets", "fonts", "icons"]) {
+    const dirPath = path.join(distDir, dirName);
+    if (fs.existsSync(dirPath)) {
+      fs.writeFileSync(path.join(dirPath, "404.html"), notFoundHtml, "utf8");
+    }
+  }
   console.log(
-    `Prepared Cloudflare dist/_headers (signal CSP: ${signalOrigin}), dist/_redirects, and build manifest ${buildId}`,
+    `Prepared Cloudflare dist/_headers (signal CSP: ${signalOrigin}), dist/_redirects, asset 404 guards, and build manifest ${buildId}`,
   );
 }

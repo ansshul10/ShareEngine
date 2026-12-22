@@ -2,6 +2,7 @@
   import { onMount, type Component } from "svelte";
   import { createRouter, parseRoute, type ParsedRoute } from "$lib/router.js";
   import type { AppSession } from "$lib/engine/app-session.js";
+  import { recoverFromStaleChunk } from "$lib/engine/chunk-recovery.js";
   import type { CollectedBundle } from "$lib/engine/file-collector.js";
   import type { ProbeStepMeasurement } from "$lib/engine/probe.js";
   import type { PwaState } from "$lib/engine/pwa.js";
@@ -121,20 +122,30 @@
   }
 
   async function loadShell(isMobile: boolean): Promise<void> {
-    if (isMobile) {
-      const mod = await import("./views/mobile/MobileShell.svelte");
-      ActiveShell = mod.default as unknown as Component<ShellProps>;
-    } else {
-      const mod = await import("./views/desktop/DesktopShell.svelte");
-      ActiveShell = mod.default as unknown as Component<ShellProps>;
+    try {
+      if (isMobile) {
+        const mod = await import("./views/mobile/MobileShell.svelte");
+        ActiveShell = mod.default as unknown as Component<ShellProps>;
+      } else {
+        const mod = await import("./views/desktop/DesktopShell.svelte");
+        ActiveShell = mod.default as unknown as Component<ShellProps>;
+      }
+    } catch (err) {
+      if (await recoverFromStaleChunk()) return;
+      throw err;
     }
   }
 
   async function ensureSession(): Promise<AppSession> {
     if (session) return session;
-    const mod = await import("$lib/engine/app-session.js");
-    session = await mod.getAppSession();
-    return session;
+    try {
+      const mod = await import("$lib/engine/app-session.js");
+      session = await mod.getAppSession();
+      return session;
+    } catch (err) {
+      await recoverFromStaleChunk();
+      throw err;
+    }
   }
 
   onMount(() => {
