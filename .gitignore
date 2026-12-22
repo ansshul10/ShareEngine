@@ -8,6 +8,7 @@
 **/dist/
 **/.vite/
 *.tsbuildinfo
+*.log
 
 # Build packages
 /dist-packages/
@@ -15,7 +16,13 @@
 # Test & bench temp artifacts
 /playwright-report/
 /test-results/
+/.lighthouseci/
 /e2e/lighthouse-summary.json
+/e2e/screenshots/*
+!/e2e/screenshots/desktop-dark-1440x900.png
+!/e2e/screenshots/desktop-light-1440x900.png
+!/e2e/screenshots/mobile-liquid-dark-390x844.png
+!/e2e/screenshots/mobile-light-390x844.png
 **/*.bench.tmp
 /bench/disk-lab/**/*.bin
 /bench/**/*.pem
@@ -26,7 +33,12 @@
 .env.*
 !.env.example
 
-# OS / Editor
+# OS / Editor / Local agent workspace
 .DS_Store
 Thumbs.db
+.vscode/
+.idea/
+/.agents/
+*.swp
+*.swo
 
