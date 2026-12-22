@@ -13,6 +13,7 @@
     detectDesktopPlatform,
     RELEASES_LATEST_URL,
     REPO_EXTENSION_README_URL,
+    REPO_LICENSE_URL,
     REPO_MOBILE_URL,
   } from "$lib/state/apps-links.js";
   import { filterHistoryRecords, type HistoryFilterKind } from "$lib/engine/history-store.js";
@@ -898,25 +899,25 @@
       <div>
         <h1 class="mb-page-title">Help &amp; Troubleshooting</h1>
         <p class="mb-hero-sub mb-hero-sub-mt8">
-          Fix Wi&#8209;Fi discovery issues, understand slow radio speeds, and recover interrupted transfers safely.
+          Plain answers to connect two devices, fix missing peers on guest Wi&#8209;Fi or hotspots, and understand why speeds vary.
         </p>
       </div>
 
       <div class="mb-stats-grid" aria-label="Quick start checklist">
         <div class="mb-stat-cell">
-          <span class="mb-stat-label">1 · Network</span>
-          <span class="mb-stat-val">Shared Wi&#8209;Fi</span>
+          <span class="mb-stat-label">1 · Wi&#8209;Fi</span>
+          <span class="mb-stat-val">Same Router / Hotspot</span>
         </div>
         <div class="mb-stat-cell">
-          <span class="mb-stat-label">2 · Pairing</span>
-          <span class="mb-stat-val">Auto or Code</span>
+          <span class="mb-stat-label">2 · Find</span>
+          <span class="mb-stat-val">Auto or 6-Digit Code</span>
         </div>
         <div class="mb-stat-cell">
-          <span class="mb-stat-label">3 · Security</span>
-          <span class="mb-stat-val">4-Word SAS</span>
+          <span class="mb-stat-label">3 · Confirm</span>
+          <span class="mb-stat-val">Accept Before Save</span>
         </div>
         <div class="mb-stat-cell">
-          <span class="mb-stat-label">4 · Throughput</span>
+          <span class="mb-stat-label">4 · Best Link</span>
           <span class="mb-stat-val">5 GHz / LAN</span>
         </div>
       </div>
@@ -933,18 +934,18 @@
 
     <section aria-labelledby="mb-help-workflow-heading">
       <div class="mb-section-head">
-        <span class="mb-section-eyebrow">Workflow</span>
-        <h2 id="mb-help-workflow-heading" class="mb-section-title">Three Steps to Transfer</h2>
+        <span class="mb-section-eyebrow">Easy Start</span>
+        <h2 id="mb-help-workflow-heading" class="mb-section-title">How to Send in 3 Steps</h2>
       </div>
 
       <div class="mb-device-list">
         <article class="mb-guide-card surface-card">
           <div class="mb-guide-head">
             <span class="mb-step-chip tabular" aria-hidden="true">01</span>
-            <h3 class="se-m-0 se-fs-16 se-fw-600">Discover or Join with Code</h3>
+            <h3 class="se-m-0 se-fs-16 se-fw-600">Open on Both Devices</h3>
           </div>
           <p class="mb-guide-body">
-            Open ShareEngine on both devices on the same Wi&#8209;Fi. On isolated guest networks, generate a 5-minute <strong>6-digit room code</strong> or scan the QR card on Send.
+            Open ShareEngine on both devices on the same Wi&#8209;Fi. Nearby peers appear automatically. On blocked guest/office Wi&#8209;Fi, use a 5-minute <strong>6-digit room code</strong> or QR scan on Send.
           </p>
         </article>
 
@@ -954,17 +955,17 @@
             <h3 class="se-m-0 se-fs-16 se-fw-600">Pick Files, Folders or Text</h3>
           </div>
           <p class="mb-guide-body">
-            Tap any nearby peer card to open the bottom sheet and pick files, folders, clipboard links, or text. Small files pack into 8 MiB streams automatically.
+            Tap any nearby peer card to send files, folders, clipboard links, or notes. Many tiny files under 1 MiB pack automatically into 8 MiB streams for faster batches.
           </p>
         </article>
 
         <article class="mb-guide-card surface-card">
           <div class="mb-guide-head">
             <span class="mb-step-chip tabular" aria-hidden="true">03</span>
-            <h3 class="se-m-0 se-fs-16 se-fw-600">Verify SAS &amp; Resume Safely</h3>
+            <h3 class="se-m-0 se-fs-16 se-fw-600">Accept &amp; Verify Safety</h3>
           </div>
           <p class="mb-guide-body">
-            Nothing writes before clicking Accept. Every 4 MiB block is <code>BLAKE3</code>-verified before saving, and dropped sessions save a local resume bitmap.
+            Nothing writes until the receiver taps Accept (unless Always-accept is enabled for a paired device). Every 4 MiB block checks <code>BLAKE3</code>, and drops save local resume progress.
           </p>
         </article>
       </div>
@@ -972,36 +973,43 @@
 
     <section aria-labelledby="mb-help-fixes-heading">
       <div class="mb-section-head">
-        <span class="mb-section-eyebrow">Speed Doctor Fixes</span>
-        <h2 id="mb-help-fixes-heading" class="mb-section-title">Common Network Issues</h2>
+        <span class="mb-section-eyebrow">Common Issues &amp; Honest Fixes</span>
+        <h2 id="mb-help-fixes-heading" class="mb-section-title">Troubleshooting &amp; Fixes</h2>
       </div>
 
       <div class="mb-device-list">
         <article class="mb-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-16 se-fw-600">Devices don’t appear within 3 s</h3>
+          <h3 class="se-m-0 se-fs-16 se-fw-600">Devices don’t show up within a few seconds</h3>
           <p class="mb-guide-body">
-            Your Wi&#8209;Fi router or guest SSID likely enables <strong>AP / Client Isolation</strong> or blocks local discovery. Switch both devices to main Wi&#8209;Fi or pair via 6-digit code.
+            Guest Wi&#8209;Fi or routers with <strong>AP / Client Isolation</strong> hide devices from each other. Switch both devices to main Wi&#8209;Fi or connect via a <strong>6-digit code / QR scan</strong>.
           </p>
         </article>
 
         <article class="mb-guide-card surface-card">
           <h3 class="se-m-0 se-fs-16 se-fw-600">“Devices are not on the same local network”</h3>
           <p class="mb-guide-body">
-            Non-host relays are blocked by design. When <strong>Allow STUN</strong> is off, turn off VPNs or mobile hotspots so both peers share direct <code>host / host</code> routes, or turn Allow STUN on in Settings (on by default). Never uses TURN.
+            ShareEngine never uses TURN internet relays. <strong>Allow STUN</strong> defaults to <strong>ON</strong> in Settings so hotspots &amp; NAT hairpinning work (<code>Router NAT path</code>). Turn off any active VPN or check Allow STUN in Settings.
           </p>
         </article>
 
         <article class="mb-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-16 se-fw-600">Mobile speed feels low</h3>
+          <h3 class="se-m-0 se-fs-16 se-fw-600">Why speed is slower than your internet plan</h3>
           <p class="mb-guide-body">
-            Move closer to the router and switch from 2.4 GHz to 5 GHz / 6 GHz. Keep this tab open and the phone screen awake — backgrounding pauses transfers.
+            Files move over local Wi&#8209;Fi radio directly—2.4 GHz Wi&#8209;Fi, walls, or backgrounded tabs cap speed. Move closer on 5 GHz / 6 GHz and keep this tab open on screen while transferring.
           </p>
         </article>
 
         <article class="mb-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-16 se-fw-600">Firefox / Safari saving space</h3>
+          <h3 class="se-m-0 se-fs-16 se-fw-600">Where large files save on Safari &amp; Firefox</h3>
           <p class="mb-guide-body">
-            Mobile Safari and Firefox stage aligned 4 MiB blocks into browser OPFS before triggering download, so keep temporary storage space available for large files.
+            Desktop Chrome/Edge stream straight to a chosen file or folder. Mobile Safari and Firefox buffer 4 MiB chunks in temporary browser OPFS first, then trigger a standard download (multi-file folders bundle into <code>ZIP64</code>), so keep enough free phone storage.
+          </p>
+        </article>
+
+        <article class="mb-guide-card surface-card">
+          <h3 class="se-m-0 se-fs-16 se-fw-600">Transfer stopped halfway</h3>
+          <p class="mb-guide-body">
+            Completed 4 MiB chunks save in local browser storage (<code>se_resume_v1</code>). Reconnect both devices and re-select the same file to continue instead of restarting at 0%.
           </p>
         </article>
       </div>
@@ -1013,14 +1021,14 @@
       <div>
         <span class="mb-hero-kicker">
           <span class="mb-kicker-dot" aria-hidden="true"></span>
-          Engineering &amp; Benchmarks
+          Real Numbers · Zero Guesswork
         </span>
       </div>
 
       <div>
         <h1 class="mb-page-title">How We Get the Speed</h1>
         <p class="mb-hero-sub mb-hero-sub-mt8">
-          Measured from <code>bench/results/</code> ({MEASURED_BENCHMARKS.environmentLabel}). Real Wi&#8209;Fi speed is always measured live per link.
+          Measured from <code>bench/results/</code> ({MEASURED_BENCHMARKS.environmentLabel}). Two-device Wi&#8209;Fi tests: {MEASURED_BENCHMARKS.lanStatusLabel}. Your link speed is always measured live.
         </p>
       </div>
 
@@ -1057,40 +1065,40 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">01</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">Parallel WebRTC PeerConnections</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Parallel Browser WebRTC</h2>
         </div>
         <p class="mb-guide-body">
-          One PeerConnection stalls around <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackSinglePcMbPerS.toFixed(1)} MB/s</span> due to shared SCTP windows. Running 2 parallel connections inside a Web Worker hit <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span> peak (<span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackSustainedMbPerS.toFixed(1)} MB/s</span> sustained) with strict <code>host/host</code> checks.
+          One WebRTC connection stalled at <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackSinglePcMbPerS.toFixed(1)} MB/s</span>; running parallel connections in a Web Worker hit <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span> peak (<span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackSustainedMbPerS.toFixed(1)} MB/s</span> sustained) with dynamic chunks up to 256 KiB and strict local verification.
         </p>
       </article>
 
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">02</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">4 MiB Blocks &amp; Credit Window</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">One-Sided Turbo (Phone ↔ PC)</h2>
         </div>
         <p class="mb-guide-body">
-          In OPFS disk tests, 64 KiB random writes measured <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.opfs64KibOooMbPerS.toFixed(1)} MB/s</span> vs <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span> for aligned 4 MiB blocks (<span class="tabular">{MEASURED_BENCHMARKS.fileSliceBlake34MibMbPerS.toFixed(1)} MB/s</span> read + WASM BLAKE3), bounded by a 64 MiB receiver credit window.
+          Talking directly from a browser to a PC running Turbo over parallel LAN HTTP/HTTPS (4 mobile streams, 32 MiB RAM cap; 6 on desktop) measured <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.oneSidedDownloadMbPerS.toFixed(1)} MB/s</span> down and <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.oneSidedUploadMbPerS.toFixed(1)} MB/s</span> up on loopback. From <code>https://shareengine.pages.dev</code>, cross-device HTTPS needs a trusted LAN TLS cert on the PC or automatically uses WebRTC.
         </p>
       </article>
 
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">03</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">Signaling &amp; Desktop Turbo Agent</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">4 MiB Blocks &amp; Fast Disk Writes</h2>
         </div>
         <p class="mb-guide-body">
-          Rust signaling scales to <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span> concurrent sockets (<span class="tabular">{MEASURED_BENCHMARKS.signalP50ConnectMs.toFixed(1)} ms</span> p50). Desktop <code>shareengine-turbo</code> sustained <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span> framed and <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS.toFixed(1)} MB/s</span> disk+BLAKE3.
+          Small random writes crawl (<span class="tabular">{MEASURED_BENCHMARKS.opfs64KibOooMbPerS.toFixed(1)} MB/s</span> at 64 KiB OPFS vs <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span> at 4 MiB, <span class="tabular">{MEASURED_BENCHMARKS.opfs4MibSeqMbPerS.toFixed(1)} MB/s</span> sequential). WASM SIMD128 <code>BLAKE3</code> hashes reads at <span class="tabular">{MEASURED_BENCHMARKS.fileSliceBlake34MibMbPerS.toFixed(1)} MB/s</span> under a 64 MiB (16-block) memory safety window.
         </p>
       </article>
 
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">04</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">Binary Framing &amp; Physical Links</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Native PC Turbo &amp; Binary Wire</h2>
         </div>
         <p class="mb-guide-body">
-          24-byte little-endian frames (<code>0x53</code> magic) skip JSON overhead over unordered channels with adaptive zstd sampling. Two-device real Wi&#8209;Fi hardware results: <span class="mb-guide-metric">{MEASURED_BENCHMARKS.lanStatusLabel}</span>.
+          Between two computers running Turbo, 4–8 TCP+TLS streams (QUIC fallback) hit <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span> framed and <span class="tabular mb-guide-metric">{MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS.toFixed(1)} MB/s</span> disk+<code>BLAKE3</code>. Web chunks use lean 24-byte frames, adaptive <code>zstd</code> (&lt; 0.80× only), and Rust signaling scaled to <span class="tabular">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span> sockets (<span class="tabular">{MEASURED_BENCHMARKS.signalP50ConnectMs.toFixed(1)} ms</span> p50).
         </p>
       </article>
     </div>
@@ -1101,14 +1109,14 @@
       <div>
         <span class="mb-hero-kicker">
           <span class="mb-kicker-dot" aria-hidden="true"></span>
-          Zero Data Harvesting
+          Built Private by Design
         </span>
       </div>
 
       <div>
         <h1 class="mb-page-title">Privacy Policy</h1>
         <p class="mb-hero-sub mb-hero-sub-mt8">
-          No accounts, no tracking cookies, and zero file storage on any server. Transfers flow directly across your LAN.
+          We cannot see or read your files because they move directly between your devices. No accounts, no tracking cookies, and no server file logs.
         </p>
       </div>
 
@@ -1127,7 +1135,7 @@
         </div>
         <div class="mb-stat-cell">
           <span class="mb-stat-label">IP Logs Stored</span>
-          <span class="mb-stat-val">None</span>
+          <span class="mb-stat-val">Never Saved</span>
         </div>
       </div>
     </section>
@@ -1136,40 +1144,40 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">01</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">Direct LAN Path Only</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Files Stay Off All Servers</h2>
         </div>
         <p class="mb-guide-body">
-          Files, folders, and clipboard snippets travel straight peer-to-peer over DTLS or TLS 1.3. ShareEngine enforces strict <code>host / host</code> candidate pairs and includes zero TURN relays.
+          Files, folders, and snippets travel straight between your devices over encrypted WebRTC DTLS, LAN HTTP/HTTPS (One-Sided), or Turbo TLS 1.3. No TURN relay servers are ever used; after connect we verify <code>Verified on your network</code> (<code>host / host</code>) or <code>Router NAT path</code>.
         </p>
       </article>
 
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">02</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">Ephemeral HMAC Room Digests</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">What Signaling &amp; STUN See</h2>
         </div>
         <p class="mb-guide-body">
-          The signaling server hashes IP addresses in memory with <code>HMAC-SHA256</code> strictly to introduce devices on the same Wi&#8209;Fi or 6-digit code room, discarding state when sockets close.
+          The matching server (<code>apps/signal</code> on <code>shareengine.duckdns.org</code> or custom host) hashes IPs in memory with <code>HMAC-SHA256</code> strictly for same-Wi&#8209;Fi matching and wipes state on disconnect. Because <strong>Allow STUN</strong> defaults to ON, browsers ask Google STUN (<code>stun:stun.l.google.com:19302</code>) for NAT port info so hotspots connect; switch it OFF in Settings anytime.
         </p>
       </article>
 
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">03</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">On-Device IndexedDB Keystore</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Local Storage on Your Phone/PC</h2>
         </div>
         <p class="mb-guide-body">
-          Device keys (<code>Ed25519</code> / <code>P-256</code>), paired devices, transfer history, and resume block bitmaps stay locally in IndexedDB and OPFS until you clear them in History or Settings.
+          Your device keypair (<code>shareengine-db</code>), paired devices (<code>se_devices_v1</code>), history logs (<code>se_history_v1</code>), and resume/share data (<code>se_resume_v1</code>, <code>se_share_target_v1</code>) live in IndexedDB, plus UI preferences (<code>se_settings</code>, <code>se_theme</code>, <code>se_completed_transfers</code>) in <code>localStorage</code>. Use Clear history, Clear cache (wipes resume, OPFS &amp; offline cache), or browser site settings to clear them.
         </p>
       </article>
 
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">04</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">Strict Browser Security Policy</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Strict Website &amp; Helper Security</h2>
         </div>
         <p class="mb-guide-body">
-          Enforces <code>COOP/COEP</code>, <code>Referrer-Policy: no-referrer</code>, strict CSP (<code>frame-ancestors 'none'</code>), and zero third-party analytics or ads.
+          Static site files on Cloudflare Pages enforce <code>COOP/COEP</code>, <code>Referrer-Policy: no-referrer</code>, <code>frame-ancestors 'none'</code>, and zero analytics or ad scripts. Signed SDP fingerprints and 4-word SAS stop handshake spoofing.
         </p>
       </article>
     </div>
@@ -1180,34 +1188,43 @@
       <div>
         <span class="mb-hero-kicker">
           <span class="mb-kicker-dot" aria-hidden="true"></span>
-          Usage Guidelines
+          Open Source (Apache-2.0)
         </span>
       </div>
 
       <div>
         <h1 class="mb-page-title">Terms of Use</h1>
         <p class="mb-hero-sub mb-hero-sub-mt8">
-          Provided as-is for local-network transfers. Inspect incoming manifests, verify peers via SAS, and never auto-trust strangers.
+          Open-source software under Apache License 2.0, provided as-is for local transfers. Check who is sending before tapping Accept, and confirm verification before deleting originals.
         </p>
       </div>
 
       <div class="mb-stats-grid" aria-label="Safety summary">
         <div class="mb-stat-cell">
+          <span class="mb-stat-label">License</span>
+          <span class="mb-stat-val">Apache-2.0</span>
+        </div>
+        <div class="mb-stat-cell">
           <span class="mb-stat-label">Incoming Files</span>
-          <span class="mb-stat-val">Consent First</span>
+          <span class="mb-stat-val">Accept First</span>
         </div>
         <div class="mb-stat-cell">
           <span class="mb-stat-label">Filenames</span>
-          <span class="mb-stat-val">Sanitised Paths</span>
+          <span class="mb-stat-val">Auto-Cleaned</span>
         </div>
         <div class="mb-stat-cell">
           <span class="mb-stat-label">Execution</span>
           <span class="mb-stat-val">Never Auto-Run</span>
         </div>
-        <div class="mb-stat-cell">
-          <span class="mb-stat-label">Integrity</span>
-          <span class="mb-stat-val">4 MiB BLAKE3</span>
-        </div>
+      </div>
+
+      <div class="mb-hero-actions">
+        <a href={REPO_LICENSE_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+          Apache-2.0 License
+        </a>
+        <NeumorphicButton variant="secondary" onclick={() => onNavigate("/privacy")}>
+          Privacy Policy
+        </NeumorphicButton>
       </div>
     </section>
 
@@ -1215,40 +1232,40 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">01</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">Lawful LAN Transfers</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Only Share What You’re Allowed To</h2>
         </div>
         <p class="mb-guide-body">
-          Only transfer files, folders, and links you own or have permission to share on networks you control. Do not flood peers or send harmful payloads.
+          Transfer only files, folders, and links you own or have permission to send across Wi&#8209;Fi networks you are authorized to use. Never send malware, spam, or abusive floods.
         </p>
       </article>
 
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">02</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">Peer &amp; SAS Verification</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Verify Senders &amp; 4-Word SAS</h2>
         </div>
         <p class="mb-guide-body">
-          Compare the 4-word Short Authentication String across both devices before pairing or enabling Always-accept, and block unwanted senders from Devices.
+          Unpaired senders show as Unverified. Match the 4-word code across both screens before pairing, enable Always-accept only for devices you personally own, and Block unwanted peers in Devices.
         </p>
       </article>
 
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">03</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">Safe Storage &amp; Links</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Safe Saving &amp; Link Checks</h2>
         </div>
         <p class="mb-guide-body">
-          Filenames strip <code>..</code>, drive prefixes, control characters, and reserved OS names; non-<code>http(s)://</code> URLs stay plain text and received files never auto-open.
+          ShareEngine checks storage quota before accepting, strips unsafe path segments (<code>..</code>, drive letters, reserved OS names, control bytes), never auto-runs saved files, and allows clickable links strictly for <code>http(s)://</code> URLs.
         </p>
       </article>
 
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">04</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">As-Is Provision &amp; Limits</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Apache-2.0 As-Is &amp; Service Limits</h2>
         </div>
         <p class="mb-guide-body">
-          Provided without warranty or SLA. Verify important transfers show <code>BLAKE3 verified</code> before removing original source copies.
+          Provided under Apache-2.0 without uptime warranty. Public matching caps WebSocket messages at 8 KiB, 20 msg/s (64 peers/room, 10 code guesses/min, 5-minute room expiry). Wait for <code>✓ BLAKE3 verified</code> before removing originals.
         </p>
       </article>
     </div>
@@ -1259,14 +1276,14 @@
       <div>
         <span class="mb-hero-kicker">
           <span class="mb-kicker-dot" aria-hidden="true"></span>
-          Apps &amp; Tools
+          Zero-Install Web &amp; Optional Helpers
         </span>
       </div>
 
       <div>
         <h1 class="mb-page-title">Get Apps &amp; Extension</h1>
         <p class="mb-hero-sub mb-hero-sub-mt8">
-          Web Mode runs straight in mobile browsers with zero install. Add the Turbo Desktop Helper or browser extension for even faster workflows.
+          Your phone browser runs Web Mode right now with zero install. Add Turbo on desktop PCs or the browser extension for more speed and shortcuts.
         </p>
       </div>
 
@@ -1292,7 +1309,7 @@
           <h2 class="se-m-0 se-fs-17 se-fw-600">Turbo Desktop App</h2>
         </div>
         <p class="mb-guide-body">
-          Native Rust desktop helper for Windows, macOS, and Linux unlocking multi-stream TCP+TLS / QUIC and One-Sided LAN transfers to phones.
+          Native Rust desktop helper for Windows (<code>.exe</code> / <code>.zip</code>), macOS (<code>.dmg</code>), and Linux (<code>.deb</code> / <code>.AppImage</code>) unlocking Multi-TCP+TLS / QUIC and One-Sided LAN transfers. Community installers are currently unsigned (SmartScreen / Gatekeeper may prompt first run); One-Sided HTTPS from <code>shareengine.pages.dev</code> needs a trusted LAN TLS cert on the PC or seamlessly falls back to WebRTC.
         </p>
         <div class="se-flex se-gap-8 se-wrap">
           <a href={RELEASES_LATEST_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
@@ -1307,7 +1324,7 @@
           <h2 class="se-m-0 se-fs-17 se-fw-600">Browser Extension (“Send to ShareEngine”)</h2>
         </div>
         <p class="mb-guide-body">
-          Right-click links, selected text, or images in Chrome, Edge, or Firefox to beam directly to nearby LAN devices using minimal permissions.
+          Right-click links, selected text, or images in Chrome, Edge, or Firefox using only minimal permissions (<code>activeTab</code>, <code>contextMenus</code>, <code>storage</code>). Shared as release ZIPs (manual unpacked load via setup guide; not yet on browser web stores).
         </p>
         <div class="se-flex se-gap-8 se-wrap">
           <a href={RELEASES_LATEST_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
@@ -1322,10 +1339,10 @@
       <article class="mb-guide-card surface-card">
         <div class="mb-guide-head">
           <span class="mb-step-chip tabular" aria-hidden="true">03</span>
-          <h2 class="se-m-0 se-fs-17 se-fw-600">Mobile App (Coming Soon / Open Source)</h2>
+          <h2 class="se-m-0 se-fs-17 se-fw-600">Mobile App (In Progress · Source Only)</h2>
         </div>
         <p class="mb-guide-body">
-          Native Android (Wi&#8209;Fi Direct) &amp; iOS (Network framework) Tauri 2 shell sharing ShareEngine’s Rust core is open source at <code>apps/mobile</code>. Meanwhile, mobile Safari &amp; Chrome run full Web Mode &amp; One-Sided Turbo directly here.
+          Native Android (Wi&#8209;Fi Direct) &amp; iOS (Network framework) Tauri 2 + Rust scaffold lives open source at <code>apps/mobile</code> (not yet published on Google Play or App Store). Android &amp; iOS browsers already run Web Mode right here with zero install.
         </p>
         <div class="se-flex se-gap-8 se-wrap">
           <a href={REPO_MOBILE_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">

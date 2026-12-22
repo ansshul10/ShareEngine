@@ -2,9 +2,11 @@ export type DesktopPlatformId = "windows" | "macos" | "linux";
 
 export const RELEASES_LATEST_URL = "https://github.com/ansshul10/ShareEngine/releases/latest";
 export const REPO_EXTENSION_README_URL =
-  "https://github.com/ansshul10/ShareEngine/blob/main/README.md#browser-extension-chrome--edge--firefox-mv3";
+  "https://github.com/ansshul10/ShareEngine/blob/main/README.md#3-browser-extension-appsextension";
 export const REPO_MOBILE_URL =
   "https://github.com/ansshul10/ShareEngine/tree/main/apps/mobile";
+export const REPO_LICENSE_URL =
+  "https://github.com/ansshul10/ShareEngine/blob/main/LICENSE";
 export const TURBO_PROTOCOL_START_URL = "shareengine://start";
 
 export function detectDesktopPlatform(

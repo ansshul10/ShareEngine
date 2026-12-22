@@ -12,6 +12,7 @@
     detectDesktopPlatform,
     RELEASES_LATEST_URL,
     REPO_EXTENSION_README_URL,
+    REPO_LICENSE_URL,
     REPO_MOBILE_URL,
     triggerTurboProtocolLaunch,
   } from "$lib/state/apps-links.js";
@@ -733,7 +734,7 @@
           </span>
           <h1 class="dt-page-title">Help &amp; Troubleshooting</h1>
           <p class="dt-hero-sub">
-            Everything needed to discover nearby devices, diagnose Wi&#8209;Fi isolation or slow links, connect the native Turbo helper, and resume interrupted transfers safely.
+            Plain answers to help you connect two devices, fix missing peers on guest Wi&#8209;Fi or hotspots, connect the optional Turbo app, and understand why transfer speeds vary.
           </p>
         </div>
 
@@ -749,20 +750,20 @@
 
       <div class="dt-history-stats" aria-label="Quick start checklist">
         <div class="dt-history-stat-cell">
-          <span class="dt-history-stat-label">Step 1 · Same Network</span>
-          <span class="dt-history-stat-val">Shared Wi&#8209;Fi / LAN</span>
+          <span class="dt-history-stat-label">1 · Wi&#8209;Fi / LAN</span>
+          <span class="dt-history-stat-val">Same Router / Hotspot</span>
         </div>
         <div class="dt-history-stat-cell">
-          <span class="dt-history-stat-label">Step 2 · Discovery</span>
+          <span class="dt-history-stat-label">2 · Find Device</span>
           <span class="dt-history-stat-val">Auto or 6-Digit Code</span>
         </div>
         <div class="dt-history-stat-cell">
-          <span class="dt-history-stat-label">Step 3 · Trust Verify</span>
-          <span class="dt-history-stat-val">4-Word SAS Check</span>
+          <span class="dt-history-stat-label">3 · Confirm First</span>
+          <span class="dt-history-stat-val">Accept Before Save</span>
         </div>
         <div class="dt-history-stat-cell">
-          <span class="dt-history-stat-label">Step 4 · Peak Speed</span>
-          <span class="dt-history-stat-val">5 GHz / Ethernet / Turbo</span>
+          <span class="dt-history-stat-label">4 · Best Link</span>
+          <span class="dt-history-stat-val">5 GHz / Cable / Turbo</span>
         </div>
       </div>
     </section>
@@ -770,8 +771,8 @@
     <section aria-labelledby="quick-start-heading">
       <div class="dt-section-head">
         <div class="dt-section-heading-group">
-          <span class="dt-section-eyebrow">Workflow</span>
-          <h2 id="quick-start-heading" class="dt-section-title">How to Transfer in Three Steps</h2>
+          <span class="dt-section-eyebrow">Easy Start</span>
+          <h2 id="quick-start-heading" class="dt-section-title">How to Send in Three Simple Steps</h2>
         </div>
       </div>
 
@@ -779,30 +780,30 @@
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">01</span>
-            <h3 class="se-m-0 se-fs-18 se-fw-600">Discover or Pair via Code</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Open on Both Devices</h3>
           </div>
           <p class="dt-guide-body">
-            Open ShareEngine on both devices connected to the same Wi&#8209;Fi. Devices appear automatically on the Send screen. On segmented office or guest subnets, generate a 5-minute <strong>6-digit room code</strong> or scan the QR Launchpad.
+            Open ShareEngine on your phone or computer connected to the same Wi&#8209;Fi. Nearby devices usually pop up in seconds. If your network hides them, tap <strong>Create Code</strong> and enter the 5-minute <strong>6-digit code</strong> or scan the <strong>QR code</strong> on Send.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">02</span>
-            <h3 class="se-m-0 se-fs-18 se-fw-600">Drop Files, Folders or Text</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Choose Files, Folders or Text</h3>
           </div>
           <p class="dt-guide-body">
-            Drag and drop files or whole directory trees onto any nearby device card, or click to select <strong>Files / Folder</strong> or <strong>Text / Link</strong>. Small files under 1 MiB are automatically packed into 8 MiB streams to skip per-file handshake delays.
+            Drop files or folders straight onto a device card, or click <strong>Choose Files</strong>, <strong>Send Folder</strong>, or <strong>Send Text / Link</strong>. Many small files under 1 MiB pack automatically into 8 MiB streams so large photo batches stay smooth.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">03</span>
-            <h3 class="se-m-0 se-fs-18 se-fw-600">Verify SAS &amp; Write to Disk</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Accept &amp; Verify Automatically</h3>
           </div>
           <p class="dt-guide-body">
-            Confirm incoming manifests before any byte is saved. Every 4 MiB block is checked with <code>BLAKE3</code> prior to aligned disk writes, and interrupted sessions store a block bitmap in IndexedDB so you can click <strong>Resume</strong> anytime.
+            Nothing writes to the other device until they click <strong>Accept</strong> (or if you paired and turned on <strong>Always accept</strong> for your own device). Every 4 MiB piece is checked with <code>BLAKE3</code>, and dropped transfers save resume progress locally.
           </p>
         </article>
       </div>
@@ -811,51 +812,51 @@
     <section aria-labelledby="help-doctor-heading">
       <div class="dt-section-head">
         <div class="dt-section-heading-group">
-          <span class="dt-section-eyebrow">Speed Doctor Guide</span>
+          <span class="dt-section-eyebrow">Common Problems &amp; Honest Fixes</span>
           <h2 id="help-doctor-heading" class="dt-section-title">Troubleshooting &amp; Fixes</h2>
         </div>
       </div>
 
       <div class="dt-saved-grid">
         <article class="dt-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-17 se-fw-600">Devices don’t appear or connect within 3 seconds</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">No devices appear after opening ShareEngine</h3>
           <p class="dt-guide-body">
-            Your router may enable <strong>AP / Client Isolation</strong> (common on guest Wi&#8209;Fi networks or hotspots) or block multicast <code>*.local</code> discovery. Switch both devices to the main private Wi&#8209;Fi or turn off isolation in router settings.
+            Guest Wi&#8209;Fi, hotel networks, or some routers turn on <strong>AP / Client Isolation</strong>, blocking devices from talking directly even on the same Wi&#8209;Fi. Move both devices to your main home Wi&#8209;Fi, or connect manually using a <strong>6-digit code / QR scan</strong>.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
           <h3 class="se-m-0 se-fs-17 se-fw-600">“These devices are not on the same local network”</h3>
           <p class="dt-guide-body">
-            ShareEngine checks WebRTC stats to enforce direct <code>host / host</code> candidates when <strong>Allow STUN</strong> is off and blocks internet/TURN relays. Turn off VPNs or use <strong>Allow STUN</strong> in Settings (on by default) for mobile hotspots or router NAT hairpinning.
+            ShareEngine never sends files through TURN internet relays. <strong>Allow STUN</strong> stays <strong>ON by default</strong> in Settings so phone hotspots and router NAT hairpinning can connect (shown as <code>Router NAT path</code>). If you switched Allow STUN off or have a <strong>VPN</strong> running, turn off the VPN or re-enable Allow STUN.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-17 se-fw-600">Wi‑Fi speed stays slow or drops with distance</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Why is speed slower than expected?</h3>
           <p class="dt-guide-body">
-            High rates require close-range 5 GHz / 6 GHz (160 MHz) Wi&#8209;Fi or Gigabit Ethernet on at least one device; 2.4 GHz and distant rooms drop link capacity physically. Run <strong>Speed Lab</strong> to separate radio limits from software overhead.
+            Local transfers depend on your physical Wi&#8209;Fi radio, not your internet plan. Older 2.4 GHz Wi&#8209;Fi, walls, distance, or backgrounded phone tabs cap speed. Sit closer on 5 GHz / 6 GHz Wi&#8209;Fi (or plug in Ethernet), keep this tab active, or run <strong>Speed Lab</strong> to check your link.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-17 se-fw-600">Storage backlog or CPU saturation (Efficiency &lt; 70%)</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Turbo app says “unreachable” in Chrome / Edge</h3>
           <p class="dt-guide-body">
-            Saving large transfers directly onto slow USB drives or keeping Chrome backgrounded triggers write/CPU bottlenecks. Keep tabs in the foreground, save to an internal SSD, or connect the native <strong>Turbo</strong> helper app for multi-stream TCP+TLS / QUIC.
+            First check that ShareEngine Turbo is installed and running in your tray (open <strong>Apps &amp; Extension</strong> to download or click Launch Turbo App). Chrome also blocks <code>127.0.0.1</code> unless permitted: click the site-settings icon in the address bar and set <strong>Local Network Access</strong> to <strong>Allow</strong>.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-17 se-fw-600">Browser saving differences (Chrome vs Firefox &amp; Safari)</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Saving large files on Chrome vs Firefox &amp; Safari</h3>
           <p class="dt-guide-body">
-            Chrome and Edge write directly into your chosen file/folder picker target. Browsers without File System Access write aligned 4 MiB blocks into temporary OPFS storage first and then trigger a normal browser download (ensure 2× free space).
+            Chrome and Edge on desktop stream straight into the file or folder you select. Safari and Firefox stage incoming 4 MiB chunks in temporary browser storage (OPFS) before triggering a normal download (folders arrive as a clean <code>ZIP64</code> archive), so keep enough free device storage.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-17 se-fw-600">Chrome blocks connection to Turbo Helper (127.0.0.1)</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Transfer stopped halfway or tab closed</h3>
           <p class="dt-guide-body">
-            Chrome requires explicit <strong>Local Network Access</strong> approval before reaching loopback ports <code>47821–47830</code>. If previously denied, open Site Settings via the address-bar icon, set Local Network Access to <strong>Allow</strong>, and click Connect Turbo again.
+            ShareEngine stores which 4 MiB pieces already finished inside local browser storage (<code>se_resume_v1</code>). Reconnect with the same device and re-pick the same file to resume from saved progress instead of starting at 0%. Keep phone screens awake on big sends.
           </p>
         </article>
       </div>
@@ -868,11 +869,11 @@
         <div>
           <span class="dt-hero-kicker">
             <span class="dt-kicker-dot" aria-hidden="true"></span>
-            Engineering &amp; Benchmarks
+            Real Numbers · Zero Guesswork
           </span>
           <h1 class="dt-page-title">How We Get the Speed</h1>
           <p class="dt-hero-sub">
-            Every number below comes directly from saved benchmark outputs in <code>bench/results/</code> ({MEASURED_BENCHMARKS.environmentLabel}). Real two-device LAN speed is always measured live for your Wi&#8209;Fi or cable.
+            All numbers below were actually measured and saved in <code>bench/results/</code> ({MEASURED_BENCHMARKS.environmentLabel}). Nothing here is guessed—your real Wi&#8209;Fi or cable speed is always measured live.
           </p>
         </div>
 
@@ -884,7 +885,7 @@
             Help &amp; Troubleshooting
           </NeumorphicButton>
           <span class="dt-metric-pill">
-            Two-Device LAN <strong>{MEASURED_BENCHMARKS.lanStatusLabel}</strong>
+            Two-Device Hardware <strong>{MEASURED_BENCHMARKS.lanStatusLabel}</strong>
           </span>
         </div>
       </div>
@@ -920,8 +921,8 @@
     <section aria-labelledby="engine-architecture-heading">
       <div class="dt-section-head">
         <div class="dt-section-heading-group">
-          <span class="dt-section-eyebrow">Verified Measurements</span>
-          <h2 id="engine-architecture-heading" class="dt-section-title">Pipeline Design &amp; Baselines</h2>
+          <span class="dt-section-eyebrow">Three Transfer Engines</span>
+          <h2 id="engine-architecture-heading" class="dt-section-title">Measured Baselines (Loopback Benchmarks)</h2>
         </div>
       </div>
 
@@ -929,40 +930,40 @@
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">01</span>
-            <h3 class="se-m-0 se-fs-18 se-fw-600">Parallel WebRTC PeerConnections</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Web Mode: Multiple Browser Channels</h3>
           </div>
           <p class="dt-guide-body">
-            Browser data channels share one SCTP congestion window per PeerConnection. On loopback, 1 connection peaked at <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackSinglePcMbPerS.toFixed(1)} MB/s</span>, while 2 parallel connections inside a Web Worker reached <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span> (<span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackSustainedMbPerS.toFixed(1)} MB/s</span> sustained) with strict <code>host/host</code> LAN verification.
+            Standard browsers cap one WebRTC data channel because all streams inside it share one congestion window—1 connection measured <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackSinglePcMbPerS.toFixed(1)} MB/s</span>, while opening parallel connections in a background Web Worker reached <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.webrtcLoopbackPeakMbPerS.toFixed(1)} MB/s</span> peak (<span class="tabular">{MEASURED_BENCHMARKS.webrtcLoopbackSustainedMbPerS.toFixed(1)} MB/s</span> sustained) with dynamic chunks up to 256 KiB and strict local candidate verification.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">02</span>
-            <h3 class="se-m-0 se-fs-18 se-fw-600">4 MiB Blocks &amp; Credit Flow Control</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">One-Sided Turbo: Browser ↔ Desktop Helper</h3>
           </div>
           <p class="dt-guide-body">
-            Small out-of-order writes stall storage: in browser OPFS benchmarks, 64 KiB writes measured <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.opfs64KibOooMbPerS.toFixed(1)} MB/s</span> versus <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span> for 4 MiB aligned blocks (<span class="tabular">{MEASURED_BENCHMARKS.fileSliceBlake34MibMbPerS.toFixed(1)} MB/s</span> read + WASM BLAKE3). Receivers grant a 64 MiB (16-block) credit window and enforce 1 MiB / 4 MiB <code>bufferedamountlow</code> watermarks so slow disks never exhaust RAM.
+            When a browser connects to a computer running ShareEngine Turbo over local HTTP/HTTPS (6 streams on desktop, 4 with a 32 MiB memory cap on phones), 256 MiB loopback tests hit <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.oneSidedDownloadMbPerS.toFixed(1)} MB/s</span> download and <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.oneSidedUploadMbPerS.toFixed(1)} MB/s</span> upload. Over HTTPS pages like <code>shareengine.pages.dev</code>, cross-device browsers need a trusted LAN TLS cert on the PC or they automatically fall back to WebRTC.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">03</span>
-            <h3 class="se-m-0 se-fs-18 se-fw-600">Native Rust Turbo Agent</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Native Turbo App: Pure Rust Speed</h3>
           </div>
           <p class="dt-guide-body">
-            <code>shareengine-turbo</code> uses multi-stream TCP+TLS 1.3 (with QUIC fallback), 8 MiB socket buffers, pooled 4 MiB buffers, and parallel <code>rayon</code> BLAKE3. On loopback it sustained <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span> framed stream and <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS.toFixed(1)} MB/s</span> full disk-to-disk verified transfer (raw native lab Multi-TCP+TLS peaked at <span class="tabular">{MEASURED_BENCHMARKS.multiTcpLoopbackRawMbPerS.toFixed(1)} MB/s</span> vs QUIC <span class="tabular">{MEASURED_BENCHMARKS.quicLoopbackRawMbPerS.toFixed(1)} MB/s</span>).
+            Between two PCs running <code>shareengine-turbo</code>, Rust uses 4–8 parallel <code>TCP+TLS 1.3</code> streams (with QUIC fallback—isolated lab Multi-TCP reached <span class="tabular">{MEASURED_BENCHMARKS.multiTcpLoopbackRawMbPerS.toFixed(1)} MB/s</span> vs QUIC <span class="tabular">{MEASURED_BENCHMARKS.quicLoopbackRawMbPerS.toFixed(1)} MB/s</span>), 8 MiB socket buffers, and parallel <code>rayon</code> hashing—hitting <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.turboAgentRawMbPerS.toFixed(1)} MB/s</span> framed and <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS.toFixed(1)} MB/s</span> full disk+<code>BLAKE3</code>+<code>sync_all()</code>.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
           <div class="dt-guide-head">
             <span class="dt-step-chip tabular" aria-hidden="true">04</span>
-            <h3 class="se-m-0 se-fs-18 se-fw-600">LAN Discovery &amp; Speed Doctor</h3>
+            <h3 class="se-m-0 se-fs-18 se-fw-600">Aligned 4 MiB Writes &amp; Fast Hashing</h3>
           </div>
           <p class="dt-guide-body">
-            The Rust signaling server relays only signed SDP/ICE handshakes inside ephemeral HMAC rooms—tested to <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span> concurrent sockets with <span class="tabular">{MEASURED_BENCHMARKS.signalP50ConnectMs.toFixed(1)} ms</span> p50 connect latency—never touching file bytes. Two-device Wi&#8209;Fi and Gigabit Ethernet transfer speeds: <span class="dt-guide-metric">{MEASURED_BENCHMARKS.lanStatusLabel}</span>.
+            Tiny out-of-order disk writes crawl, while big aligned blocks fly: browser OPFS measured <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.opfs64KibOooMbPerS.toFixed(1)} MB/s</span> at 64 KiB versus <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.opfs4MibOooMbPerS.toFixed(1)} MB/s</span> at 4 MiB (<span class="tabular">{MEASURED_BENCHMARKS.opfs4MibSeqMbPerS.toFixed(1)} MB/s</span> sequential), with WebAssembly SIMD128 <code>BLAKE3</code> reading at <span class="tabular">{MEASURED_BENCHMARKS.fileSliceBlake34MibMbPerS.toFixed(1)} MB/s</span> and a 64 MiB (16-block) memory safety window.
           </p>
         </article>
       </div>
@@ -972,36 +973,36 @@
       <div class="dt-section-head">
         <div class="dt-section-heading-group">
           <span class="dt-section-eyebrow">Under the Hood</span>
-          <h2 id="wire-physics-heading" class="dt-section-title">Why Software Is Never the Bottleneck</h2>
+          <h2 id="wire-physics-heading" class="dt-section-title">How Every Piece Works Without Stalling</h2>
         </div>
       </div>
 
       <div class="dt-saved-grid">
         <article class="dt-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-17 se-fw-600">24-Byte Little-Endian Wire Framing</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Lean 24-Byte Binary Framing</h3>
           <p class="dt-guide-body">
-            Every payload chunk uses a compact binary header (<code>0x53</code> magic, transfer ID, file index, 64-bit byte offset, payload length) transmitted over unordered reliable data channels — eliminating JSON serialization, base64 bloat, and head-of-line stalling.
+            File chunks travel inside compact 24-byte binary headers (<code>0x53</code> magic, transfer ID, file index, byte offset, payload length) over unordered reliable channels—zero JSON bloat or base64 overhead.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-17 se-fw-600">Zero-Copy Workers &amp; Adaptive zstd</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Background Workers &amp; Smart Compression</h3>
           <p class="dt-guide-body">
-            File slicing (2–4 blocks read-ahead), threaded WASM <code>BLAKE3</code> hashing, and optional level-1 <code>zstd</code> run off the main thread using transferable <code>ArrayBuffer</code> objects. Compression only turns on if a 256 KiB sample shrinks under 0.80× and CPU outruns the link.
+            File slicing, WASM <code>BLAKE3</code> checks, and optional level-1 <code>zstd</code> run in background Web Workers so the UI stays smooth. Compression checks a 256 KiB sample first, skips photos/videos/archives, enables only if it shrinks under <code>0.80×</code>, and shuts off above <code>600 MB/s</code>.
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-17 se-fw-600">Dynamic Probe &amp; Link Efficiency %</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Signaling Relay Scale (Zero File Bytes)</h3>
           <p class="dt-guide-body">
-            A fast ramp probe tests 1, 2, 4, and 8 PeerConnections and picks the smallest count within 5% of peak throughput. Live transfers compare active goodput against that ceiling and re-probe automatically if throughput drops over 30% for 3 seconds.
+            The Rust matching server only introduces devices and relays tiny handshake messages. Load tests verified <span class="tabular dt-guide-metric">{MEASURED_BENCHMARKS.signalConcurrentSockets.toLocaleString()}</span> simultaneous sockets (<span class="tabular">{MEASURED_BENCHMARKS.signalRelayedMessages.toLocaleString()}</span> messages, <span class="tabular">{MEASURED_BENCHMARKS.signalP50ConnectMs.toFixed(1)} ms</span> median connect, 0 failures).
           </p>
         </article>
 
         <article class="dt-guide-card surface-card">
-          <h3 class="se-m-0 se-fs-17 se-fw-600">Honest Physics Policy</h3>
+          <h3 class="se-m-0 se-fs-17 se-fw-600">Honest Physical Limits</h3>
           <p class="dt-guide-body">
-            Wi&#8209;Fi throughput depends on shared airtime, channel width, and distance: Gigabit Ethernet or close-range Wi&#8209;Fi 6/7 (160 MHz) reaches highest speeds, while phones on 2.4 GHz or 80 MHz channels face physical radio limits. ShareEngine shows measured live rates only.
+            Software cannot speed up physics: shared Wi&#8209;Fi airtime, walls, 2.4 GHz / 80 MHz phones, and slow flash storage set the real ceiling. <strong>Link Efficiency %</strong> compares your live transfer rate against your probed local ceiling, and hardware two-device runs are tracked via <code>pnpm bench:lan</code> (<span class="dt-guide-metric">{MEASURED_BENCHMARKS.lanStatusLabel}</span>).
           </p>
         </article>
       </div>
@@ -1014,16 +1015,16 @@
         <div>
           <span class="dt-hero-kicker">
             <span class="dt-kicker-dot" aria-hidden="true"></span>
-            Zero Data Harvesting
+            Built Private by Design
           </span>
           <h1 class="dt-page-title">Privacy Policy</h1>
           <p class="dt-hero-sub">
-            ShareEngine requires no accounts and sets no tracking cookies. File bytes, snippets, and transfer history remain strictly on your local devices; the signaling server holds only ephemeral in-memory room digests.
+            Short answer: we cannot see, store, or read your files because they move directly between your own devices. No sign-ups, no ads, no analytics trackers, and no cookies follow you around.
           </p>
         </div>
 
         <div class="dt-trust-metrics">
-          <span class="dt-metric-pill">Transport Crypto <strong>DTLS / TLS 1.3</strong></span>
+          <span class="dt-metric-pill">File Crypto <strong>DTLS / TLS 1.3</strong></span>
           <span class="dt-metric-pill">Media Relay <strong>None (No TURN)</strong></span>
           <NeumorphicButton variant="secondary" onclick={() => onNavigate("/settings")}>
             Manage Local Data
@@ -1033,7 +1034,7 @@
 
       <div class="dt-history-stats" aria-label="Privacy summary">
         <div class="dt-history-stat-cell">
-          <span class="dt-history-stat-label">File Bytes on Server</span>
+          <span class="dt-history-stat-label">Files Stored on Server</span>
           <span class="dt-history-stat-val tabular">0 bytes</span>
         </div>
         <div class="dt-history-stat-cell">
@@ -1041,12 +1042,12 @@
           <span class="dt-history-stat-val">None Required</span>
         </div>
         <div class="dt-history-stat-cell">
-          <span class="dt-history-stat-label">Tracking Cookies</span>
+          <span class="dt-history-stat-label">Tracking / Ad Cookies</span>
           <span class="dt-history-stat-val">Zero</span>
         </div>
         <div class="dt-history-stat-cell">
-          <span class="dt-history-stat-label">Persistent IP Logs</span>
-          <span class="dt-history-stat-val">None Stored</span>
+          <span class="dt-history-stat-label">Server IP Logs</span>
+          <span class="dt-history-stat-val">Never Saved</span>
         </div>
       </div>
     </section>
@@ -1054,8 +1055,8 @@
     <section aria-labelledby="privacy-matrix-heading">
       <div class="dt-section-head">
         <div class="dt-section-heading-group">
-          <span class="dt-section-eyebrow">Data Inventory</span>
-          <h2 id="privacy-matrix-heading" class="dt-section-title">What Data Goes Where</h2>
+          <span class="dt-section-eyebrow">Full Transparency</span>
+          <h2 id="privacy-matrix-heading" class="dt-section-title">What Data Goes Where (Exact Truth)</h2>
         </div>
       </div>
 
@@ -1064,35 +1065,40 @@
           <thead>
             <tr>
               <th>Data Category</th>
-              <th>Where It Flows</th>
-              <th>Retention &amp; User Control</th>
+              <th>Where It Actually Goes</th>
+              <th>How Long It Stays &amp; Your Control</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td>Files, folders &amp; clipboard snippets</td>
-              <td>Sent directly peer-to-peer over your LAN via encrypted WebRTC DTLS or Turbo TLS 1.3; never passes through signaling servers.</td>
-              <td>Written straight to your chosen disk location (or browser OPFS before saving); zero server copies ever exist.</td>
+              <td>Files, folders &amp; clipboard text</td>
+              <td>Sent directly device-to-device over encrypted WebRTC DTLS, LAN HTTP/HTTPS (One-Sided), or Turbo TLS 1.3—never relayed through our servers.</td>
+              <td>Saved only where you choose on your device (or temporary browser OPFS during Safari/Firefox downloads); zero server copies exist.</td>
             </tr>
             <tr>
-              <td>Network IP address during matching</td>
-              <td>Converted immediately in server RAM into <code>HMAC-SHA256</code> room keys (IPv4 and IPv6 /64 prefix) to introduce same-Wi&#8209;Fi devices.</td>
-              <td>Never logged to disk, analytics, or database; evicted automatically as soon as your WebSocket closes.</td>
+              <td>Your IP during peer matching</td>
+              <td>The WebSocket matching server (<code>apps/signal</code> on <code>shareengine.duckdns.org</code> or your custom signal host) hashes IPs in RAM using <code>HMAC-SHA256</code> (IPv4 or IPv6 /64) strictly to group same-Wi&#8209;Fi devices.</td>
+              <td>Never written to a database, file, or log; disappears immediately from server memory when you close the page.</td>
             </tr>
             <tr>
-              <td>Device identity &amp; paired devices</td>
-              <td>Locally generated 128-bit ID and <code>Ed25519</code> (or fallback <code>ECDSA P-256</code>) keypair shared only in local room introductions.</td>
-              <td>Stored in browser IndexedDB (<code>se_trusted_v1</code>). Rename, revoke auto-accept, block, or forget anytime in Devices.</td>
+              <td>Public STUN NAT check (Default ON)</td>
+              <td>Because <strong>Allow STUN</strong> defaults to ON in Settings, browsers query Google’s public STUN server (<code>stun:stun.l.google.com:19302</code>) only to find your router port for hotspots/NAT hairpinning (<code>Router NAT path</code>). Zero TURN relays exist.</td>
+              <td>Toggle <strong>Allow STUN</strong> OFF anytime in Settings to block all external ICE lookups (<code>iceServers: []</code>, direct LAN only).</td>
             </tr>
             <tr>
-              <td>History &amp; resume block bitmaps</td>
-              <td>Recorded locally on your device when transfers finish, pause, or drop mid-stream.</td>
-              <td>Stored strictly in IndexedDB (<code>se_history_v1</code>, <code>se_resume_v1</code>); wipe anytime via Clear history or Settings → Clear cache.</td>
+              <td>Device keys &amp; paired devices</td>
+              <td>A random 128-bit ID and <code>Ed25519</code> (or fallback <code>ECDSA P-256</code>) keypair created in your browser, plus paired device nicknames and block state.</td>
+              <td>Saved only in local browser IndexedDB (<code>shareengine-db</code> and <code>se_devices_v1</code>). Rename, revoke, block, or delete anytime in Devices.</td>
             </tr>
             <tr>
-              <td>Optional Turbo loopback session</td>
-              <td>Communicates solely over <code>127.0.0.1</code> after explicit browser LNA permission and tray approval.</td>
-              <td>Scoped bearer token in local session; disconnect or toggle origin access anytime.</td>
+              <td>History, resume &amp; app preferences</td>
+              <td>Transfer logs (<code>se_history_v1</code>), 4 MiB resume bitmaps (<code>se_resume_v1</code>), Share Target drafts (<code>se_share_target_v1</code>), plus UI settings (<code>se_settings</code>, <code>se_theme</code>, <code>se_completed_transfers</code> in <code>localStorage</code>).</td>
+              <td>Click <strong>Clear history</strong> for transfer logs, <strong>Clear cache</strong> in Settings for resume bitmaps, OPFS staging, and offline cache, or clear browser site data to wipe preferences and keys.</td>
+            </tr>
+            <tr>
+              <td>Website hosting &amp; Turbo loopback</td>
+              <td>Static app files are served by Cloudflare Pages with zero analytics scripts. Optional Turbo helper runs on <code>127.0.0.1</code> only with your browser permission and session bearer token.</td>
+              <td>Strict Content Security Policy (<code>style-src 'self'</code>), <code>no-referrer</code>, and <code>frame-ancestors 'none'</code> enforce isolation.</td>
             </tr>
           </tbody>
         </table>
@@ -1103,20 +1109,20 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">01</span>
-          <h2 class="se-m-0 se-fs-18 se-fw-600">Direct LAN Path Verification</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">LAN Path Checks After Connect</h2>
         </div>
         <p class="dt-guide-body">
-          A shared public IP alone does not guarantee two devices share the same room (CGNAT or corporate VPNs). After every WebRTC connection, ShareEngine verifies the active candidate pair is strictly <code>host / host</code> and closes non-local paths immediately unless STUN NAT hairpinning is explicitly toggled on in Settings.
+          After every WebRTC connection, ShareEngine inspects browser <code>getStats()</code>: direct local pairs display <code>Verified on your network</code> (<code>host / host</code>), NAT-hairpin pairs with STUN display <code>Router NAT path</code>, and any TURN relay or forbidden external route is closed immediately.
         </p>
       </article>
 
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">02</span>
-          <h2 class="se-m-0 se-fs-18 se-fw-600">Signed Signaling Handshakes</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Signed Handshakes &amp; 4-Word SAS</h2>
         </div>
         <p class="dt-guide-body">
-          Every WebRTC offer and answer’s DTLS fingerprint is cryptographically signed by the sender’s device key and checked on receipt to block signaling MITM swaps. First-contact peers show a 4-word Short Authentication String and remain marked Unverified until paired.
+          Every WebRTC offer and answer’s DTLS fingerprint is signed by the sender’s local keypair so tampered handshakes fail verification. New devices remain Unverified until you match the 4-word Short Authentication String across both screens.
         </p>
       </article>
 
@@ -1126,17 +1132,17 @@
           <h2 class="se-m-0 se-fs-18 se-fw-600">Strict Browser Security Headers</h2>
         </div>
         <p class="dt-guide-body">
-          Cloudflare Pages serves strict <code>Cross-Origin-Opener-Policy</code>, <code>Cross-Origin-Embedder-Policy</code>, <code>Referrer-Policy: no-referrer</code>, <code>frame-ancestors 'none'</code>, and zero third-party script or tracker requests.
+          Cloudflare Pages enforces <code>Cross-Origin-Opener-Policy: same-origin</code>, <code>Cross-Origin-Embedder-Policy: require-corp</code>, <code>Referrer-Policy: no-referrer</code>, <code>X-Content-Type-Options: nosniff</code>, and zero remote scripts, fonts, or ad beacons.
         </p>
       </article>
 
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">04</span>
-          <h2 class="se-m-0 se-fs-18 se-fw-600">DNS-Rebinding &amp; Loopback Defense</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Turbo Helper Loopback Protection</h2>
         </div>
         <p class="dt-guide-body">
-          The native Turbo agent binds exclusively to <code>127.0.0.1</code>, validates exact <code>Host</code> and <code>Origin</code> headers (never wildcard <code>*</code>), returns <code>Cross-Origin-Resource-Policy: cross-origin</code>, and issues session bearer tokens only after local consent.
+          <code>shareengine-turbo</code> binds its control RPC strictly to <code>127.0.0.1</code> (ports <code>47821–47830</code>), checks exact allowed <code>Host</code> and <code>Origin</code> headers (never wildcard <code>*</code>), returns <code>Cross-Origin-Resource-Policy: cross-origin</code>, and destroys temporary One-Sided capability tokens as soon as a transfer ends.
         </p>
       </article>
     </div>
@@ -1148,17 +1154,20 @@
         <div>
           <span class="dt-hero-kicker">
             <span class="dt-kicker-dot" aria-hidden="true"></span>
-            Usage Guidelines
+            Open-Source Terms (Apache-2.0)
           </span>
           <h1 class="dt-page-title">Terms of Use</h1>
           <p class="dt-hero-sub">
-            ShareEngine is provided as-is for direct local-network transfers. Always inspect incoming manifests, verify peers via SAS, and never auto-trust unfamiliar devices on public networks.
+            ShareEngine is open-source software released under the Apache License 2.0, provided as-is for direct local-network transfers. Always inspect incoming files before clicking Accept, and verify strangers with the 4-word SAS check.
           </p>
         </div>
 
         <div class="dt-trust-metrics">
-          <span class="dt-metric-pill">Receive Policy <strong>Consent First</strong></span>
-          <span class="dt-metric-pill">Pairing Check <strong>4-Word SAS</strong></span>
+          <span class="dt-metric-pill">License <strong>Apache-2.0</strong></span>
+          <span class="dt-metric-pill">Receive Rule <strong>Consent First</strong></span>
+          <a href={REPO_LICENSE_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
+            Read Apache-2.0 License
+          </a>
           <NeumorphicButton variant="secondary" onclick={() => onNavigate("/privacy")}>
             Read Privacy Policy
           </NeumorphicButton>
@@ -1168,18 +1177,18 @@
       <div class="dt-history-stats" aria-label="Safety posture">
         <div class="dt-history-stat-cell">
           <span class="dt-history-stat-label">Incoming Files</span>
-          <span class="dt-history-stat-val">Consent Required</span>
+          <span class="dt-history-stat-val">Accept Required</span>
         </div>
         <div class="dt-history-stat-cell">
-          <span class="dt-history-stat-label">Filename Checks</span>
-          <span class="dt-history-stat-val">Sanitised Paths</span>
+          <span class="dt-history-stat-label">File Paths</span>
+          <span class="dt-history-stat-val">Auto-Cleaned</span>
         </div>
         <div class="dt-history-stat-cell">
           <span class="dt-history-stat-label">Auto-Execution</span>
           <span class="dt-history-stat-val">Never Run</span>
         </div>
         <div class="dt-history-stat-cell">
-          <span class="dt-history-stat-label">Integrity Verify</span>
+          <span class="dt-history-stat-label">Integrity Check</span>
           <span class="dt-history-stat-val">4 MiB BLAKE3</span>
         </div>
       </div>
@@ -1189,40 +1198,40 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">01</span>
-          <h2 class="se-m-0 se-fs-18 se-fw-600">Authorized Local-Network Use</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Only Share What You’re Allowed To</h2>
         </div>
         <p class="dt-guide-body">
-          ShareEngine moves files, folders, and snippets across devices on networks you are permitted to use. You retain full responsibility for transferred content and must not send malware, pirated material, or abusive traffic floods to peers.
+          ShareEngine is built to move files, folders, and snippets across networks you control or have permission to use. You are responsible for what you send—do not share malware, harmful scripts, infringing content, or spam nearby devices.
         </p>
       </article>
 
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">02</span>
-          <h2 class="se-m-0 se-fs-18 se-fw-600">Verify Peers &amp; Auto-Accept Trust</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Check the Sender &amp; 4-Word SAS</h2>
         </div>
         <p class="dt-guide-body">
-          Unpaired senders are labeled Unverified until you match the 4-word Short Authentication String on both screens. Enable <strong>Always accept</strong> only for personal devices you physically control, and use the <strong>Block</strong> control for unwanted peers.
+          New devices start marked as Unverified. Match the 4-word verification phrase on both screens before pairing, turn on <strong>Always accept</strong> only for personal devices you physically own, and click <strong>Block</strong> in Devices to silence unwanted senders.
         </p>
       </article>
 
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">03</span>
-          <h2 class="se-m-0 se-fs-18 se-fw-600">Consent, Path Safety &amp; Free Space</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Safe Saving &amp; Clickable Links</h2>
         </div>
         <p class="dt-guide-body">
-          Zero bytes write to disk until you explicitly click Accept after viewing names, item count, total byte size, and storage quota estimates. Relative filenames strip traversal segments (<code>..</code>), drive letters, control bytes, and reserved OS names; files and unsafe links never auto-execute.
+          Nothing touches your disk until you confirm filenames, count, and total size. ShareEngine automatically removes unsafe path segments (<code>..</code>, drive letters, control bytes, reserved Windows names), never auto-opens downloaded files, and allows clickable buttons only for <code>http://</code> or <code>https://</code> links.
         </p>
       </article>
 
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">04</span>
-          <h2 class="se-m-0 se-fs-18 se-fw-600">As-Is Software &amp; Service Limits</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Apache-2.0 As-Is &amp; Signaling Limits</h2>
         </div>
         <p class="dt-guide-body">
-          ShareEngine and its optional signaling relay are provided "as-is" without uptime SLAs or warranties. Signaling connections enforce an 8 KiB frame limit and 20 msg/s rate limits; always confirm the <code>BLAKE3 verified</code> badge before deleting original copies.
+          Provided under Apache License 2.0 with zero warranty or uptime guarantee. To keep matching fast and abuse-free, the public signaling server caps frames at <code>8 KiB</code>, limits traffic to <code>20 msg/s</code> (<code>64</code> peers/room max, <code>10</code> code tries/min, 5-minute code expiry). Keep original files until you see <code>BLAKE3 verified</code>.
         </p>
       </article>
     </div>
@@ -1231,7 +1240,7 @@
       <div class="dt-section-head">
         <div class="dt-section-heading-group">
           <span class="dt-section-eyebrow">Built-In Guardrails</span>
-          <h2 id="terms-safeguards-heading" class="dt-section-title">Safety Guarantees Summary</h2>
+          <h2 id="terms-safeguards-heading" class="dt-section-title">How ShareEngine Protects You Automatically</h2>
         </div>
       </div>
 
@@ -1240,30 +1249,30 @@
           <thead>
             <tr>
               <th>Transfer Stage</th>
-              <th>Built-In ShareEngine Protection</th>
-              <th>What You See in UI</th>
+              <th>Automatic Check Running in Code</th>
+              <th>What You Actually See</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td>Before accepting files</td>
-              <td>Pre-checks available storage quota via <code>navigator.storage.estimate()</code> and presents sanitized filenames before opening disk handles.</td>
-              <td>Receive dialog displays sender badges, total size, file preview, and explicit Accept / Decline actions.</td>
+              <td>Checks free browser quota via <code>navigator.storage.estimate()</code> and strips unsafe characters from incoming filenames.</td>
+              <td>Clear prompt with sender trust badge, item list, total byte size, and Accept / Decline buttons.</td>
             </tr>
             <tr>
               <td>During network handshake</td>
-              <td>Validates signed SDP fingerprints and closes connections whose ICE candidate pair leaves your local LAN subnet.</td>
-              <td>Displays <code>Verified on your network</code> or triggers Speed Doctor non-LAN alert immediately.</td>
+              <td>Verifies signed SDP fingerprints and inspects WebRTC candidate stats so TURN relays and disallowed external hops close immediately.</td>
+              <td><code>Verified on your network</code> (or <code>Router NAT path</code> with STUN) or Speed Doctor warning.</td>
             </tr>
             <tr>
-              <td>Receiving snippets &amp; links</td>
-              <td>Allows clickable external links only for valid <code>http(s)://</code> URLs and never executes scripts or auto-opens tabs.</td>
-              <td>Plain preview with Copy button and explicit user-triggered link open control.</td>
+              <td>Receiving text &amp; URLs</td>
+              <td>Displays non-HTTP schemes as harmless plain text and prevents embedded scripts or automatic redirects.</td>
+              <td>Safe preview card with Copy button and explicit user-clicked Open link action for <code>http(s)://</code> URLs.</td>
             </tr>
             <tr>
-              <td>Completing file writes</td>
-              <td>Computes <code>BLAKE3</code> per 4 MiB block plus root manifest digest before finalizing file saves.</td>
-              <td>Marks completed sessions as <code>✓ BLAKE3 verified</code> in Transfer HUD and local History.</td>
+              <td>Finishing file writes</td>
+              <td>Verifies every 4 MiB block plus full manifest digest with <code>BLAKE3</code> before marking the transfer done.</td>
+              <td>Displays <code>✓ BLAKE3 verified</code> alongside exact elapsed time in History.</td>
             </tr>
           </tbody>
         </table>
@@ -1277,11 +1286,11 @@
         <div>
           <span class="dt-hero-kicker">
             <span class="dt-kicker-dot" aria-hidden="true"></span>
-            Native Helpers &amp; Tools
+            Zero-Install Web &amp; Optional Helpers
           </span>
           <h1 class="dt-page-title">Get Apps &amp; Extension</h1>
           <p class="dt-hero-sub">
-            ShareEngine works directly in any browser with zero install. Download the native Turbo desktop app or right-click browser extension for faster workflows.
+            ShareEngine works directly in your browser without installing anything. Add the optional Turbo Desktop app for full computer-to-computer speeds, or grab our right-click browser extension.
           </p>
         </div>
 
@@ -1305,10 +1314,10 @@
         </div>
       </div>
 
-      <div class="dt-history-stats" aria-label="Platform availability">
+      <div class="dt-history-stats" aria-label="Honest platform availability">
         <div class="dt-history-stat-cell">
           <span class="dt-history-stat-label">Web App / PWA</span>
-          <span class="dt-history-stat-val">Instant (No Install)</span>
+          <span class="dt-history-stat-val">Live Right Now</span>
         </div>
         <div class="dt-history-stat-cell">
           <span class="dt-history-stat-label">Turbo Desktop</span>
@@ -1316,11 +1325,11 @@
         </div>
         <div class="dt-history-stat-cell">
           <span class="dt-history-stat-label">Browser Extension</span>
-          <span class="dt-history-stat-val">Chrome · Edge · Firefox</span>
+          <span class="dt-history-stat-val">Manual Load ZIP</span>
         </div>
         <div class="dt-history-stat-cell">
           <span class="dt-history-stat-label">Mobile Native</span>
-          <span class="dt-history-stat-val">Open Source Preview</span>
+          <span class="dt-history-stat-val">In Progress (Source Only)</span>
         </div>
       </div>
     </section>
@@ -1332,7 +1341,10 @@
           <h2 class="se-m-0 se-fs-18 se-fw-600">Turbo Desktop App (Windows / macOS / Linux)</h2>
         </div>
         <p class="dt-guide-body">
-          Small native Rust helper app that unlocks Multi-TCP+TLS / QUIC loopback &amp; LAN speeds, OS folder saving, <code>shareengine://</code> one-click launch, and One-Sided LAN transfers to phones.
+          Lightweight Rust tray helper unlocking Multi-TCP+TLS 1.3 (with QUIC fallback), <code>shareengine://</code> instant launch, Start at login, and One-Sided LAN transfers. Published on GitHub Releases with <code>SHA256SUMS.txt</code>: Windows portable <code>.zip</code> / setup <code>.exe</code>, macOS <code>.dmg</code>, and Linux <code>.deb</code> / <code>.AppImage</code> / binary.
+        </p>
+        <p class="dt-guide-body">
+          <strong>Honest notes:</strong> Community release installers are currently unsigned unless signing certificates are configured, so Windows SmartScreen or macOS Gatekeeper may ask you to confirm on first launch. Also, One-Sided LAN streaming from <code>https://shareengine.pages.dev</code> requires a trusted LAN TLS cert on the PC (<code>--lan-cert</code> / <code>--lan-key</code>); otherwise transfers automatically use WebRTC.
         </p>
         <div class="se-flex se-gap-10 se-wrap">
           <a href={RELEASES_LATEST_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
@@ -1353,11 +1365,11 @@
           <h2 class="se-m-0 se-fs-18 se-fw-600">Browser Extension (“Send to ShareEngine”)</h2>
         </div>
         <p class="dt-guide-body">
-          Lightweight Manifest V3 extension for Chrome, Edge, and Firefox: right-click any link, selected text, or image to beam directly to ShareEngine or paired Turbo devices using minimal permissions.
+          Manifest V3 right-click menu for Chrome, Edge, and Firefox: right-click selected text, links, or images to send straight to an open ShareEngine tab or local Turbo helper using only <code>activeTab</code>, <code>contextMenus</code>, and <code>storage</code> permissions. Currently packaged as release ZIPs (load unpacked/temporary via our setup guide—not yet listed on browser stores).
         </p>
         <div class="se-flex se-gap-10 se-wrap">
           <a href={RELEASES_LATEST_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
-            Chrome / Edge / Firefox ZIPs
+            Download Extension ZIPs
           </a>
           <a href={REPO_EXTENSION_README_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">
             Extension Setup Guide
@@ -1368,10 +1380,10 @@
       <article class="dt-guide-card surface-card">
         <div class="dt-guide-head">
           <span class="dt-step-chip tabular" aria-hidden="true">03</span>
-          <h2 class="se-m-0 se-fs-18 se-fw-600">Mobile App (Coming Soon / Open Source)</h2>
+          <h2 class="se-m-0 se-fs-18 se-fw-600">Mobile App (In Progress · Build from Source)</h2>
         </div>
         <p class="dt-guide-body">
-          Tauri 2 Android (Wi&#8209;Fi Direct) &amp; iOS (Network framework) native scaffold sharing ShareEngine’s Rust core is open source at <code>apps/mobile</code>. Phone browsers already run full Web Mode &amp; One-Sided Turbo directly without an install.
+          Our native Tauri 2 + Rust (<code>se-mobile-core</code>) scaffold for Android Wi&#8209;Fi Direct and iOS Network framework lives open source at <code>apps/mobile</code>. It is <strong>not yet on Google Play or Apple App Store</strong>. Right now, Android &amp; iOS users already get full Web Mode (and One-Sided Turbo when trusted LAN TLS is configured) right in Chrome or Safari.
         </p>
         <div class="se-flex se-gap-10 se-wrap">
           <a href={REPO_MOBILE_URL} target="_blank" rel="noopener noreferrer" class="se-btn se-btn-secondary">

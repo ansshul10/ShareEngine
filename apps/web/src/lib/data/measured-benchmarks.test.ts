@@ -18,6 +18,9 @@ describe("MEASURED_BENCHMARKS integrity against /bench/results/", () => {
     const turboJson = JSON.parse(
       fs.readFileSync(path.join(root, "bench/results/turbo-loopback.json"), "utf8"),
     ) as { throughputMbPerS: number; diskBackedMbPerS: number; verifiedIntegrity: boolean };
+    const oneSidedJson = JSON.parse(
+      fs.readFileSync(path.join(root, "bench/results/one-sided-turbo.json"), "utf8"),
+    ) as { browserUploadMbPerS: number; browserDownloadMbPerS: number };
     const signalJson = JSON.parse(
       fs.readFileSync(path.join(root, "bench/results/signal-loadtest.json"), "utf8"),
     ) as {
@@ -41,6 +44,8 @@ describe("MEASURED_BENCHMARKS integrity against /bench/results/", () => {
     expect(turboJson.verifiedIntegrity).toBe(true);
     expect(MEASURED_BENCHMARKS.turboAgentRawMbPerS).toBe(round1(turboJson.throughputMbPerS));
     expect(MEASURED_BENCHMARKS.turboAgentDiskBlake3MbPerS).toBe(round1(turboJson.diskBackedMbPerS));
+    expect(MEASURED_BENCHMARKS.oneSidedUploadMbPerS).toBe(round1(oneSidedJson.browserUploadMbPerS));
+    expect(MEASURED_BENCHMARKS.oneSidedDownloadMbPerS).toBe(round1(oneSidedJson.browserDownloadMbPerS));
 
     expect(signalJson.failedConnections).toBe(0);
     expect(MEASURED_BENCHMARKS.signalConcurrentSockets).toBe(signalJson.connectedSockets);

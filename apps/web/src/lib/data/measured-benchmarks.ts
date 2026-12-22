@@ -17,6 +17,8 @@ export const MEASURED_BENCHMARKS = {
   multiTcpLoopbackHashedMbPerS: 3057.2,
   turboAgentRawMbPerS: 6180.8,
   turboAgentDiskBlake3MbPerS: 731.4,
+  oneSidedUploadMbPerS: 331.8,
+  oneSidedDownloadMbPerS: 441.7,
   signalConcurrentSockets: 5000,
   signalRelayedMessages: 10000,
   signalP50ConnectMs: 19.1,
