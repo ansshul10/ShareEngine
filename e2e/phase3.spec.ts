@@ -412,6 +412,19 @@ test("persists searchable IndexedDB history, renders Settings Capability Matrix,
     await dlPromise;
     await expect(sender.getByText("✓ BLAKE3 verified")).toBeVisible({ timeout: 20_000 });
     await expect(sender.getByText(/Time:\s*\d/)).toBeVisible();
+    await expect(receiver.getByText("✓ BLAKE3 verified")).toBeVisible({ timeout: 20_000 });
+    await expect(receiver.getByText(/Time:\s*\d/)).toBeVisible();
+
+    await receiver.reload();
+    await receiver.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "History" }).click();
+    await expect(receiver.getByText("history-check.dat")).toBeVisible();
+    await expect(receiver.getByText(/Time:\s*\d/)).toBeVisible();
+    await receiver.getByRole("button", { name: /history-check\.dat/ }).click();
+    const recvDetailDialog = receiver.getByRole("dialog", { name: /history-check\.dat/ });
+    await expect(recvDetailDialog).toBeVisible();
+    await expect(recvDetailDialog.locator(".dt-detail-cell", { hasText: "Total Time" }).locator(".dt-detail-val")).toHaveText(/\d/);
+    await recvDetailDialog.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(recvDetailDialog).toBeHidden();
 
     // Verify history persists across full reload, saves duration, and opens full Details modal
     await sender.reload();

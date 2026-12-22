@@ -19,7 +19,13 @@
   import { filterHistoryRecords, type HistoryFilterKind } from "$lib/engine/history-store.js";
   import { formatSasWords } from "$lib/engine/sas.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
-  import { formatBytes, formatDuration, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import {
+    formatBytes,
+    formatDuration,
+    formatMeasuredSpeed,
+    resolveRecordDurationMs,
+    type SpeedUnit,
+  } from "$lib/state/format.js";
   import type { RouteName } from "$lib/router.js";
   import type { PeerInfo } from "$lib/proto/index.js";
   import type { HistoryEntry, SettingsState, ThemeChoice } from "$lib/state/stores.js";
@@ -522,8 +528,8 @@
 
               <div class="mb-history-foot tabular">
                 <span class="se-badge">{formatBytes(item.fileSize)}</span>
-                {#if item.durationMs != null}
-                  <span class="se-badge">{formatDuration(item.durationMs)}</span>
+                {#if resolveRecordDurationMs(item) != null}
+                  <span class="se-badge">Time: {formatDuration(resolveRecordDurationMs(item))}</span>
                 {/if}
                 {#if item.fileCount > 1}
                   <span class="se-badge">{item.fileCount} files</span>
@@ -597,7 +603,7 @@
               <div class="mb-detail-grid tabular">
                 <div class="mb-detail-cell">
                   <span class="mb-detail-label">Total Time</span>
-                  <span class="mb-detail-val">{formatDuration(selectedHistory.durationMs)}</span>
+                  <span class="mb-detail-val">{formatDuration(resolveRecordDurationMs(selectedHistory))}</span>
                 </div>
                 <div class="mb-detail-cell">
                   <span class="mb-detail-label">Avg Speed</span>

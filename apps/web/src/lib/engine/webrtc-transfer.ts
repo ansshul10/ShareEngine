@@ -155,6 +155,7 @@ export class WebRtcTransferManager {
   private lastCpuBusyRatio = 0;
   private lastWriteBacklog = 0;
   private wakeLock: WakeLockSentinel | null = null;
+  private transferAcceptedAtMs: number | null = null;
   private transferStartedAtMs: number | null = null;
   private lastUiEmitAt = 0;
   private lastAnnounceAt = 0;
@@ -751,6 +752,7 @@ export class WebRtcTransferManager {
   ): Promise<void> {
     const offer = this.pendingOffer;
     if (!offer) return;
+    this.transferAcceptedAtMs = Date.now();
 
     let pickedHandle: FileSystemFileHandle | FileSystemDirectoryHandle | null = null;
     if (pickerPromise !== null && offer.offerKind !== "text") {
@@ -826,6 +828,7 @@ export class WebRtcTransferManager {
         transferStore.update((s) => ({
           ...s,
           status: runningStatus,
+          startedAtMs: s.startedAtMs ?? (this.transferStartedAtMs = Date.now()),
           mode: "one-sided-turbo",
           liveAnnouncement: `Receiving ${offer.manifest.rootName} via One-Sided Turbo…`,
         }));
@@ -926,6 +929,7 @@ export class WebRtcTransferManager {
   declineIncoming(): void {
     const offer = this.pendingOffer;
     if (!offer) return;
+    this.transferAcceptedAtMs = Date.now();
     this.signal.sendSignal(offer.fromPeer.deviceId, {
       kind: "transferDecline",
       transferId: offer.transferId,
@@ -1311,9 +1315,11 @@ export class WebRtcTransferManager {
           if (cur.status === "offered" || cur.status === "accepted") {
             const accepted = transitionTransfer({ status: cur.status }, { type: "ACCEPT" });
             const running = transitionTransfer({ status: accepted.status }, { type: "START" });
+            this.transferStartedAtMs = this.transferStartedAtMs ?? Date.now();
             transferStore.update((s) => ({
               ...s,
               status: running.status,
+              startedAtMs: s.startedAtMs ?? this.transferStartedAtMs,
               mode: "one-sided-turbo",
               liveAnnouncement: `${this.activePeer?.name ?? "Peer"} accepted. Serving files via One-Sided Turbo…`,
             }));
@@ -1697,6 +1703,7 @@ export class WebRtcTransferManager {
     dirHandle: FileSystemDirectoryHandle | null,
     existingResume: ResumeTransferRecord | null,
   ): void {
+    this.transferAcceptedAtMs = this.transferAcceptedAtMs ?? Date.now();
     const allowStun = settingsStore.get().allowStun;
     const rtcCfg: RTCConfiguration = allowStun
       ? { iceServers: [{ urls: "stun:stun.l.google.com:19302" }], iceCandidatePoolSize: 0 }
@@ -1855,12 +1862,17 @@ export class WebRtcTransferManager {
         }
         this.sendCtrl({ t: "recv-ready", initialCredit: DEFAULT_CREDIT_WINDOW_BLOCKS });
         const cur = transferStore.get();
+        this.transferStartedAtMs = this.transferStartedAtMs ?? Date.now();
         if (cur.status === "accepted" || cur.status === "probing") {
           const next = transitionTransfer({ status: cur.status }, { type: "START" });
-          this.transferStartedAtMs = this.transferStartedAtMs ?? Date.now();
           transferStore.update((s) => ({
             ...s,
             status: next.status,
+            startedAtMs: s.startedAtMs ?? this.transferStartedAtMs,
+          }));
+        } else if (cur.startedAtMs === null) {
+          transferStore.update((s) => ({
+            ...s,
             startedAtMs: s.startedAtMs ?? this.transferStartedAtMs,
           }));
         }
@@ -2016,7 +2028,12 @@ export class WebRtcTransferManager {
               const cur = transferStore.get();
               if (cur.status === "probing" || cur.status === "accepted") {
                 const next = transitionTransfer({ status: cur.status }, { type: "START" });
-                transferStore.update((s) => ({ ...s, status: next.status }));
+                this.transferStartedAtMs = this.transferStartedAtMs ?? Date.now();
+                transferStore.update((s) => ({
+                  ...s,
+                  status: next.status,
+                  startedAtMs: s.startedAtMs ?? this.transferStartedAtMs,
+                }));
               }
             } else if (parsed.t === "send-finished") {
               const cur = transferStore.get();
@@ -2630,8 +2647,13 @@ export class WebRtcTransferManager {
       announcement = `${pct}% transferred${speedText ? ` at ${speedText}` : ""}`;
     }
 
+    if (this.transferStartedAtMs === null) {
+      this.transferStartedAtMs = Date.now();
+    }
+
     transferStore.update((s) => ({
       ...s,
+      startedAtMs: s.startedAtMs ?? this.transferStartedAtMs,
       bytesTransferred,
       speedBytesPerSec,
       best1sBps: effectiveBest1s,
@@ -2725,9 +2747,15 @@ export class WebRtcTransferManager {
     this.pendingIncomingOfferForFallback = null;
 
     const nowMs = Date.now();
+    const startedAt = this.transferStartedAtMs ?? cur.startedAtMs ?? this.transferAcceptedAtMs;
     const durationMs =
-      this.transferStartedAtMs !== null ? Math.max(1, nowMs - this.transferStartedAtMs) : null;
+      startedAt !== null
+        ? Math.max(1, nowMs - startedAt)
+        : cur.speedBytesPerSec && cur.speedBytesPerSec > 0 && totalBytes > 0
+          ? Math.max(1, Math.round((totalBytes / cur.speedBytesPerSec) * 1000))
+          : 1;
     this.transferStartedAtMs = null;
+    this.transferAcceptedAtMs = null;
 
     transferStore.update((s) => ({
       ...s,
@@ -2766,6 +2794,7 @@ export class WebRtcTransferManager {
     this.ctrlChannel = null;
     this.terminateWorkers();
     this.transferStartedAtMs = null;
+    this.transferAcceptedAtMs = null;
     void this.fsaWritable?.close().catch(() => {});
     this.fsaWritable = null;
     void this.dirWriter?.flushAndCloseAll().catch(() => {});
@@ -2861,7 +2890,11 @@ export class WebRtcTransferManager {
             ? Math.max(1, Date.now() - this.transferStartedAtMs)
             : cur.startedAtMs !== null
               ? Math.max(1, Date.now() - cur.startedAtMs)
-              : null;
+              : this.transferAcceptedAtMs !== null
+                ? Math.max(1, Date.now() - this.transferAcceptedAtMs)
+                : finalStatus === "done"
+                  ? 1
+                  : null;
     const transportLabel =
       cur.mode === "turbo"
         ? `Turbo (${cur.turboTransport === "quic" ? "QUIC" : "Multi-TCP+TLS"})`
@@ -3363,6 +3396,7 @@ export class WebRtcTransferManager {
     this.oneSidedSessionMode = "none";
     this.pendingIncomingOfferForFallback = null;
     this.transferStartedAtMs = null;
+    this.transferAcceptedAtMs = null;
 
     if (finalStatus === "canceled") {
       this.lastOfferAttempt = null;

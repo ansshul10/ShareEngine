@@ -19,7 +19,13 @@
   import { filterHistoryRecords, type HistoryFilterKind } from "$lib/engine/history-store.js";
   import { formatSasWords } from "$lib/engine/sas.js";
   import type { TrustedDeviceRecord } from "$lib/engine/trusted-store.js";
-  import { formatBytes, formatDuration, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import {
+    formatBytes,
+    formatDuration,
+    formatMeasuredSpeed,
+    resolveRecordDurationMs,
+    type SpeedUnit,
+  } from "$lib/state/format.js";
   import type { RouteName } from "$lib/router.js";
   import type { PeerInfo, TurboSettingsPatch, TurboTransportKind } from "$lib/proto/index.js";
   import {
@@ -572,8 +578,8 @@
 
             <div class="dt-history-metrics tabular">
               <span class="se-badge">{formatBytes(item.fileSize)}</span>
-              {#if item.durationMs != null}
-                <span class="se-badge">{formatDuration(item.durationMs)}</span>
+              {#if resolveRecordDurationMs(item) != null}
+                <span class="se-badge">Time: {formatDuration(resolveRecordDurationMs(item))}</span>
               {/if}
               {#if item.avgBytesPerSec}
                 <span class="se-badge">{formatMeasuredSpeed(item.avgBytesPerSec, settings.unit)}</span>
@@ -639,7 +645,7 @@
             <div class="dt-detail-grid tabular">
               <div class="dt-detail-cell">
                 <span class="dt-detail-label">Total Time</span>
-                <span class="dt-detail-val">{formatDuration(selectedHistory.durationMs)}</span>
+                <span class="dt-detail-val">{formatDuration(resolveRecordDurationMs(selectedHistory))}</span>
               </div>
               <div class="dt-detail-cell">
                 <span class="dt-detail-label">Average Speed</span>

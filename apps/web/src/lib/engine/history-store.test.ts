@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { formatDuration } from "$lib/state/format.js";
+import { formatDuration, resolveRecordDurationMs } from "$lib/state/format.js";
 import {
   appendHistoryToIdb,
   clearHistoryFromIdb,
@@ -64,6 +64,31 @@ describe("history-store", () => {
     expect(formatDuration(1840)).toBe("1.84 s");
     expect(formatDuration(18_600)).toBe("18.6 s");
     expect(formatDuration(74_000)).toBe("1m 14s");
+
+    expect(
+      resolveRecordDurationMs({
+        status: "done",
+        durationMs: null,
+        fileSize: 100_000_000,
+        avgBytesPerSec: 50_000_000,
+      }),
+    ).toBe(2000);
+    expect(
+      resolveRecordDurationMs({
+        status: "done",
+        durationMs: null,
+        fileSize: 128,
+        avgBytesPerSec: null,
+      }),
+    ).toBe(1);
+    expect(
+      resolveRecordDurationMs({
+        status: "failed",
+        durationMs: null,
+        fileSize: 128,
+        avgBytesPerSec: null,
+      }),
+    ).toBeNull();
 
     await clearHistoryFromIdb();
     expect(await loadHistoryFromIdb()).toEqual([]);

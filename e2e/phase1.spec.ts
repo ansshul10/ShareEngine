@@ -185,6 +185,15 @@ test("transfers a 1 GB file end-to-end with Verified on your network badge", asy
 
     await expect(senderPage.getByText("✓ Sent payload-1gb.bin")).toBeVisible({ timeout: 120_000 });
     await expect(receiverPage.getByText("✓ Saved payload-1gb.bin")).toBeVisible({ timeout: 120_000 });
+    await expect(senderPage.getByText(/Time:\s*\d/)).toBeVisible();
+    await expect(receiverPage.getByText(/Time:\s*\d/)).toBeVisible();
+
+    await receiverPage.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "History" }).click();
+    await receiverPage.getByRole("button", { name: /payload-1gb\.bin/ }).click();
+    const recvDetail = receiverPage.getByRole("dialog", { name: /payload-1gb\.bin/ });
+    await expect(recvDetail).toBeVisible();
+    await expect(recvDetail.locator(".dt-detail-cell", { hasText: "Total Time" }).locator(".dt-detail-val")).toHaveText(/\d/);
+    await recvDetail.getByRole("button", { name: "Close", exact: true }).click();
   } finally {
     await cleanup();
   }

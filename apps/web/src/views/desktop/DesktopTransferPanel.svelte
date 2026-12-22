@@ -4,7 +4,14 @@
   import ProgressCapsule from "../../components/shared/ProgressCapsule.svelte";
   import SegmentedToggle from "../../components/shared/SegmentedToggle.svelte";
   import { formatSasWords } from "$lib/engine/sas.js";
-  import { formatBytes, formatDuration, formatEta, formatMeasuredSpeed, type SpeedUnit } from "$lib/state/format.js";
+  import {
+    formatBytes,
+    formatDuration,
+    formatEta,
+    formatMeasuredSpeed,
+    resolveRecordDurationMs,
+    type SpeedUnit,
+  } from "$lib/state/format.js";
   import { isTransferActive } from "$lib/state/transfer-machine.js";
   import type { ActiveTransferView } from "$lib/state/stores.js";
 
@@ -42,6 +49,14 @@
 
   const speedLabel = $derived(formatMeasuredSpeed(transfer.speedBytesPerSec, unit) || "Measured live");
   const isActive = $derived(isTransferActive(transfer.status));
+  const resolvedDurationMs = $derived(
+    resolveRecordDurationMs({
+      status: transfer.status,
+      durationMs: transfer.durationMs,
+      fileSize: transfer.totalBytes,
+      avgBytesPerSec: transfer.speedBytesPerSec,
+    }),
+  );
   const showStunFallbackCta = $derived(
     transfer.mode === "web" &&
       transfer.status === "failed" &&
@@ -124,8 +139,8 @@
         {#if transfer.verifiedIntegrity}
           <Badge>✓ BLAKE3 verified</Badge>
         {/if}
-        {#if transfer.status === "done" && transfer.durationMs != null}
-          <Badge>Time: {formatDuration(transfer.durationMs)}</Badge>
+        {#if transfer.status === "done" && resolvedDurationMs != null}
+          <Badge>Time: {formatDuration(resolvedDurationMs)}</Badge>
         {/if}
         {#if transfer.compressionNote}
           <Badge>{transfer.compressionNote}</Badge>
@@ -186,7 +201,9 @@
   <ProgressCapsule
     value={transfer.bytesTransferred}
     max={Math.max(1, transfer.totalBytes)}
-    label={`${formatBytes(transfer.bytesTransferred)} of ${formatBytes(transfer.totalBytes)} · ETA ${formatEta(transfer.etaSeconds)}`}
+    label={transfer.status === "done" && resolvedDurationMs != null
+      ? `${formatBytes(transfer.totalBytes)} · Total Time ${formatDuration(resolvedDurationMs)}`
+      : `${formatBytes(transfer.bytesTransferred)} of ${formatBytes(transfer.totalBytes)} · ETA ${formatEta(transfer.etaSeconds)}`}
   />
 
   {#if transfer.broadcastRecipients.length > 1}

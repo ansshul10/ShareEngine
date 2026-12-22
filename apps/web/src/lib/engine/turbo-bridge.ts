@@ -23,8 +23,11 @@ let boundSignaling: SignalingClient | null = null;
 const turboOfferTargets = new Map<number, { name: string; rootName: string }>();
 const turboTransferStartMs = new Map<number, number>();
 
-function resolveTurboDurationMs(transferId: number, totalBytes: number, avgBps: number): number | null {
-  const started = turboTransferStartMs.get(transferId);
+function resolveTurboDurationMs(transferId: number, totalBytes: number, avgBps: number): number {
+  const cur = transferStore.get();
+  const started =
+    turboTransferStartMs.get(transferId) ??
+    (cur.transferId === transferId && cur.startedAtMs !== null ? cur.startedAtMs : undefined);
   turboTransferStartMs.delete(transferId);
   if (started !== undefined) {
     return Math.max(1, Date.now() - started);
@@ -32,7 +35,7 @@ function resolveTurboDurationMs(transferId: number, totalBytes: number, avgBps: 
   if (avgBps > 0 && totalBytes > 0) {
     return Math.max(1, Math.round((totalBytes / avgBps) * 1000));
   }
-  return null;
+  return 1;
 }
 
 export function syncSignalingTurboCaps(): void {
@@ -120,6 +123,12 @@ function ensureWired(): void {
           peerAutoAccepted: false,
           liveAnnouncement: `Incoming Turbo offer ${ev.rootName} from ${ev.senderName}`,
         });
+      } else {
+        const now = Date.now();
+        turboTransferStartMs.set(ev.transferId, now);
+        transferStore.update((s) =>
+          s.transferId === ev.transferId ? { ...s, startedAtMs: s.startedAtMs ?? now } : s,
+        );
       }
     } else if (ev.t === "transferProgress") {
       if (!turboTransferStartMs.has(ev.transferId) && ev.status !== "offered") {
@@ -397,10 +406,15 @@ export async function respondIncomingViaTurbo(transferId: number, accept: boolea
   await getTurboClient().respondIncoming(transferId, accept);
   turboStore.update((s) => ({ ...s, incomingOffer: null }));
   if (!accept) {
+    turboTransferStartMs.delete(transferId);
     transferStore.set(INITIAL_TRANSFER_VIEW);
   } else {
+    const now = Date.now();
+    turboTransferStartMs.set(transferId, now);
     transferStore.update((s) =>
-      s.transferId === transferId ? { ...s, status: "accepted" } : s,
+      s.transferId === transferId
+        ? { ...s, status: "accepted", startedAtMs: s.startedAtMs ?? now }
+        : s,
     );
   }
 }
@@ -454,6 +468,7 @@ export async function provisionOneSidedReceiveCapability(
     ...(params.fingerprintKey ? { fingerprintKey: params.fingerprintKey } : {}),
     files: params.files,
   });
+  turboTransferStartMs.set(res.transferId, Date.now());
   const sig = await signText(identity, buildOneSidedCapSignMessage(res));
   return {
     transferId: res.transferId,

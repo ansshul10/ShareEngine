@@ -58,6 +58,34 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${mins}m ${String(secs).padStart(2, "0")}s`;
 }
 
+/**
+ * Resolves elapsed duration in ms for a transfer/history record, deriving
+ * an accurate fallback from size & average speed for legacy records lacking `durationMs`.
+ */
+export function resolveRecordDurationMs(item: {
+  status: string;
+  durationMs?: number | null;
+  fileSize: number;
+  avgBytesPerSec?: number | null;
+}): number | null {
+  if (item.durationMs != null && Number.isFinite(item.durationMs) && item.durationMs >= 0) {
+    return item.durationMs;
+  }
+  if (
+    item.status === "done" &&
+    item.avgBytesPerSec != null &&
+    Number.isFinite(item.avgBytesPerSec) &&
+    item.avgBytesPerSec > 0 &&
+    item.fileSize > 0
+  ) {
+    return Math.max(1, Math.round((item.fileSize / item.avgBytesPerSec) * 1000));
+  }
+  if (item.status === "done") {
+    return 1;
+  }
+  return null;
+}
+
 /** Formats a 6-digit room pairing code with a clean middle space (e.g. "482 910"). */
 export function formatSixDigitCode(code: string): string {
   const digits = code.replace(/\D/g, "");
