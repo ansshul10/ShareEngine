@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 210" width="880" height="210" role="img" aria-label="ShareEngine — LAN-first P2P file sharing">
+  <defs>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#171717" />
+      <stop offset="55%" stop-color="#111111" />
+      <stop offset="100%" stop-color="#1A120E" />
+    </linearGradient>
+
+    <radialGradient id="orangeAura" cx="16%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#F86939" stop-opacity="0.28" />
+      <stop offset="60%" stop-color="#F86939" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#F86939" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="titleSheen" x1="-0.4" y1="0" x2="0.2" y2="0" gradientUnits="objectBoundingBox">
+      <stop offset="0%" stop-color="#F5F4EB" />
+      <stop offset="38%" stop-color="#F5F4EB" />
+      <stop offset="50%" stop-color="#FFFFFF" />
+      <stop offset="56%" stop-color="#F86939" />
+      <stop offset="66%" stop-color="#F5F4EB" />
+      <stop offset="100%" stop-color="#F5F4EB" />
+      <animate attributeName="x1" values="-0.6;1.2;1.2" keyTimes="0;0.38;1" dur="4.6s" repeatCount="indefinite" />
+      <animate attributeName="x2" values="-0.1;1.7;1.7" keyTimes="0;0.38;1" dur="4.6s" repeatCount="indefinite" />
+    </linearGradient>
+
+    <linearGradient id="streamLine" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F86939" stop-opacity="0" />
+      <stop offset="50%" stop-color="#F86939" stop-opacity="1" />
+      <stop offset="100%" stop-color="#F5F4EB" stop-opacity="0" />
+    </linearGradient>
+
+    <clipPath id="typingClip">
+      <rect x="214" y="28" width="0" height="104">
+        <animate
+          attributeName="width"
+          values="0;450;450"
+          keyTimes="0;0.22;1"
+          dur="6.5s"
+          repeatCount="indefinite"
+        />
+      </rect>
+    </clipPath>
+  </defs>
+
+  <!-- Obsidian Dark card container -->
+  <rect x="2" y="2" width="876" height="206" rx="28" fill="url(#cardBg)" stroke="#2A2A2A" stroke-width="1.5" />
+  <rect x="2" y="2" width="876" height="206" rx="28" fill="url(#orangeAura)" />
+
+  <!-- Subtle architectural grid dots -->
+  <g fill="#F5F4EB" fill-opacity="0.06">
+    <circle cx="770" cy="40" r="1.5" />
+    <circle cx="794" cy="40" r="1.5" />
+    <circle cx="818" cy="40" r="1.5" />
+    <circle cx="842" cy="40" r="1.5" />
+    <circle cx="770" cy="64" r="1.5" />
+    <circle cx="794" cy="64" r="1.5" />
+    <circle cx="818" cy="64" r="1.5" />
+    <circle cx="842" cy="64" r="1.5" />
+    <circle cx="770" cy="88" r="1.5" />
+    <circle cx="794" cy="88" r="1.5" />
+    <circle cx="818" cy="88" r="1.5" />
+    <circle cx="842" cy="88" r="1.5" />
+  </g>
+
+  <!-- Pulsing halo around Flash mark -->
+  <rect x="52" y="46" width="118" height="118" rx="33" fill="none" stroke="#F86939" stroke-width="2" stroke-opacity="0.45">
+    <animate attributeName="stroke-opacity" values="0.15;0.65;0.15" dur="2.6s" repeatCount="indefinite" />
+  </rect>
+
+  <!-- Flash two-piece lightning blade mark -->
+  <rect x="60" y="54" width="102" height="102" rx="28" fill="#F86939" />
+  <g transform="translate(60, 54) scale(1.59375)">
+    <path d="M36 13 L18 30.5 H35 Z" fill="#F5F4EB" stroke="#F5F4EB" stroke-width="2" stroke-linejoin="round">
+      <animateTransform attributeName="transform" type="translate" values="0,0;1,-1;0,0" dur="2.6s" repeatCount="indefinite" />
+    </path>
+    <path d="M28 51 L46 33.5 H29 Z" fill="#F5F4EB" stroke="#F5F4EB" stroke-width="2" stroke-linejoin="round">
+      <animateTransform attributeName="transform" type="translate" values="0,0;-1,1;0,0" dur="2.6s" repeatCount="indefinite" />
+    </path>
+  </g>
+
+  <!-- Animated typed & shimmering ShareEngine title -->
+  <g clip-path="url(#typingClip)">
+    <text
+      x="216"
+      y="108"
+      fill="url(#titleSheen)"
+      font-family="Inter, 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
+      font-size="68"
+      font-weight="800"
+      letter-spacing="-2.2"
+    >ShareEngine</text>
+  </g>
+
+  <!-- Animated Signal Orange caret tracking typing reveal & pulsing -->
+  <rect x="216" y="52" width="4" height="62" rx="2" fill="#F86939">
+    <animate
+      attributeName="x"
+      values="216;616;616"
+      keyTimes="0;0.22;1"
+      dur="6.5s"
+      repeatCount="indefinite"
+    />
+    <animate
+      attributeName="opacity"
+      values="1;1;0;1;0;1;0;1"
+      dur="1.2s"
+      repeatCount="indefinite"
+    />
+  </rect>
+
+  <!-- Tagline -->
+  <text
+    x="218"
+    y="146"
+    fill="#B8B6AC"
+    font-family="Inter, 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
+    font-size="18.5"
+    font-weight="500"
+    letter-spacing="0.2"
+  >Send at the speed of your Wi-Fi · LAN-First P2P · Zero Cloud</text>
+
+  <!-- Animated LAN packet stream line along bottom -->
+  <line x1="218" y1="172" x2="824" y2="172" stroke="#242424" stroke-width="2.5" stroke-linecap="round" />
+  <rect x="218" y="170.5" width="160" height="3" rx="1.5" fill="url(#streamLine)">
+    <animate attributeName="x" values="218;664;218" dur="3.2s" repeatCount="indefinite" />
+  </rect>
+</svg>

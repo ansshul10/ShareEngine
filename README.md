@@ -1,17 +1,20 @@
 <div align="center">
 
-<img src="apps/web/public/icons/icon-192.png" alt="ShareEngine logo" width="96" height="96" />
+<a href="https://shareengine.pages.dev">
+  <img src="docs/assets/shareengine-hero.svg" alt="ShareEngine — Animated Hero Title Banner" width="820" />
+</a>
 
-# ShareEngine
+<br />
 
 **Send at the speed of your Wi-Fi. Open-source, LAN-first P2P file sharing — no accounts, no cloud storage, no size limits.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-F86939.svg)](LICENSE)
 [![Live Web App](https://img.shields.io/badge/Web_App-shareengine.pages.dev-111111.svg?logo=cloudflarepages&logoColor=F5F4EB)](https://shareengine.pages.dev)
 [![GitHub Release](https://img.shields.io/github/v/release/ansshul10/ShareEngine?color=F86939)](https://github.com/ansshul10/ShareEngine/releases/latest)
-[![Stack](https://img.shields.io/badge/Stack-Rust_%C2%B7_Svelte_5_%C2%B7_WebRTC_%C2%B7_BLAKE3-222222.svg)](#-architecture)
+[![Rust](https://img.shields.io/badge/Core-Rust_%2B_Tokio_%2B_BLAKE3-222222.svg?logo=rust&logoColor=F86939)](#-architecture)
+[![Svelte 5](https://img.shields.io/badge/Web-Svelte_5_%2B_WASM_SIMD128-222222.svg?logo=svelte&logoColor=F86939)](#-architecture)
 
-[Live Web App](https://shareengine.pages.dev) · [Download Turbo](https://github.com/ansshul10/ShareEngine/releases/latest) · [Benchmarks](#-measured-benchmarks) · [Architecture](#-architecture) · [Build from Source](#-building-from-source)
+[Live Web App](https://shareengine.pages.dev) · [Download Turbo](https://github.com/ansshul10/ShareEngine/releases/latest) · [How It Works](#-how-it-works) · [Benchmarks](#-measured-benchmarks) · [Gallery](#-screenshots-gallery) · [Build from Source](#-building-from-source)
 
 </div>
 
@@ -19,35 +22,55 @@
 
 <table>
   <tr>
-    <td align="center" width="72%">
+    <td align="center" valign="top" width="68%">
       <img src="e2e/screenshots/desktop-dark-1440x900.png" alt="ShareEngine Desktop Web UI in Obsidian Dark" />
       <br />
-      <sub><strong>Desktop Web UI</strong> — Live discovery radar, 6-digit pairing &amp; QR, and native Turbo toggle</sub>
+      <sub><strong>Desktop Web UI</strong> — Live discovery radar, 6-digit room pairing &amp; QR, and native Turbo toggle</sub>
     </td>
-    <td align="center" width="28%">
-      <img src="e2e/screenshots/mobile-liquid-dark-390x844.png" alt="ShareEngine Mobile UI with Liquid Glass bottom dock" />
+    <td align="center" valign="top" width="32%">
+      <img src="e2e/screenshots/mobile-liquid-dark-390x844.png" alt="ShareEngine Mobile Web UI in Obsidian Dark with Liquid Glass navbar" width="230" />
       <br />
-      <sub><strong>Mobile Web UI</strong> — Liquid Glass bottom dock &amp; touch-friendly device cards</sub>
+      <sub><strong>Mobile Web UI (Dark)</strong> — Full-page responsive layout with bottom Liquid Glass dock</sub>
     </td>
   </tr>
 </table>
 
 ---
 
+## How It Works
+
+1. **Open Anywhere:** Launch [`shareengine.pages.dev`](https://shareengine.pages.dev) (or install as a PWA) on two devices connected to the same Wi-Fi / LAN — no sign-up, accounts, or cloud storage.
+2. **Discover or Pair Instantly:** Nearby devices on your subnet appear automatically via HMAC-grouped discovery, or connect across Wi-Fi / hotspot subnets in one tap with a **6-digit room code** or **QR scan**.
+3. **Stream Directly Over LAN:** Drop files, folders, text, or URLs. ShareEngine negotiates direct WebRTC (`host/host`), One-Sided HTTP/HTTPS LAN streaming, or Native Rust Multi-TCP+TLS (`Turbo`) and verifies every `4 MiB` block end-to-end with `BLAKE3`.
+
+---
+
+## Transfer Modes Compared
+
+| Mode | Install Needed | Transport | Best For | Key Advantage |
+|---|---|---|---|---|
+| **Web Mode** | None (any browser) | Multi-PC WebRTC (`N=1–8` probes, up to `256 KiB` chunks) | Phone ↔ Phone, quick cross-OS drops | Zero install, adaptive `zstd`, IndexedDB block resume |
+| **One-Sided Turbo** | Desktop helper on 1 side only | Parallel LAN HTTP/HTTPS (`6` XHR + `Blob` streams) | Phone / Browser ↔ Desktop PC | Bypasses WebRTC SCTP limits (`331.8` up / `441.7 MB/s` down) |
+| **Native Turbo Mode** | Desktop helper on both PCs | Multi-TCP+TLS 1.3 (mTLS) + QUIC fallback | Desktop ↔ Desktop large folders / NVMe | Saturates Gigabit / 2.5G+ LAN (`731.4 MB/s` full disk+BLAKE3 loopback) |
+
+> **Honest network note on One-Sided Turbo:** When accessing from `https://shareengine.pages.dev`, browsers block plain HTTP requests on LAN as mixed content — live cross-device One-Sided HTTPS requires a trusted LAN TLS cert (`--lan-cert` / `--lan-key`). When unavailable or blocked, ShareEngine automatically falls back to WebRTC without failing the user workflow.
+
+---
+
 ## Why ShareEngine?
 
-ShareEngine moves files, folders, text, and links between devices on your local network as fast as your physical link allows — without uploading file bytes to any server.
-
-- **Zero-Install Web Mode:** Open [`shareengine.pages.dev`](https://shareengine.pages.dev) on desktop or phone to discover LAN peers via HMAC-grouped subnet matching, 6-digit room codes, or QR invite links. Transfers run over multi-PeerConnection WebRTC data channels with adaptive `zstd` sampling, `4 MiB` `BLAKE3` block verification (via WASM SIMD128), IndexedDB resume bitmaps, and local transfer history with elapsed duration & root hash inspection.
-- **Native Turbo Desktop Helper (`apps/turbo`):** Lightweight Rust system-tray daemon using parallel **Multi-TCP+TLS 1.3 (mTLS)** streams with **QUIC** runtime fallback, native disk I/O without browser memory limits, `shareengine://` OS protocol launch/wake-up, and `Start at login`.
-- **One-Sided Turbo (Browser ↔ Desktop LAN):** Lets a phone or browser with **no app installed** upload to or download from a computer running Desktop Turbo over parallel LAN HTTP/HTTPS streams (`Blob` + `XHR` range pipelining) instead of WebRTC SCTP.
-  > **Honest note:** Live cross-device connections from `https://shareengine.pages.dev` require a trusted LAN TLS certificate (`--lan-cert` / `--lan-key`) because browsers block mixed-content HTTP requests from HTTPS pages; when HTTPS on LAN is unavailable or unreachable, ShareEngine transparently falls back to WebRTC.
-- **Browser Extension (`apps/extension`):** Manifest V3 extension for Chrome, Edge, and Firefox adding right-click **"Send to ShareEngine"** for selected text, links, and images using minimal permissions (`activeTab`, `contextMenus`, `storage`).
-- **Mobile UI & Native Scaffold (`apps/mobile`):** Mobile browsers get a dedicated `390px`-first layout with a 60fps Apple/Telegram-inspired **Liquid Glass** bottom navigation dock. An open-source Tauri 2 + Rust (`se-mobile-core`) native Android Wi-Fi Direct (`WifiP2pManager`) and iOS (`NWBrowser` / `NWListener`) scaffold lives in `apps/mobile` (**In Progress / Build from Source** — not yet published to app stores).
-- **Privacy & Security by Design:**
-  - **LAN-only file path:** Zero TURN relays; file bytes never traverse the signaling server. Every WebRTC peer checks ICE `getStats()` to distinguish direct `host/host` paths (`Verified on your network`) from reflexive NAT hairpinning (`Router NAT path`).
-  - **Zero server storage:** The Oracle Cloud signaling server (`apps/signal`) keeps in-memory rooms only, never logs IPs, and relays tiny signed SDP/presence envelopes only.
-  - **Integrity & Browser Hardening:** End-to-end `4 MiB` + root `BLAKE3` verification, TOFU SAS word verification, relative path sanitization, strict `style-src 'self'` CSP, and explicit `127.0.0.1` Local Network Access consent.
+- **Zero-Install Web & Installable PWA:** Sub-50 KB first-load JS (`43.12 KB` Desktop / `40.31 KB` Mobile gzipped) with separate tailored UIs (`DesktopShell` + `MobileShell`), Service Worker update notifications, and WCAG 2.2 AA contrast.
+- **Mobile-First Liquid Glass Dock:** Pure TypeScript (`requestAnimationFrame`) spring physics, velocity squash/stretch, edge refraction lens, and `prefers-reduced-motion` support (`apps/web/src/views/mobile/LiquidGlassDock.svelte`).
+- **Built-In Speed Lab & Speed Doctor:** Run live `1 / 2 / 4 / 8` PeerConnection ramps, track **Link Efficiency %**, and get plain-language diagnostics for Wi-Fi client isolation, background tab throttling, or router NAT paths.
+- **Folder Streaming & Resume:** Small files under `1 MiB` pack automatically into `8 MiB` virtual streams; browser downloads support File System Access API streaming or store-only `ZIP64` OPFS fallback; dropped transfers resume block-by-block from IndexedDB bitmaps.
+- **Transfer Duration & Local History Inspector:** Every completed, failed, or canceled session saves elapsed time (`durationMs`), average speed, byte size, peer metadata, transport path, and copyable `BLAKE3` root hash strictly inside local IndexedDB (click any item for full details).
+- **Desktop Helper (`apps/turbo`):** Native Rust tray daemon with `shareengine://` OS protocol launch/wake-up, `Start at login`, mDNS peer discovery, and zero browser copy disk I/O.
+- **Browser Extension (`apps/extension`):** Lightweight Manifest V3 extension for Chrome, Edge, and Firefox ("Right-Click → Send to ShareEngine") using only `activeTab`, `contextMenus`, and `storage`.
+- **Native Mobile Scaffold (`apps/mobile`):** Open-source Tauri 2 + `se-mobile-core` Rust/FFI scaffold for Android Wi-Fi Direct (`WifiP2pManager`) and iOS Multipeer (`NWBrowser` / `NWListener`) — **In Progress / Build from Source** (not yet on app stores).
+- **LAN-Only Privacy & Security:**
+  - Zero TURN relays — WebRTC checks ICE `getStats()` after connect (`Verified on your network` for `host/host`, `Router NAT path` for `srflx`).
+  - Zero file persistence or IP logging on the Oracle Cloud signaling relay (`apps/signal`).
+  - TOFU SAS word verification, relative path traversal sanitization, `Cross-Origin-Resource-Policy: cross-origin`, and strict `style-src 'self'` CSP.
 
 ---
 
@@ -64,7 +87,7 @@ ShareEngine moves files, folders, text, and links between devices on your local 
 
 ## Measured Benchmarks
 
-All figures below are **directly measured** on loopback hardware (`Win32 x64 · Intel Core i5-11400H · 15.8 GiB RAM · NVMe SSD · Chromium 159`) from [`bench/results/REPORT.md`](bench/results/REPORT.md) and [`bench/results/*.json`](bench/results/) — never extrapolated. Two-device hardware Wi-Fi / Gigabit Ethernet runs are marked `pending-lan-run` via `pnpm bench:lan`.
+All figures below are **directly measured** on loopback hardware (`Win32 x64 · Intel Core i5-11400H · 15.8 GiB RAM · NVMe SSD · Chromium 159`) from [`bench/results/REPORT.md`](bench/results/REPORT.md) and [`bench/results/*.json`](bench/results/) — zero fabricated or extrapolated claims. Two-device hardware Wi-Fi / Gigabit Ethernet runs remain `pending-lan-run` via `pnpm bench:lan`.
 
 | Benchmark | Measured Throughput | Key Details | Source |
 |---|---|---|---|
@@ -103,15 +126,15 @@ See [`bench/results/REPORT.md`](bench/results/REPORT.md) for the complete WebRTC
     </td>
   </tr>
   <tr>
-    <td align="center" width="50%">
-      <img src="e2e/screenshots/mobile-liquid-dark-390x844.png" alt="Mobile Liquid Glass Dark UI" width="320" />
+    <td align="center" valign="top" width="50%">
+      <img src="e2e/screenshots/mobile-liquid-dark-390x844.png" alt="Mobile Liquid Glass Dark UI full-page view" width="260" />
       <br />
-      <sub><strong>Mobile · Liquid Glass Dock (Dark)</strong></sub>
+      <sub><strong>Mobile · Obsidian Dark + Liquid Glass Dock</strong></sub>
     </td>
-    <td align="center" width="50%">
-      <img src="e2e/screenshots/mobile-light-390x844.png" alt="Mobile Arctic White UI" width="320" />
+    <td align="center" valign="top" width="50%">
+      <img src="e2e/screenshots/mobile-light-390x844.png" alt="Mobile Arctic White UI full-page view" width="260" />
       <br />
-      <sub><strong>Mobile · Arctic White (`#F5F4EB`)</strong></sub>
+      <sub><strong>Mobile · Arctic White + Liquid Glass Dock</strong></sub>
     </td>
   </tr>
 </table>
@@ -152,6 +175,7 @@ See [`bench/results/REPORT.md`](bench/results/REPORT.md) for the complete WebRTC
 | [`crates/se-core`](crates/se-core) | 24-byte frame codecs, `4 MiB` block constants, and `rayon`-accelerated `BLAKE3` hashing |
 | [`crates/se-wasm`](crates/se-wasm) | Zero-glue Rust `wasm32` `BLAKE3` kernel compiled to both scalar (`se_wasm.wasm`) and SIMD128 (`se_wasm_simd.wasm`) |
 | [`crates/se-mobile-core`](crates/se-mobile-core) | Shared Rust core & C FFI bridge for native mobile targets |
+| [`docs/`](docs) | `SPEC.md`, `DECISIONS.md`, `THREAT_MODEL.md`, `DEPLOY.md`, `BENCHMARKS.md`, `THIRD_PARTY.md`, and `PHASE6A_ONE_SIDED_TURBO.md` |
 | [`bench/`](bench) & [`e2e/`](e2e) | WebRTC/QUIC/Disk micro-benchmarks, Playwright E2E suite (25 specs), and Lighthouse CI runner |
 | [`infra/`](infra) | Cloudflare Pages `_headers`/`_redirects`, Oracle Cloud Caddy/Docker scripts, and release manifest signer |
 
@@ -218,7 +242,7 @@ pnpm test:e2e
 pnpm test:lighthouse
 ```
 
-See [`AGENTS.md`](AGENTS.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md) for engineering invariants and architectural decision records.
+See [`AGENTS.md`](AGENTS.md), [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md), and [`docs/DECISIONS.md`](docs/DECISIONS.md) for engineering invariants, threat model, and architectural decision records.
 
 ---
 
