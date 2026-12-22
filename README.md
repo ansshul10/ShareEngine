@@ -1,110 +1,208 @@
+<div align="center">
+
+<img src="apps/web/public/icons/icon-192.png" alt="ShareEngine logo" width="96" height="96" />
+
 # ShareEngine
 
-**LAN-only file, folder, text, and link transfer — built to saturate your local network.**
+**Send at the speed of your Wi-Fi. Open-source, LAN-first P2P file sharing — no accounts, no cloud storage, no size limits.**
 
-> **Phase 5 Status (Launch Ready):** Security hardening, fuzzing, load verification, CI/CD, and documentation complete (`docs/THREAT_MODEL.md`, `docs/DEPLOY.md`, `docs/THIRD_PARTY.md`, `fuzz/`, `apps/signal/tools/loadtest`, `.github/workflows/`, `infra/ci/`). Every UI/documentation figure comes directly from verified benchmark outputs in [bench/results/](bench/results/) (`REPORT.md`, `turbo-loopback.json`, `signal-loadtest.json`); two-device LAN runs remain `pending-lan-run` via `pnpm bench:lan`.
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-F86939.svg)](LICENSE)
+[![Live Web App](https://img.shields.io/badge/Web_App-shareengine.pages.dev-111111.svg?logo=cloudflarepages&logoColor=F5F4EB)](https://shareengine.pages.dev)
+[![GitHub Release](https://img.shields.io/github/v/release/ansshul10/ShareEngine?color=F86939)](https://github.com/ansshul10/ShareEngine/releases/latest)
+[![Stack](https://img.shields.io/badge/Stack-Rust_%C2%B7_Svelte_5_%C2%B7_WebRTC_%C2%B7_BLAKE3-222222.svg)](#-architecture)
+
+[Live Web App](https://shareengine.pages.dev) · [Download Turbo](https://github.com/ansshul10/ShareEngine/releases/latest) · [Benchmarks](#-measured-benchmarks) · [Architecture](#-architecture) · [Build from Source](#-building-from-source)
+
+</div>
+
+<!-- DEMO VIDEO: Drag-and-drop an .mp4/.webm recording in GitHub's README editor here to auto-embed a playing video -->
+
+<table>
+  <tr>
+    <td align="center" width="72%">
+      <img src="e2e/screenshots/desktop-dark-1440x900.png" alt="ShareEngine Desktop Web UI in Obsidian Dark" />
+      <br />
+      <sub><strong>Desktop Web UI</strong> — Live discovery radar, 6-digit pairing &amp; QR, and native Turbo toggle</sub>
+    </td>
+    <td align="center" width="28%">
+      <img src="e2e/screenshots/mobile-liquid-dark-390x844.png" alt="ShareEngine Mobile UI with Liquid Glass bottom dock" />
+      <br />
+      <sub><strong>Mobile Web UI</strong> — Liquid Glass bottom dock &amp; touch-friendly device cards</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## Repository Layout
+## Why ShareEngine?
+
+ShareEngine moves files, folders, text, and links between devices on your local network as fast as your physical link allows — without uploading file bytes to any server.
+
+- **Zero-Install Web Mode:** Open [`shareengine.pages.dev`](https://shareengine.pages.dev) on desktop or phone to discover LAN peers via HMAC-grouped subnet matching, 6-digit room codes, or QR invite links. Transfers run over multi-PeerConnection WebRTC data channels with adaptive `zstd` sampling, `4 MiB` `BLAKE3` block verification (via WASM SIMD128), IndexedDB resume bitmaps, and local transfer history with elapsed duration & root hash inspection.
+- **Native Turbo Desktop Helper (`apps/turbo`):** Lightweight Rust system-tray daemon using parallel **Multi-TCP+TLS 1.3 (mTLS)** streams with **QUIC** runtime fallback, native disk I/O without browser memory limits, `shareengine://` OS protocol launch/wake-up, and `Start at login`.
+- **One-Sided Turbo (Browser ↔ Desktop LAN):** Lets a phone or browser with **no app installed** upload to or download from a computer running Desktop Turbo over parallel LAN HTTP/HTTPS streams (`Blob` + `XHR` range pipelining) instead of WebRTC SCTP.
+  > **Honest note:** Live cross-device connections from `https://shareengine.pages.dev` require a trusted LAN TLS certificate (`--lan-cert` / `--lan-key`) because browsers block mixed-content HTTP requests from HTTPS pages; when HTTPS on LAN is unavailable or unreachable, ShareEngine transparently falls back to WebRTC.
+- **Browser Extension (`apps/extension`):** Manifest V3 extension for Chrome, Edge, and Firefox adding right-click **"Send to ShareEngine"** for selected text, links, and images using minimal permissions (`activeTab`, `contextMenus`, `storage`).
+- **Mobile UI & Native Scaffold (`apps/mobile`):** Mobile browsers get a dedicated `390px`-first layout with a 60fps Apple/Telegram-inspired **Liquid Glass** bottom navigation dock. An open-source Tauri 2 + Rust (`se-mobile-core`) native Android Wi-Fi Direct (`WifiP2pManager`) and iOS (`NWBrowser` / `NWListener`) scaffold lives in `apps/mobile` (**In Progress / Build from Source** — not yet published to app stores).
+- **Privacy & Security by Design:**
+  - **LAN-only file path:** Zero TURN relays; file bytes never traverse the signaling server. Every WebRTC peer checks ICE `getStats()` to distinguish direct `host/host` paths (`Verified on your network`) from reflexive NAT hairpinning (`Router NAT path`).
+  - **Zero server storage:** The Oracle Cloud signaling server (`apps/signal`) keeps in-memory rooms only, never logs IPs, and relays tiny signed SDP/presence envelopes only.
+  - **Integrity & Browser Hardening:** End-to-end `4 MiB` + root `BLAKE3` verification, TOFU SAS word verification, relative path sanitization, strict `style-src 'self'` CSP, and explicit `127.0.0.1` Local Network Access consent.
+
+---
+
+## Download & Platform Support
+
+| Platform / Target | Mode | Status | Link / Source |
+|---|---|---|---|
+| **Any Browser (Desktop & Mobile)** | Web Mode + PWA (`WebRTC` / `One-Sided`) | Live | [`https://shareengine.pages.dev`](https://shareengine.pages.dev) |
+| **Windows / macOS / Linux** | Turbo Desktop App (`Multi-TCP+TLS` / `QUIC`) | Release & Source | [`GitHub Releases`](https://github.com/ansshul10/ShareEngine/releases/latest) |
+| **Chrome / Edge / Firefox** | MV3 Context Menu Extension | Release ZIP & Source | [`apps/extension`](apps/extension) |
+| **Android / iOS** | Native Wi-Fi Direct + Multipeer (`Tauri 2` + `Rust`) | In Progress (Build from Source) | [`apps/mobile`](apps/mobile/README.md) |
+
+---
+
+## Measured Benchmarks
+
+All figures below are **directly measured** on loopback hardware (`Win32 x64 · Intel Core i5-11400H · 15.8 GiB RAM · NVMe SSD · Chromium 159`) from [`bench/results/REPORT.md`](bench/results/REPORT.md) and [`bench/results/*.json`](bench/results/) — never extrapolated. Two-device hardware Wi-Fi / Gigabit Ethernet runs are marked `pending-lan-run` via `pnpm bench:lan`.
+
+| Benchmark | Measured Throughput | Key Details | Source |
+|---|---|---|---|
+| **Desktop Turbo (Raw Framed Loopback)** | **`6,180.8 MB/s`** (`6.18 GB/s`) | `1024 MiB`, Multi-TCP+TLS, 8 streams (`165.7 ms`) | [`turbo-loopback.json`](bench/results/turbo-loopback.json) |
+| **Desktop Turbo (Full Disk-Backed + BLAKE3)** | **`731.4 MB/s`** | `512 MiB`, preallocated writes + `sync_all()` (`700.1 ms`) | [`turbo-loopback.json`](bench/results/turbo-loopback.json) |
+| **One-Sided Turbo Download (Desktop → Browser)** | **`441.7 MB/s`** (`13.80×` WebRTC) | `256 MiB`, 6 XHR `Range` streams + BLAKE3 (`607.8 ms`) | [`one-sided-turbo.json`](bench/results/one-sided-turbo.json) |
+| **One-Sided Turbo Upload (Browser → Desktop)** | **`331.8 MB/s`** | `256 MiB`, 6 XHR `Blob` PUT streams + `sync_all()` (`809.1 ms`) | [`one-sided-turbo.json`](bench/results/one-sided-turbo.json) |
+| **Browser `File.slice()` + WASM SIMD128 BLAKE3** | **`600.1 MB/s`** | `256 MiB`, `4 MiB` blocks (`se_wasm_simd.wasm`, `447.3 ms`) | [`disk-browser.json`](bench/results/disk-browser.json) |
+| **Browser OPFS Out-of-Order Write (`4 MiB`)** | **`718.0 MB/s`** | `256 MiB` via dedicated `SyncAccessHandle` (`373.9 ms`) | [`disk-browser.json`](bench/results/disk-browser.json) |
+| **WebRTC Loopback (Browser ↔ Browser)** | **`32.0 MB/s`** peak / **`27.0 MB/s`** sustained | `N=2` PeerConnections, Worker transferable channel | [`webrtc-loopback.json`](bench/results/webrtc-loopback.json) |
+| **Signaling Server Concurrency Load Test** | **`5,000`** concurrent sockets (`0` failed) | `10,000` relayed signals, **`19.1 ms`** p50 connect latency | [`signal-loadtest.json`](bench/results/signal-loadtest.json) |
+
+### Web App Footprint & Lighthouse
+
+- **First-load JS bundle (`<= 50 KB` budget):** **`43.12 KB`** Desktop / **`40.31 KB`** Mobile (gzipped transitive closure)
+- **First-load CSS (`<= 15 KB` budget):** **`8.87 KB`** Desktop / **`9.24 KB`** Mobile (gzip)
+- **Lighthouse CI scores:** Desktop **`100`** Performance (`586 ms` LCP, `0.004` CLS) · Mobile **`96`** Performance (`2531 ms` LCP, `0` CLS) · Accessibility, Best Practices & SEO **`100`** on both.
+
+See [`bench/results/REPORT.md`](bench/results/REPORT.md) for the complete WebRTC matrix, `quic-lab` vs `tcp_tls`, and `disk-lab` storage breakdowns.
+
+---
+
+## Screenshots Gallery
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="e2e/screenshots/desktop-dark-1440x900.png" alt="Desktop Obsidian Dark UI" />
+      <br />
+      <sub><strong>Desktop · Obsidian Dark (`#111111`)</strong></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="e2e/screenshots/desktop-light-1440x900.png" alt="Desktop Arctic White UI" />
+      <br />
+      <sub><strong>Desktop · Arctic White (`#F5F4EB`)</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="e2e/screenshots/mobile-liquid-dark-390x844.png" alt="Mobile Liquid Glass Dark UI" width="320" />
+      <br />
+      <sub><strong>Mobile · Liquid Glass Dock (Dark)</strong></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="e2e/screenshots/mobile-light-390x844.png" alt="Mobile Arctic White UI" width="320" />
+      <br />
+      <sub><strong>Mobile · Arctic White (`#F5F4EB`)</strong></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Architecture
 
 ```text
-shareengine/
-  AGENTS.md                # Non-negotiables, product definition, speed targets
-  docs/                    # SPEC.md, DECISIONS.md, THREAT_MODEL.md, DEPLOY.md, BENCHMARKS.md, THIRD_PARTY.md
-  .github/workflows/       # CI, Cloudflare Pages deploy, and tagged cross-OS Turbo release signing
-  crates/
-    se-core/               # Binary framing header, block size constants, BLAKE3 helpers
-    se-proto/              # Wire protocol types (serde + ts-rs -> apps/web/src/lib/proto)
-    se-wasm/               # Pure-Rust BLAKE3 wasm32-unknown-unknown kernel (no C glue)
-    se-mobile-core/        # Shared Android/iOS Rust transfer core (Multi-TCP+TLS, BLAKE3, mDNS, C FFI)
-  apps/
-    signal/                # Rust axum/tokio WebSocket signaling server + tools/loadtest
-    turbo/                 # Rust Turbo agent (Multi-TCP+TLS/QUIC, mDNS, tray + loopback API, LAN HTTP/HTTPS)
-    web/                   # Svelte 5 + Vite + TS PWA (strict Desktop/Mobile split, /lab, /how-it-works, SW)
-    extension/             # Manifest V3 browser extension (dist/chrome + dist/firefox)
-    mobile/                # Tauri 2 Mobile + Android Wi-Fi Direct / iOS Network scaffold (see apps/mobile/README.md)
-  fuzz/                    # libFuzzer targets + adversarial seed corpus (cargo +nightly fuzz)
-  bench/
-    webrtc-lab/            # Browser WebRTC DataChannel matrix lab (loopback + LAN HTTPS)
-    quic-lab/              # Rust QUIC (quinn) vs Multi-TCP+TLS (rustls) benchmark
-    disk-lab/              # Native Rust + Browser OPFS/FSA disk & hashing benchmarks
-    scripts/               # Single-command LAN coordinator & SVG/REPORT.md generator
-    results/               # Saved CSV/JSON benchmark outputs, charts/, REPORT.md, turbo-loopback.json, signal-loadtest.json
-  e2e/                     # Playwright E2E tests (phase1–phase5 + Lighthouse CI)
-  infra/
-    cloudflare/            # Cloudflare Pages _headers, _redirects, wrangler.toml
-    oracle/                # Oracle Cloud VM setup.sh, systemd unit, Caddyfile, CF firewall refresh, deploy.sh
-    ci/                    # Release checksum + Ed25519 manifest signer (sign-update-manifest.mjs)
++----------------------+      WSS /ws (SDP & presence only)     +----------------------+
+|   Browser Peer A     | <------------------------------------> |  apps/signal (Rust)  |
+|  Svelte 5 PWA + WASM |                                        | In-memory rooms only |
++----------+-----------+      WSS /ws (SDP & presence only)     +----------+-----------+
+           |                                                               ^
+           | 1. Web Mode: Multi-PC WebRTC (4 MiB BLAKE3, host/host only)   |
+           | 2. One-Sided Turbo: Parallel LAN HTTP/HTTPS (XHR + Blob)      |
+           v                                                               |
++----------+-----------+      Local Loopback (127.0.0.1 + Bearer)          |
+|   Browser Peer B     | <------------------------------------------------>|
+| or Mobile Browser    |                                                   |
++----------------------+      3. Turbo Mode: Multi-TCP+TLS / QUIC          v
+                              +--------------------------------------------+
+                              |           apps/turbo (Rust Daemon)         |
+                              |  Tray · mDNS · shareengine:// · Disk I/O   |
+                              +--------------------------------------------+
 ```
 
----
+### Monorepo Directory Map
 
-## Local Development (Single Machine)
-
-1. Install JS dependencies and generate subsetted fonts:
-   ```bash
-   pnpm install
-   ```
-2. Start the Rust signaling server (`apps/signal`):
-   ```bash
-   cargo run -p signal
-   ```
-3. Start the Svelte web app (`apps/web`) in another terminal:
-   ```bash
-   pnpm --filter @shareengine/web dev
-   ```
-4. Open `http://localhost:5173` in two browser tabs or two browser contexts.
-5. *(Optional — Desktop Turbo mode & One-Sided Turbo)* Start the native Turbo agent (`apps/turbo`) and click **Connect Turbo** inside the Desktop UI (never auto-probed on initial page load):
-   ```bash
-   cargo run -p turbo -- --port 47821
-   # Opt-in One-Sided Turbo (allows Mobile/Desktop browsers with no app to transfer at parallel TCP speed):
-   cargo run -p turbo -- --port 47821 --lan-http
-   # With trusted mkcert / LAN HTTPS TLS cert (required when web origin is HTTPS):
-   cargo run -p turbo -- --port 47821 --lan-cert cert.pem --lan-key key.pem --lan-host 192-168-1-42.lan.<DOMAIN>
-   # Loopback speed gate benchmark:
-   cargo run --release -p turbo -- bench-loopback --bytes-mib 1024 --streams 8 --out bench/results/turbo-loopback.json
-   ```
+| Path | Purpose |
+|---|---|
+| [`apps/web`](apps/web) | Svelte 5 + Vite + TypeScript PWA with strict Desktop/Mobile shell separation, Web Workers, OPFS offload, and Service Worker |
+| [`apps/turbo`](apps/turbo) | Native Rust Turbo helper daemon (Multi-TCP+TLS/QUIC, mDNS discovery, One-Sided LAN server, tray UI, `shareengine://` handler) |
+| [`apps/signal`](apps/signal) | Lightweight Axum/Tokio WebSocket signaling server (`5,000+` concurrent sockets) + [`tools/loadtest`](apps/signal/tools/loadtest) |
+| [`apps/extension`](apps/extension) | Manifest V3 right-click **"Send to ShareEngine"** extension targeting Chrome, Edge, and Firefox |
+| [`apps/mobile`](apps/mobile) | Tauri 2 Mobile + Android Wi-Fi Direct / iOS Network scaffold *(build from source)* |
+| [`crates/se-proto`](crates/se-proto) | Wire protocol structs shared between Rust and TypeScript (`ts-rs` bindings) |
+| [`crates/se-core`](crates/se-core) | 24-byte frame codecs, `4 MiB` block constants, and `rayon`-accelerated `BLAKE3` hashing |
+| [`crates/se-wasm`](crates/se-wasm) | Zero-glue Rust `wasm32` `BLAKE3` kernel compiled to both scalar (`se_wasm.wasm`) and SIMD128 (`se_wasm_simd.wasm`) |
+| [`crates/se-mobile-core`](crates/se-mobile-core) | Shared Rust core & C FFI bridge for native mobile targets |
+| [`bench/`](bench) & [`e2e/`](e2e) | WebRTC/QUIC/Disk micro-benchmarks, Playwright E2E suite (25 specs), and Lighthouse CI runner |
+| [`infra/`](infra) | Cloudflare Pages `_headers`/`_redirects`, Oracle Cloud Caddy/Docker scripts, and release manifest signer |
 
 ---
 
-## Testing Across Two Real Devices on LAN (HTTPS Required)
+## Building from Source
 
-WebRTC host candidate discovery and File System Access / OPFS APIs require a **Secure Context (`https://`)** when accessed over a LAN IP (e.g., `https://192.168.1.42:5173`).
+### Prerequisites
 
-1. Install [`mkcert`](https://github.com/FiloSottile/mkcert) and trust a local CA on your machine:
-   ```bash
-   mkcert -install
-   mkcert -cert-file cert.pem -key-file key.pem localhost 127.0.0.1 <YOUR_LAN_IP>
-   ```
-2. Start `apps/signal` bound to all interfaces (`0.0.0.0`) with your LAN origin allowed:
-   ```bash
-   SE_BIND=0.0.0.0:8787 SE_ALLOWED_ORIGINS=https://<YOUR_LAN_IP>:5173 cargo run -p signal
-   ```
-   *(For WSS behind TLS on LAN, terminate TLS with Caddy/mkcert in front of `127.0.0.1:8787`, or pass `?signal=ws://<YOUR_LAN_IP>:8787/ws` only during local testing.)*
-3. Start Vite with your `mkcert` certificate:
-   ```bash
-   SE_DEV_TLS_CERT=cert.pem SE_DEV_TLS_KEY=key.pem pnpm --filter @shareengine/web dev -- --host 0.0.0.0
-   ```
-4. Open `https://<YOUR_LAN_IP>:5173` on both devices on the same Wi-Fi network.
+- **Node.js** `>= 22` and **pnpm** `9.15.9`
+- **Rust** toolchain (`stable`, plus `wasm32-unknown-unknown` target for `se-wasm`)
 
----
+### 1. Web App (`apps/web`)
 
-## Browser Extension (`apps/extension` — Chrome, Edge & Firefox)
+```bash
+pnpm install
+cargo run -p signal                  # Terminal 1: Start local WebSocket signaling server (:8787)
+pnpm --filter @shareengine/web dev   # Terminal 2: Start Vite web client (:5173)
+```
 
-Build both Manifest V3 bundles (`dist/chrome` and `dist/firefox`) using only minimal permissions (`activeTab`, `contextMenus`, `storage` — zero broad host permissions):
+For cross-device LAN testing (HTTPS required for WebRTC/OPFS on non-localhost IPs):
+
+```bash
+mkcert -install
+mkcert -cert-file cert.pem -key-file key.pem localhost 127.0.0.1 <YOUR_LAN_IP>
+SE_BIND=0.0.0.0:8787 SE_ALLOWED_ORIGINS=https://<YOUR_LAN_IP>:5173 cargo run -p signal
+SE_DEV_TLS_CERT=cert.pem SE_DEV_TLS_KEY=key.pem pnpm --filter @shareengine/web dev -- --host 0.0.0.0
+```
+
+### 2. Native Rust Binaries (`apps/turbo` & `apps/signal`)
+
+```bash
+cargo build --release -p turbo -p signal
+# Run Turbo helper with opt-in One-Sided LAN listener:
+./target/release/shareengine-turbo --port 47821 --lan-http
+```
+
+### 3. Browser Extension (`apps/extension`)
 
 ```bash
 pnpm --filter @shareengine/extension build
 ```
 
-- **Chrome / Microsoft Edge:** Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select `apps/extension/dist/chrome`.
-- **Firefox:** Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…**, and select `apps/extension/dist/firefox/manifest.json`.
-- **Usage:** Right-click selected text, links, images, or pages (`Send to ShareEngine`) or click the toolbar icon to beam via the open ShareEngine tab (`#se-ext=` fragment, `focus-existing`) or directly through the local Turbo agent (`127.0.0.1:47821–47830` with tray approval).
+- **Chrome / Edge:** Load unpacked from `apps/extension/dist/chrome`.
+- **Firefox:** Load temporary add-on from `apps/extension/dist/firefox/manifest.json`.
 
 ---
 
-## Quality Gates & E2E Tests
+## Contributing
+
+Contributions are welcome! Before opening a pull request, please ensure all project quality and bundle gates stay green:
 
 ```bash
 cargo fmt --check
@@ -120,11 +218,10 @@ pnpm test:e2e
 pnpm test:lighthouse
 ```
 
+See [`AGENTS.md`](AGENTS.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md) for engineering invariants and architectural decision records.
+
 ---
 
-## Security, Deployment & Evidence
+## License
 
-- **Security Threat Model & Fuzzing:** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
-- **Production Deployment Runbook (Cloudflare + Oracle VM):** [docs/DEPLOY.md](docs/DEPLOY.md)
-- **Third-Party Licenses & Audit Status:** [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md)
-- **Measured Benchmarks & Method:** [bench/results/REPORT.md](bench/results/REPORT.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
+ShareEngine is open-source software licensed under the **[Apache License, Version 2.0](LICENSE)**.
