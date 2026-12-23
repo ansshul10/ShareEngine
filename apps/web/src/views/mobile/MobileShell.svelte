@@ -147,6 +147,10 @@
       sheetInitialBundle = null;
     }
   }
+  const dockBadges = $derived({
+    ...(peers.length > 0 ? { "/devices": peers.length } : {}),
+    ...(resumable.length > 0 ? { "/history": resumable.length } : {}),
+  });
 </script>
 
 <div class="mb-root">
@@ -349,7 +353,7 @@
   </footer>
 
 
-  <LiquidGlassDock activePath={activeNavPath} {onNavigate} />
+  <LiquidGlassDock activePath={activeNavPath} {onNavigate} badges={dockBadges} />
 </div>
 
 {#if sheetPeers && sheetPeers.length > 0}

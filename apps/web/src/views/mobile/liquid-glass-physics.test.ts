@@ -5,9 +5,11 @@ import {
   computeInversePillPolygon,
   computeVelocityDeform,
   DOCK_SPRING,
+  generateLensNormalMapDataUrl,
   resolveTabIndex,
   snapTabIndexFromLens,
   stepSpring,
+  supportsSvgDisplacementRefraction,
 } from "./liquid-glass-physics.js";
 
 describe("liquid-glass spring physics", () => {
@@ -80,6 +82,11 @@ describe("liquid-glass spring physics", () => {
     const poly = computeInversePillPolygon(clip.leftPx, clip.rightPx, 360, 54);
     expect(poly.startsWith("polygon(evenodd, -1px -1px,")).toBe(true);
     expect(computeInversePillPolygon(0, 360, 360, 54)).toBe("none");
+  });
+
+  it("handles normal map and SVG refraction detection safely in non-DOM environments", () => {
+    expect(generateLensNormalMapDataUrl(96, 54)).toBe("");
+    expect(supportsSvgDisplacementRefraction()).toBe(false);
   });
 });
 

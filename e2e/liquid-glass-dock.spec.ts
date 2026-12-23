@@ -79,6 +79,16 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
   });
 
   const page = await ctx.newPage();
+  const consoleErrors: string[] = [];
+  page.on("pageerror", (err) => consoleErrors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      const text = msg.text();
+      if (!text.includes("ws://127.0.0.1:8787/ws")) {
+        consoleErrors.push(text);
+      }
+    }
+  });
 
   try {
     await page.goto(APP_URL);
@@ -88,9 +98,14 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
     await expect(dock).toBeVisible();
     await page.waitForTimeout(250);
 
-    // 1) Rest screenshot (Obsidian Dark) & geometry check
+    // 1) Rest screenshot (Obsidian Dark) & geometry + zero-overflow check
     const dockOverflow = await dock.evaluate((el) => getComputedStyle(el).overflow);
     expect(dockOverflow).toBe("visible");
+
+    const hasOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    );
+    expect(hasOverflow).toBe(false);
 
     const dockBox = await dock.boundingBox();
     expect(dockBox).not.toBeNull();
@@ -110,12 +125,14 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
 
     const lens = dock.locator(".mb-lg-lens");
     const layerB = dock.locator(".mb-lg-layer-b");
+    const displaceEl = dock.locator("feDisplacementMap");
 
     const restLensBox = await lens.boundingBox();
     if (!restLensBox) throw new Error("Missing resting lens box");
     expect(Math.abs(restLensBox.height - 54)).toBeLessThan(0.5);
+    expect(await layerB.evaluate((el) => getComputedStyle(el).filter)).toBe("none");
 
-    // 2) Press & hold: lens inflates outside the dock borders
+    // 2) Press & hold: lens inflates outside the dock borders + activates optical refraction
     await page.mouse.move(trackBox.x + slotW * 0.5, midY);
     await page.mouse.down();
     await page.waitForTimeout(240);
@@ -125,21 +142,31 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
     if (!inflatedBox) throw new Error("Missing inflated lens box");
     expect(inflatedBox.height).toBeGreaterThan(dockBox.height);
 
-    // 3) Scrub across Devices toward History: Layer B clip-path refracts optically
+    const heldScale = Number((await displaceEl.getAttribute("scale")) ?? "0");
+    expect(heldScale).toBeGreaterThan(2);
+
+    await page.screenshot({
+      path: path.join(screenshotsDir, "mobile-liquid-dark-held-390x844.png"),
+      fullPage: false,
+    });
+
+    // 3) Scrub across Devices toward History: Layer B clip-path + SVG filter warp + velocity stretch
     await page.mouse.move(trackBox.x + slotW * 2.15, midY, { steps: 14 });
-    await page.waitForTimeout(60);
+    await page.waitForTimeout(45);
     await expect(dock).toHaveAttribute("data-dragging", "true");
 
     const activeClip = await layerB.evaluate((el) => getComputedStyle(el).clipPath);
     expect(activeClip).not.toBe("none");
     expect(activeClip).not.toContain("100%");
+    const activeFilter = await layerB.evaluate((el) => getComputedStyle(el).filter);
+    expect(activeFilter).toContain("se-liquid-refract");
 
     await page.screenshot({
       path: path.join(screenshotsDir, "mobile-liquid-dark-drag-390x844.png"),
       fullPage: false,
     });
 
-    // Release -> snaps cleanly into History and contracts inside dock
+    // Release -> snaps cleanly into History and contracts inside dock with 0 idle filter
     await page.mouse.up();
     await expect(page.getByRole("heading", { name: /History/ })).toBeVisible();
     await expect(dock).toHaveAttribute("data-inflated", "false");
@@ -148,6 +175,7 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
     const settledBox = await lens.boundingBox();
     if (!settledBox) throw new Error("Missing settled lens box");
     expect(Math.abs(settledBox.height - 54)).toBeLessThan(0.5);
+    expect(await layerB.evaluate((el) => getComputedStyle(el).filter)).toBe("none");
 
     // 4) Rubber-band overscroll past right edge of Settings
     await dock.getByRole("button", { name: "Settings" }).click();
@@ -172,13 +200,17 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
       trackBox.x + trackBox.width + 3,
     );
 
-    // 5) Keyboard accessibility (ArrowLeft -> History)
+    // 5) Keyboard accessibility (ArrowLeft -> History, ArrowRight -> Settings)
     const settingsBtn = dock.getByRole("button", { name: "Settings" });
     await settingsBtn.focus();
     await page.keyboard.press("ArrowLeft");
     await expect(page.getByRole("heading", { name: /History/ })).toBeVisible();
+    await expect(dock.getByRole("button", { name: "History" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
 
-    // 6) Arctic White theme rest + active drag screenshots
+    // 6) Arctic White theme rest + held + active drag screenshots
     await page.getByRole("button", { name: "Light theme" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await dock.getByRole("button", { name: "Send" }).click();
@@ -192,9 +224,16 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
 
     await page.mouse.move(trackBox.x + slotW * 0.5, midY);
     await page.mouse.down();
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(240);
+    await expect(dock).toHaveAttribute("data-inflated", "true");
+
+    await page.screenshot({
+      path: path.join(screenshotsDir, "mobile-liquid-light-held-390x844.png"),
+      fullPage: false,
+    });
+
     await page.mouse.move(trackBox.x + slotW * 1.48, midY, { steps: 12 });
-    await page.waitForTimeout(60);
+    await page.waitForTimeout(45);
 
     await page.screenshot({
       path: path.join(screenshotsDir, "mobile-liquid-light-drag-390x844.png"),
@@ -212,6 +251,7 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
         ).__seDockCspViolations ?? [],
     );
     expect(violations).toEqual([]);
+    expect(consoleErrors).toEqual([]);
   } finally {
     await ctx.close();
     await browser.close();

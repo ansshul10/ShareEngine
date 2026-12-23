@@ -196,3 +196,89 @@ export function computeInversePillPolygon(
   return `polygon(evenodd, ${pts.join(", ")})`;
 }
 
+const normalMapCache = new Map<string, string>();
+
+/**
+ * Generates a procedural RGBA normal map (data:image/png) for a convex pill glass lens.
+ * Center remains neutral (128,128) so active icons/labels stay sharp; outer ~22% curved
+ * bezel encodes radial surface normals for <feDisplacementMap> edge refraction.
+ */
+export function generateLensNormalMapDataUrl(width: number, height: number): string {
+  if (typeof document === "undefined") return "";
+  const w = clamp(Math.round(width / 2) * 2, 48, 256);
+  const h = clamp(Math.round(height / 2) * 2, 32, 128);
+  const key = `${w}x${h}`;
+  const cached = normalMapCache.get(key);
+  if (cached) return cached;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+  const hw = w / 2;
+  const hh = h / 2;
+  const r = hh;
+  const ax = Math.max(0, hw - r);
+  const bezel = r * 0.44; // ~22% of total pill height along curved perimeter
+
+  for (let y = 0; y < h; y++) {
+    const py = y + 0.5 - hh;
+    for (let x = 0; x < w; x++) {
+      const px = x + 0.5 - hw;
+      const qx = px - clamp(px, -ax, ax);
+      const qy = py;
+      const distFromSpine = Math.hypot(qx, qy);
+      const idx = (y * w + x) * 4;
+
+      let nr = 128;
+      let ng = 128;
+
+      if (distFromSpine > 0.001) {
+        const distFromEdge = Math.max(0, r - distFromSpine);
+        if (distFromEdge < bezel) {
+          const u = 1 - distFromEdge / bezel;
+          // Smooth convex glass lip profile: gentle rise, strong rim curve
+          const slope = Math.pow(Math.sin(u * Math.PI * 0.5), 1.35);
+          const gx = qx / distFromSpine;
+          const gy = qy / distFromSpine;
+          nr = clamp(Math.round(128 + gx * slope * 126), 1, 255);
+          ng = clamp(Math.round(128 + gy * slope * 126), 1, 255);
+        }
+      }
+
+      data[idx] = nr;
+      data[idx + 1] = ng;
+      data[idx + 2] = 128;
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  const url = canvas.toDataURL("image/png");
+  if (normalMapCache.size > 16) {
+    const firstKey = normalMapCache.keys().next().value;
+    if (firstKey !== undefined) normalMapCache.delete(firstKey);
+  }
+  normalMapCache.set(key, url);
+  return url;
+}
+
+/**
+ * Feature-detects reliable SVG <feDisplacementMap> + <feImage> support on HTML layers.
+ * Falls back gracefully on Safari/WebKit or Firefox where HTML+clip-path+feImage can clip/blank.
+ */
+export function supportsSvgDisplacementRefraction(): boolean {
+  if (typeof navigator === "undefined" || typeof document === "undefined") return false;
+  if (typeof SVGFEImageElement === "undefined" || typeof SVGFEDisplacementMapElement === "undefined") {
+    return false;
+  }
+  const ua = navigator.userAgent;
+  const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR/i.test(ua);
+  const isFirefox = /Firefox|FxiOS/i.test(ua);
+  return !isSafari && !isFirefox;
+}
+

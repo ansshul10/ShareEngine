@@ -8,19 +8,22 @@
     computeVelocityDeform,
     DEFORM_SPRING,
     DOCK_SPRING,
+    generateLensNormalMapDataUrl,
     isSpringSettled,
     resolveTabIndex,
     snapTabIndexFromLens,
     stepSpring,
+    supportsSvgDisplacementRefraction,
     type SpringState,
   } from "./liquid-glass-physics.js";
 
   interface Props {
     activePath: string;
     onNavigate: (path: string) => void;
+    badges?: Partial<Record<string, number | boolean>>;
   }
 
-  const { activePath, onNavigate }: Props = $props();
+  const { activePath, onNavigate, badges = {} }: Props = $props();
 
   const NAV_ITEMS = [
     { href: "/", label: "Send", icon: "send" },
@@ -33,12 +36,19 @@
   let lensEl = $state<HTMLDivElement | undefined>(undefined);
   let layerAEl = $state<HTMLDivElement | undefined>(undefined);
   let layerBEl = $state<HTMLDivElement | undefined>(undefined);
+  let filterEl = $state<SVGFilterElement | undefined>(undefined);
+  let feImageEl = $state<SVGFEImageElement | undefined>(undefined);
+  let feDisplaceEl = $state<SVGFEDisplacementMapElement | undefined>(undefined);
   const tabButtons: Array<HTMLButtonElement | undefined> = [];
 
   let lensReady = $state(false);
   let lensVisible = $state(true);
   let isPressed = $state(false);
   let isDragging = $state(false);
+  let supportsRefract = false;
+  let lastNormalKey = "";
+
+  const LAYER_B_PAD_Y = 12;
 
   const activeIndex = $derived(NAV_ITEMS.findIndex((item) => item.href === activePath));
 
@@ -92,27 +102,68 @@
     if (!lensEl || !layerBEl || slotWidth <= 0 || trackWidth <= 0) return;
 
     const stretch = Math.max(1, springStretchX.value);
-    const scaleX = (1 + springInflate.value * 0.18) * stretch;
-    const scaleY = (1 + springInflate.value * 0.42) / Math.pow(stretch, 1.35);
+    const scaleX = (1 + springInflate.value * 0.16) * stretch;
+    const scaleY = (1 + springInflate.value * 0.36) / Math.pow(stretch, 1.3);
 
     lensEl.style.width = `${slotWidth.toFixed(2)}px`;
     lensEl.style.transform = `translate3d(${springX.value.toFixed(2)}px, 0, 0) scale(${scaleX.toFixed(4)}, ${scaleY.toFixed(4)}) skewX(${springSkew.value.toFixed(2)}deg)`;
+    lensEl.style.setProperty("--lg-sheen-px", `${(-springParallax.value * 1.4).toFixed(2)}px`);
 
     if (!lensVisible) {
       if (layerAEl) layerAEl.style.clipPath = "none";
-      layerBEl.style.clipPath = "inset(0px 100% 0px 0px round 9999px)";
+      layerBEl.style.clipPath = `inset(${LAYER_B_PAD_Y}px 100% ${LAYER_B_PAD_Y}px 0px round 9999px)`;
+      layerBEl.style.filter = "none";
       layerBEl.style.setProperty("--lg-px", "0px");
       return;
     }
 
     const { leftPx, rightPx } = computeClipInsets(springX.value, slotWidth, scaleX, trackWidth);
-    const innerScale = 1.13 + springInflate.value * 0.07;
+    const visualWidth = slotWidth * scaleX;
+    const visualHeight = trackHeight * scaleY;
+    const visualLeft = springX.value - (visualWidth - slotWidth) / 2;
+    const visualTopInTrack = (trackHeight - visualHeight) / 2;
+    const topClip = clamp(LAYER_B_PAD_Y + visualTopInTrack, 0, trackHeight + LAYER_B_PAD_Y * 2);
+    const bottomClip = topClip;
+
+    const innerScale = 1 + springInflate.value * 0.12;
     if (layerAEl) {
       layerAEl.style.clipPath = computeInversePillPolygon(leftPx, rightPx, trackWidth, trackHeight);
     }
-    layerBEl.style.clipPath = `inset(0px ${rightPx.toFixed(2)}px 0px ${leftPx.toFixed(2)}px round 9999px)`;
+    layerBEl.style.clipPath = `inset(${topClip.toFixed(2)}px ${rightPx.toFixed(2)}px ${bottomClip.toFixed(2)}px ${leftPx.toFixed(2)}px round 9999px)`;
     layerBEl.style.setProperty("--lg-px", `${springParallax.value.toFixed(2)}px`);
     layerBEl.style.setProperty("--lg-scale", innerScale.toFixed(4));
+
+    if (supportsRefract && filterEl && feImageEl && feDisplaceEl && !prefersReducedMotion()) {
+      const speedBoost = clamp(Math.abs(springX.velocity) / 650, 0, 1);
+      const inMotion = isPressed || isDragging || !isSpringSettled(springX, xTarget, 0.35);
+      const refractAmp = inMotion ? springInflate.value * 11.5 + speedBoost * 5.5 : 0;
+
+      if (refractAmp >= 0.35) {
+        const qW = Math.round(visualWidth / 4) * 4;
+        const qH = Math.round(visualHeight / 4) * 4;
+        const nKey = `${qW}x${qH}`;
+        if (nKey !== lastNormalKey) {
+          const url = generateLensNormalMapDataUrl(qW, qH);
+          if (url) {
+            feImageEl.setAttribute("href", url);
+            lastNormalKey = nKey;
+          }
+        }
+        filterEl.setAttribute("width", String(Math.ceil(trackWidth + 32)));
+        filterEl.setAttribute("height", String(Math.ceil(trackHeight + LAYER_B_PAD_Y * 2 + 12)));
+        feImageEl.setAttribute("x", visualLeft.toFixed(2));
+        feImageEl.setAttribute("y", (LAYER_B_PAD_Y + visualTopInTrack).toFixed(2));
+        feImageEl.setAttribute("width", visualWidth.toFixed(2));
+        feImageEl.setAttribute("height", visualHeight.toFixed(2));
+        feDisplaceEl.setAttribute("scale", refractAmp.toFixed(2));
+        layerBEl.style.filter = "url(#se-liquid-refract)";
+      } else {
+        feDisplaceEl.setAttribute("scale", "0");
+        layerBEl.style.filter = "none";
+      }
+    } else {
+      layerBEl.style.filter = "none";
+    }
   }
 
   function stopLoop(): void {
@@ -361,14 +412,21 @@
     suppressClickUntil = performance.now() + 90;
     lensVisible = true;
     xTarget = targetIdx * slotWidth;
-    triggerHaptic(8);
+    if (!wasDragging && moved < 6 && targetIdx !== activeIndex && !prefersReducedMotion()) {
+      // Subtle liquid lift impulse during quick tap travel
+      springInflate = { value: Math.max(springInflate.value, 0.25), velocity: 2.8 };
+    }
+    triggerHaptic(6);
     activateTab(targetIdx);
     ensureLoop();
   }
 
   function handleButtonClick(index: number): void {
     if (performance.now() <= suppressClickUntil) return;
-    triggerHaptic(8);
+    triggerHaptic(6);
+    if (index !== activeIndex && !prefersReducedMotion()) {
+      springInflate = { value: Math.max(springInflate.value, 0.25), velocity: 2.8 };
+    }
     activateTab(index);
   }
 
@@ -397,13 +455,30 @@
 
   onMount(() => {
     hasMounted = true;
+    supportsRefract = supportsSvgDisplacementRefraction();
     measureTrack(true);
-    if (!trackEl || typeof ResizeObserver === "undefined") return;
+    const themeObs =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            applyFrameToDom();
+          })
+        : null;
+    themeObs?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+
+    if (!trackEl || typeof ResizeObserver === "undefined") {
+      return () => themeObs?.disconnect();
+    }
     const obs = new ResizeObserver(() => {
       measureTrack(!isDragging && !isPressed);
     });
     obs.observe(trackEl);
-    return () => obs.disconnect();
+    return () => {
+      obs.disconnect();
+      themeObs?.disconnect();
+    };
   });
 
   onDestroy(() => {
@@ -480,6 +555,22 @@
   {/if}
 {/snippet}
 
+{#snippet tabBadge(badge: number | boolean | undefined, isRefractLayer: boolean)}
+  {#if typeof badge === "number" && badge > 0}
+    <span
+      class={isRefractLayer ? "mb-lg-badge mb-lg-badge-b" : "mb-lg-badge"}
+      aria-hidden={isRefractLayer ? "true" : undefined}
+    >
+      {badge > 99 ? "99+" : badge}
+    </span>
+  {:else if badge === true}
+    <span
+      class={isRefractLayer ? "mb-lg-badge-dot mb-lg-badge-b" : "mb-lg-badge-dot"}
+      aria-hidden={isRefractLayer ? "true" : undefined}
+    ></span>
+  {/if}
+{/snippet}
+
 <nav
   class="mb-lg-dock"
   aria-label="Mobile navigation"
@@ -488,32 +579,33 @@
 >
   <svg class="mb-lg-svg-defs" aria-hidden="true" focusable="false">
     <defs>
-      <filter id="se-liquid-refract" x="-15%" y="-15%" width="130%" height="130%">
-        <feGaussianBlur in="SourceAlpha" stdDeviation="1.4" result="blur" />
-        <feSpecularLighting
-          in="blur"
-          surfaceScale="2.5"
-          specularConstant="0.85"
-          specularExponent="18"
-          lighting-color="#ffffff"
-          result="spec"
-        >
-          <fePointLight x="60" y="-40" z="120" />
-        </feSpecularLighting>
-        <feComposite in="spec" in2="SourceAlpha" operator="in" result="specMask" />
-        <feTurbulence type="fractalNoise" baseFrequency="0.025" numOctaves="1" seed="3" result="noise" />
+      <filter
+        bind:this={filterEl}
+        id="se-liquid-refract"
+        filterUnits="userSpaceOnUse"
+        color-interpolation-filters="sRGB"
+        x="-16"
+        y="-16"
+        width="440"
+        height="90"
+      >
+        <feImage
+          bind:this={feImageEl}
+          x="0"
+          y="12"
+          width="90"
+          height="54"
+          preserveAspectRatio="none"
+          result="normalMap"
+        />
         <feDisplacementMap
+          bind:this={feDisplaceEl}
           in="SourceGraphic"
-          in2="noise"
-          scale="2.5"
+          in2="normalMap"
+          scale="0"
           xChannelSelector="R"
           yChannelSelector="G"
-          result="displaced"
         />
-        <feMerge>
-          <feMergeNode in="displaced" />
-          <feMergeNode in="specMask" />
-        </feMerge>
       </filter>
     </defs>
   </svg>
@@ -554,18 +646,24 @@
           onclick={() => handleButtonClick(i)}
         >
           <span class="mb-lg-tab-inner">
-            {@render tabIcon(item.icon, false)}
+            <span class="mb-lg-icon-wrap">
+              {@render tabIcon(item.icon, false)}
+              {@render tabBadge(badges[item.href], false)}
+            </span>
             <span class="mb-lg-label" aria-hidden="true">{item.label}</span>
           </span>
         </button>
       {/each}
     </div>
 
-    <div bind:this={layerBEl} class="mb-lg-layer-b" aria-hidden="true">
+    <div bind:this={layerBEl} class="mb-lg-layer-b" aria-hidden="true" inert>
       {#each NAV_ITEMS as item (item.href)}
         <div class="mb-lg-tab mb-lg-tab-b">
           <span class="mb-lg-tab-inner">
-            {@render tabIcon(item.icon, true)}
+            <span class="mb-lg-icon-wrap">
+              {@render tabIcon(item.icon, true)}
+              {@render tabBadge(badges[item.href], true)}
+            </span>
             <span class="mb-lg-label">{item.label}</span>
           </span>
         </div>
