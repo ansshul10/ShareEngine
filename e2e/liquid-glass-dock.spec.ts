@@ -1,4 +1,4 @@
-import { chromium, expect, test } from "@playwright/test";
+import { chromium, expect, test, webkit } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -150,8 +150,29 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
       fullPage: false,
     });
 
-    // 3) Scrub across Devices toward History: Layer B clip-path + SVG filter warp + velocity stretch
-    await page.mouse.move(trackBox.x + slotW * 2.15, midY, { steps: 14 });
+    // 3) Scrub from Send halfway right -> ALL 4 tabs (including Send) stay visible!
+    await page.mouse.move(trackBox.x + slotW * 1.15, midY, { steps: 10 });
+    await page.waitForTimeout(45);
+    await expect(dock).toHaveAttribute("data-dragging", "true");
+
+    for (const label of ["Send", "Devices", "History", "Settings"]) {
+      const btn = dock.getByRole("button", { name: label });
+      await expect(btn).toBeVisible();
+      const st = await btn.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { opacity: cs.opacity, visibility: cs.visibility };
+      });
+      expect(st.opacity).toBe("1");
+      expect(st.visibility).toBe("visible");
+    }
+
+    await page.screenshot({
+      path: path.join(screenshotsDir, "mobile-liquid-dark-drag-from-send-390x844.png"),
+      fullPage: false,
+    });
+
+    // Continue scrub across Devices toward History: Layer B clip-path + SVG filter warp + velocity stretch
+    await page.mouse.move(trackBox.x + slotW * 2.15, midY, { steps: 10 });
     await page.waitForTimeout(45);
     await expect(dock).toHaveAttribute("data-dragging", "true");
 
@@ -172,10 +193,27 @@ test("renders Telegram iOS Liquid Glass dock with inflation, scrub refraction, r
     await expect(dock).toHaveAttribute("data-inflated", "false");
     await page.waitForTimeout(480);
 
+    // 3b) Start on History and drag left toward Devices -> ALL 4 tabs (including History) stay visible!
+    await page.mouse.move(trackBox.x + slotW * 2.5, midY);
+    await page.mouse.down();
+    await page.waitForTimeout(140);
+    await page.mouse.move(trackBox.x + slotW * 1.65, midY, { steps: 10 });
+    await page.waitForTimeout(45);
+    for (const label of ["Send", "Devices", "History", "Settings"]) {
+      await expect(dock.getByRole("button", { name: label })).toBeVisible();
+    }
+    await page.screenshot({
+      path: path.join(screenshotsDir, "mobile-liquid-dark-drag-from-history-390x844.png"),
+      fullPage: false,
+    });
+    await page.mouse.move(trackBox.x + slotW * 2.5, midY, { steps: 8 });
+    await page.mouse.up();
+    await expect(layerB).toHaveCSS("filter", "none", { timeout: 1500 });
+    await page.waitForTimeout(350);
+
     const settledBox = await lens.boundingBox();
     if (!settledBox) throw new Error("Missing settled lens box");
     expect(Math.abs(settledBox.height - 54)).toBeLessThan(0.5);
-    expect(await layerB.evaluate((el) => getComputedStyle(el).filter)).toBe("none");
 
     // 4) Rubber-band overscroll past right edge of Settings
     await dock.getByRole("button", { name: "Settings" }).click();
@@ -281,6 +319,113 @@ test("respects prefers-reduced-motion on mobile Liquid Glass dock", async () => 
     const lensBox = await lens.boundingBox();
     if (!lensBox) throw new Error("Missing lens box");
     expect(lensBox.height).toBeLessThanOrEqual(56);
+    await page.mouse.up();
+  } finally {
+    await ctx.close();
+    await browser.close();
+  }
+});
+
+test("renders raised Liquid Glass lens on iOS / WebKit in Dark and Light modes", async () => {
+  const browser = await webkit.launch({ headless: true, channel: "" });
+  const ctx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await ctx.newPage();
+
+  try {
+    await page.goto(APP_URL);
+    await expect(page.getByText("SEND AT THE SPEED OF YOUR WI-FI.")).toBeVisible();
+
+    const dock = page.getByRole("navigation", { name: "Mobile navigation" });
+    await expect(dock).toBeVisible();
+    await page.waitForTimeout(250);
+
+    const dockBox = await dock.boundingBox();
+    if (!dockBox) throw new Error("Missing WebKit dock box");
+    expect(dockBox.height).toBeCloseTo(62, 1);
+
+    const track = dock.locator(".mb-lg-track");
+    const trackBox = await track.boundingBox();
+    if (!trackBox) throw new Error("Missing WebKit track box");
+    const slotW = trackBox.width / 4;
+    const midY = trackBox.y + trackBox.height / 2;
+
+    const lens = dock.locator(".mb-lg-lens");
+    const layerB = dock.locator(".mb-lg-layer-b");
+
+    // Dark Idle
+    await page.screenshot({
+      path: path.join(screenshotsDir, "mobile-liquid-webkit-dark-390x844.png"),
+      fullPage: false,
+    });
+
+    // Dark Held -> lens must lift physically outside dock borders on WebKit
+    await page.mouse.move(trackBox.x + slotW * 0.5, midY);
+    await page.mouse.down();
+    await page.waitForTimeout(260);
+    await expect(dock).toHaveAttribute("data-inflated", "true");
+    const heldBox = await lens.boundingBox();
+    if (!heldBox) throw new Error("Missing WebKit held lens box");
+    expect(heldBox.height).toBeGreaterThan(dockBox.height);
+    // WebKit safely skips SVG displacement filter while keeping lifted glass + clip-path split
+    expect(await layerB.evaluate((el) => getComputedStyle(el).filter)).toBe("none");
+
+    await page.screenshot({
+      path: path.join(screenshotsDir, "mobile-liquid-webkit-dark-held-390x844.png"),
+      fullPage: false,
+    });
+
+    // Dark Mid-Drag
+    await page.mouse.move(trackBox.x + slotW * 2.15, midY, { steps: 14 });
+    await page.waitForTimeout(50);
+    await expect(dock).toHaveAttribute("data-dragging", "true");
+    const wkClip = await layerB.evaluate((el) => getComputedStyle(el).clipPath);
+    expect(wkClip).not.toBe("none");
+    expect(wkClip).not.toContain("100%");
+
+    await page.screenshot({
+      path: path.join(screenshotsDir, "mobile-liquid-webkit-dark-drag-390x844.png"),
+      fullPage: false,
+    });
+    await page.mouse.up();
+    await expect(page.getByRole("heading", { name: /History/ })).toBeVisible();
+    await page.waitForTimeout(350);
+
+    // Light Mode Idle, Held, Mid-Drag on WebKit
+    await page.getByRole("button", { name: "Light theme" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await dock.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText("SEND AT THE SPEED OF YOUR WI-FI.")).toBeVisible();
+    await page.waitForTimeout(300);
+
+    await page.screenshot({
+      path: path.join(screenshotsDir, "mobile-liquid-webkit-light-390x844.png"),
+      fullPage: false,
+    });
+
+    await page.mouse.move(trackBox.x + slotW * 0.5, midY);
+    await page.mouse.down();
+    await page.waitForTimeout(260);
+    await expect(dock).toHaveAttribute("data-inflated", "true");
+    const lightHeldBox = await lens.boundingBox();
+    if (!lightHeldBox) throw new Error("Missing WebKit light held lens box");
+    expect(lightHeldBox.height).toBeGreaterThan(dockBox.height);
+
+    await page.screenshot({
+      path: path.join(screenshotsDir, "mobile-liquid-webkit-light-held-390x844.png"),
+      fullPage: false,
+    });
+
+    await page.mouse.move(trackBox.x + slotW * 1.48, midY, { steps: 12 });
+    await page.waitForTimeout(50);
+
+    await page.screenshot({
+      path: path.join(screenshotsDir, "mobile-liquid-webkit-light-drag-390x844.png"),
+      fullPage: false,
+    });
     await page.mouse.up();
   } finally {
     await ctx.close();

@@ -110,8 +110,13 @@
     lensEl.style.setProperty("--lg-sheen-px", `${(-springParallax.value * 1.4).toFixed(2)}px`);
 
     if (!lensVisible) {
-      if (layerAEl) layerAEl.style.clipPath = "none";
-      layerBEl.style.clipPath = `inset(${LAYER_B_PAD_Y}px 100% ${LAYER_B_PAD_Y}px 0px round 9999px)`;
+      if (layerAEl) {
+        layerAEl.style.clipPath = "none";
+        layerAEl.style.setProperty("-webkit-clip-path", "none");
+      }
+      const hiddenClip = `inset(${LAYER_B_PAD_Y}px 100% ${LAYER_B_PAD_Y}px 0px round 9999px)`;
+      layerBEl.style.clipPath = hiddenClip;
+      layerBEl.style.setProperty("-webkit-clip-path", hiddenClip);
       layerBEl.style.filter = "none";
       layerBEl.style.setProperty("--lg-px", "0px");
       return;
@@ -127,9 +132,13 @@
 
     const innerScale = 1 + springInflate.value * 0.12;
     if (layerAEl) {
-      layerAEl.style.clipPath = computeInversePillPolygon(leftPx, rightPx, trackWidth, trackHeight);
+      const poly = computeInversePillPolygon(leftPx, rightPx, trackWidth, trackHeight);
+      layerAEl.style.clipPath = poly;
+      layerAEl.style.setProperty("-webkit-clip-path", poly);
     }
-    layerBEl.style.clipPath = `inset(${topClip.toFixed(2)}px ${rightPx.toFixed(2)}px ${bottomClip.toFixed(2)}px ${leftPx.toFixed(2)}px round 9999px)`;
+    const activeClip = `inset(${topClip.toFixed(2)}px ${rightPx.toFixed(2)}px ${bottomClip.toFixed(2)}px ${leftPx.toFixed(2)}px round 9999px)`;
+    layerBEl.style.clipPath = activeClip;
+    layerBEl.style.setProperty("-webkit-clip-path", activeClip);
     layerBEl.style.setProperty("--lg-px", `${springParallax.value.toFixed(2)}px`);
     layerBEl.style.setProperty("--lg-scale", innerScale.toFixed(4));
 
