@@ -13,7 +13,25 @@
     type SpeedUnit,
   } from "$lib/state/format.js";
   import { isTransferActive } from "$lib/state/transfer-machine.js";
-  import type { ActiveTransferView } from "$lib/state/stores.js";
+  import type { ActiveTransferView, BroadcastRecipientView } from "$lib/state/stores.js";
+
+  function formatRecipientMeta(rec: BroadcastRecipientView): string {
+    const pct = rec.totalBytes > 0 ? Math.min(100, Math.round((rec.bytesTransferred / rec.totalBytes) * 100)) : 0;
+    const speed = formatMeasuredSpeed(rec.speedBytesPerSec, unit);
+    const status =
+      rec.status === "done"
+        ? "Done"
+        : rec.status === "declined"
+          ? "Declined"
+          : rec.status === "failed"
+            ? rec.errorReason || "Failed"
+            : rec.status === "transferring"
+              ? rec.paced
+                ? "Slow / Paced"
+                : "Sending"
+              : rec.status;
+    return `${status} · ${pct}% (${formatBytes(rec.bytesTransferred)} / ${formatBytes(rec.totalBytes)})${speed && rec.status === "transferring" ? ` · ${speed}` : ""}${rec.verifiedIntegrity ? " · ✓ Verified" : ""}`;
+  }
 
   interface Props {
     transfer: ActiveTransferView;
@@ -214,13 +232,8 @@
           class="se-flex se-justify-between se-items-center se-gap-12 se-fs-14"
           data-testid={`broadcast-row-${rec.peerId}`}
         >
-          <span>{rec.peerName}</span>
-          <span class="tabular se-ink-2">
-            {rec.status} · {formatBytes(rec.bytesTransferred)} / {formatBytes(rec.totalBytes)}
-            {#if rec.verifiedIntegrity}
-              · ✓ Verified
-            {/if}
-          </span>
+          <span class="se-fw-500">{rec.peerName}</span>
+          <span class="tabular se-ink-2">{formatRecipientMeta(rec)}</span>
         </div>
       {/each}
     </div>

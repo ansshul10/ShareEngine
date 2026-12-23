@@ -11,6 +11,10 @@ import { getZstdCodec } from "./compression.js";
 import { parseCtrlMessage, type CtrlChannelMessage, type ManifestEntryWire } from "./control.js";
 import { BlockBitmap } from "./block-bitmap.js";
 import { DEFAULT_CREDIT_WINDOW_BLOCKS } from "./credit-window.js";
+import {
+  aggregateBroadcastSpeed,
+  resolveBroadcastPerPeerConnections,
+} from "./broadcast-ring.js";
 import { DirectoryTreeWriter } from "./disk-writer.js";
 import { collectFromFileList, type CollectedBundle } from "./file-collector.js";
 import {
@@ -119,6 +123,9 @@ interface BroadcastPeerSession {
   finished: boolean;
   dropped: boolean;
   sentBlockHashes: Set<number>;
+  graceTimer?: ReturnType<typeof setTimeout> | null;
+  oneSidedAbort?: AbortController | null;
+  closedDataChannels?: number;
 }
 
 interface PendingProbeSession {
@@ -290,7 +297,7 @@ export class WebRtcTransferManager {
     const fingerprint = await this.computeBundleFingerprint(bundle, plan);
     const totalBlocks = this.countTotalBlocks(plan);
     const transferId = (crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) || 1;
-    const perPeerConns = peers.length <= 2 ? 2 : 1;
+    const perPeerConns = resolveBroadcastPerPeerConnections(peers.length);
     const groupId = `bc-${transferId}`;
 
     const summary: TransferManifestSummary = {
@@ -369,14 +376,23 @@ export class WebRtcTransferManager {
         const bytes = Number(m.bytesTransferred);
         const blocks = Number(m.verifiedBlocks ?? 0);
         const bps = Number(m.speedBytesPerSec ?? 0);
+        const paced = Boolean(m.paced);
         transferStore.update((s) => {
           const nextRecs = s.broadcastRecipients.map((r) =>
             r.peerId === pid
-              ? { ...r, status: "transferring" as const, bytesTransferred: bytes, verifiedBlocks: blocks }
+              ? {
+                  ...r,
+                  status: "transferring" as const,
+                  bytesTransferred: bytes,
+                  verifiedBlocks: blocks,
+                  speedBytesPerSec: bps,
+                  paced,
+                }
               : r,
           );
           const maxBytes = Math.max(0, ...nextRecs.map((r) => r.bytesTransferred));
           const maxBlocks = Math.max(0, ...nextRecs.map((r) => r.verifiedBlocks));
+          const totalSpeed = aggregateBroadcastSpeed(nextRecs);
           if (this.transferStartedAtMs === null) {
             this.transferStartedAtMs = Date.now();
           }
@@ -386,7 +402,7 @@ export class WebRtcTransferManager {
             startedAtMs: s.startedAtMs ?? this.transferStartedAtMs,
             bytesTransferred: maxBytes,
             verifiedBlocks: maxBlocks,
-            speedBytesPerSec: bps > 0 ? bps : s.speedBytesPerSec,
+            speedBytesPerSec: totalSpeed,
             broadcastRecipients: nextRecs,
           };
         });
@@ -399,9 +415,8 @@ export class WebRtcTransferManager {
         }
       } else if (m.type === "broadcast-peer-error") {
         const pid = String(m.peerId);
-        const bp = this.broadcastPeers.get(pid);
-        if (bp) bp.dropped = true;
-        this.markBroadcastRecipientStatus(pid, "failed");
+        const reason = String(m.message ?? "Disconnected");
+        this.dropBroadcastPeer(pid, reason.includes("Stalled") ? "Stalled" : "Disconnected");
       } else if (m.type === "worker-error") {
         this.failTransfer(String(m.message));
       }
@@ -426,6 +441,7 @@ export class WebRtcTransferManager {
         bytesTransferred: 0,
         verifiedBlocks: 0,
         totalBytes: bundle.totalBytes,
+        speedBytesPerSec: 0,
         verifiedIntegrity: false,
       })),
       liveAnnouncement: `Waiting for ${peers.length} devices to accept ${bundle.rootName}`,
@@ -1304,8 +1320,25 @@ export class WebRtcTransferManager {
               packTotalBytes: this.pendingSendPlan.packTotalBytes,
               payloadBytes: DEFAULT_CHUNK_SIZE - FRAME_HEADER_LEN,
               initialCredits: DEFAULT_CREDIT_WINDOW_BLOCKS,
+              compressionMode: settingsStore.get().compression,
+              linkCapacityBps: 30_000_000,
             });
           }
+
+          if (msg.oneSided && this.pendingBundle) {
+            const cap = msg.oneSided;
+            const sigOk =
+              Boolean(bp.peer.pubKey) &&
+              Boolean(cap.sig) &&
+              cap.transferId === msg.transferId &&
+              (await verifyText(bp.peer.pubKey, buildOneSidedCapSignMessage(cap), cap.sig));
+            if (sigOk && isLanEndpointCompatible(cap.baseUrl)) {
+              this.worker?.postMessage({ type: "broadcast-peer-drop", peerId: bp.peer.deviceId });
+              void this.startBroadcastOneSidedUpload(bp, this.pendingBundle, msg.transferId, cap);
+              return;
+            }
+          }
+
           await this.setupBroadcastPeerSender(bp, msg.transferId);
           return;
         }
@@ -2939,13 +2972,117 @@ export class WebRtcTransferManager {
     peerId: string,
     status: "offered" | "accepted" | "transferring" | "paused" | "verifying" | "done" | "declined" | "failed",
     verifiedIntegrity = false,
+    errorReason?: string,
   ): void {
-    transferStore.update((s) => ({
-      ...s,
-      broadcastRecipients: s.broadcastRecipients.map((r) =>
-        r.peerId === peerId ? { ...r, status, verifiedIntegrity: r.verifiedIntegrity || verifiedIntegrity } : r,
-      ),
-    }));
+    transferStore.update((s) => {
+      const nextRecs = s.broadcastRecipients.map((r) =>
+        r.peerId === peerId
+          ? {
+              ...r,
+              status,
+              verifiedIntegrity: r.verifiedIntegrity || verifiedIntegrity,
+              ...(status === "done" || status === "declined" || status === "failed" || status === "paused"
+                ? { speedBytesPerSec: 0, paced: false }
+                : {}),
+              ...(errorReason ? { errorReason } : {}),
+            }
+          : r,
+      );
+      return {
+        ...s,
+        speedBytesPerSec: aggregateBroadcastSpeed(nextRecs),
+        broadcastRecipients: nextRecs,
+      };
+    });
+  }
+
+  private dropBroadcastPeer(peerId: string, reason = "Disconnected"): void {
+    const bp = this.broadcastPeers.get(peerId);
+    if (!bp || bp.dropped || bp.finished) return;
+    bp.dropped = true;
+    if (bp.graceTimer) {
+      clearTimeout(bp.graceTimer);
+      bp.graceTimer = null;
+    }
+    bp.oneSidedAbort?.abort();
+    bp.oneSidedAbort = null;
+    for (const pc of bp.pcs) pc.close();
+    this.worker?.postMessage({ type: "broadcast-peer-drop", peerId });
+    this.markBroadcastRecipientStatus(peerId, "failed", false, reason);
+    this.finalizeBroadcastOverallIfReady();
+  }
+
+  private async startBroadcastOneSidedUpload(
+    bp: BroadcastPeerSession,
+    bundle: CollectedBundle,
+    transferId: number,
+    capability: OneSidedCapabilityWire,
+  ): Promise<void> {
+    const ctrl = new AbortController();
+    bp.oneSidedAbort = ctrl;
+    try {
+      const mod = await import("./one-sided-turbo.js");
+      const result = await mod.uploadViaOneSidedTurbo({
+        bundle,
+        capability,
+        signal: ctrl.signal,
+        onProgress: (p) => {
+          if (this.activeTransferId !== transferId || bp.dropped) return;
+          transferStore.update((s) => {
+            const nextRecs = s.broadcastRecipients.map((r) =>
+              r.peerId === bp.peer.deviceId
+                ? {
+                    ...r,
+                    status: "transferring" as const,
+                    bytesTransferred: p.bytesTransferred,
+                    verifiedBlocks: p.verifiedBlocks,
+                    speedBytesPerSec: p.speedBytesPerSec,
+                    paced: false,
+                  }
+                : r,
+            );
+            return {
+              ...s,
+              status: s.status === "accepted" || s.status === "offered" ? "transferring" : s.status,
+              startedAtMs: s.startedAtMs ?? (this.transferStartedAtMs ??= Date.now()),
+              bytesTransferred: Math.max(s.bytesTransferred, p.bytesTransferred),
+              verifiedBlocks: Math.max(s.verifiedBlocks, p.verifiedBlocks),
+              speedBytesPerSec: aggregateBroadcastSpeed(nextRecs),
+              broadcastRecipients: nextRecs,
+            };
+          });
+        },
+      });
+      if (this.activeTransferId !== transferId || bp.dropped) return;
+
+      if (result.status === "unreachable") {
+        bp.oneSidedAbort = null;
+        this.signal.sendSignal(bp.peer.deviceId, {
+          kind: "oneSidedFallback",
+          transferId,
+        } satisfies PeerSignalPayload);
+        await this.setupBroadcastPeerSender(bp, transferId);
+        return;
+      }
+      if (result.status === "canceled") return;
+
+      bp.finished = true;
+      bp.oneSidedAbort = null;
+      this.markBroadcastRecipientStatus(bp.peer.deviceId, "done", true);
+      transferStore.update((s) => ({
+        ...s,
+        rootHashHex: result.rootHashHex || s.rootHashHex,
+        broadcastRecipients: s.broadcastRecipients.map((r) =>
+          r.peerId === bp.peer.deviceId
+            ? { ...r, status: "done", bytesTransferred: s.totalBytes, speedBytesPerSec: 0, verifiedIntegrity: true }
+            : r,
+        ),
+      }));
+      this.finalizeBroadcastOverallIfReady();
+    } catch (err) {
+      if (this.activeTransferId !== transferId || ctrl.signal.aborted || bp.dropped) return;
+      this.dropBroadcastPeer(bp.peer.deviceId, err instanceof Error ? err.message : "Failed");
+    }
   }
 
   private finalizeBroadcastOverallIfReady(): void {
@@ -2960,6 +3097,8 @@ export class WebRtcTransferManager {
 
     const anySucceeded = recs.some((r) => r.status === "done");
     for (const bp of this.broadcastPeers.values()) {
+      if (bp.graceTimer) clearTimeout(bp.graceTimer);
+      bp.oneSidedAbort?.abort();
       for (const pc of bp.pcs) pc.close();
     }
     this.broadcastPeers.clear();
@@ -3027,6 +3166,21 @@ export class WebRtcTransferManager {
       : { iceServers: [], iceCandidatePoolSize: 0 };
 
     const dataChannels: RTCDataChannel[] = [];
+    bp.closedDataChannels = 0;
+    const armGraceDrop = () => {
+      if (bp.dropped || bp.finished || bp.graceTimer) return;
+      bp.graceTimer = setTimeout(() => {
+        bp.graceTimer = null;
+        this.dropBroadcastPeer(bp.peer.deviceId, "Disconnected");
+      }, 7000);
+    };
+    const clearGraceDrop = () => {
+      if (bp.graceTimer) {
+        clearTimeout(bp.graceTimer);
+        bp.graceTimer = null;
+      }
+    };
+
     for (let p = 0; p < bp.count; p++) {
       const pc = new RTCPeerConnection(rtcCfg);
       bp.pcs.push(pc);
@@ -3039,6 +3193,20 @@ export class WebRtcTransferManager {
           candidate: ev.candidate.toJSON() as Record<string, unknown>,
         } satisfies PeerSignalPayload);
       };
+      const handleStateWatchdog = () => {
+        if (bp.dropped || bp.finished) return;
+        const ice = pc.iceConnectionState;
+        const conn = pc.connectionState;
+        if (ice === "failed" || ice === "closed" || conn === "failed" || conn === "closed") {
+          this.dropBroadcastPeer(bp.peer.deviceId, "Disconnected");
+        } else if (ice === "disconnected" || conn === "disconnected") {
+          armGraceDrop();
+        } else if (ice === "connected" || ice === "completed" || conn === "connected") {
+          clearGraceDrop();
+        }
+      };
+      pc.oniceconnectionstatechange = handleStateWatchdog;
+      pc.onconnectionstatechange = handleStateWatchdog;
 
       if (p === 0) {
         const ctrl = pc.createDataChannel("ctrl", { ordered: true });
@@ -3046,6 +3214,16 @@ export class WebRtcTransferManager {
         ctrl.onopen = () => {
           bp.ctrlOpen = true;
           void this.maybeStartBroadcastPeerHandshake(bp);
+        };
+        ctrl.onclose = () => {
+          if (!bp.finished && !bp.dropped && this.activeTransferId === transferId) {
+            this.dropBroadcastPeer(bp.peer.deviceId, "Disconnected");
+          }
+        };
+        ctrl.onerror = () => {
+          if (!bp.finished && !bp.dropped && this.activeTransferId === transferId) {
+            this.dropBroadcastPeer(bp.peer.deviceId, "Disconnected");
+          }
         };
         ctrl.onmessage = (ctrlEv) => {
           const parsed = parseCtrlMessage(String(ctrlEv.data));
@@ -3089,7 +3267,22 @@ export class WebRtcTransferManager {
           }
         };
       }
-      dataChannels.push(pc.createDataChannel(`data-${p}`, { ordered: false }));
+      const dc = pc.createDataChannel(`data-${p}`, { ordered: false });
+      dc.onclose = () => {
+        if (bp.finished || bp.dropped || this.activeTransferId !== transferId) return;
+        bp.closedDataChannels = (bp.closedDataChannels ?? 0) + 1;
+        if (bp.closedDataChannels >= bp.count) {
+          this.dropBroadcastPeer(bp.peer.deviceId, "Disconnected");
+        }
+      };
+      dc.onerror = () => {
+        if (bp.finished || bp.dropped || this.activeTransferId !== transferId) return;
+        bp.closedDataChannels = (bp.closedDataChannels ?? 0) + 1;
+        if (bp.closedDataChannels >= bp.count) {
+          this.dropBroadcastPeer(bp.peer.deviceId, "Disconnected");
+        }
+      };
+      dataChannels.push(dc);
     }
 
     this.worker?.postMessage(
@@ -3373,6 +3566,8 @@ export class WebRtcTransferManager {
     this.fsaWritable = null;
     this.dirWriter = null;
     for (const bp of this.broadcastPeers.values()) {
+      if (bp.graceTimer) clearTimeout(bp.graceTimer);
+      bp.oneSidedAbort?.abort();
       for (const pc of bp.pcs) pc.close();
     }
     this.broadcastPeers.clear();

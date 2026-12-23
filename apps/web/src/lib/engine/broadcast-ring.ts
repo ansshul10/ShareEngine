@@ -118,3 +118,96 @@ export class BoundedBroadcastRing<T = Uint8Array> {
   }
 }
 
+export const BROADCAST_FAST_HIGH_WATER_BYTES = 4 * 1024 * 1024;
+export const BROADCAST_SLOW_HIGH_WATER_BYTES = 768 * 1024;
+export const BROADCAST_FAST_CREDIT_CAP = 16;
+export const BROADCAST_SLOW_CREDIT_CAP = 3;
+
+export interface BroadcastPacingInput {
+  peerId: string;
+  ewmaBps: number;
+  nextCursor: number;
+  waitStalls: number;
+  done: boolean;
+  dropped: boolean;
+}
+
+export interface BroadcastPacingDecision {
+  creditCap: number;
+  highWaterBytes: number;
+  chunkYieldMs: number;
+  paced: boolean;
+}
+
+/**
+ * Computes per-peer RTCPeerConnection count for broadcast fan-out,
+ * removing the 1-2 PC ceiling while capping total active PCs <= 12.
+ */
+export function resolveBroadcastPerPeerConnections(
+  peerCount: number,
+  maxTotalPcs = 12,
+  maxPerPeerCap = 4,
+): number {
+  if (peerCount <= 0) return 1;
+  const desired = peerCount <= 2 ? 4 : peerCount === 3 ? 3 : 2;
+  const budgetPerPeer = Math.max(1, Math.floor(maxTotalPcs / peerCount));
+  return Math.max(1, Math.min(desired, maxPerPeerCap, budgetPerPeer));
+}
+
+/**
+ * Hotspot airtime-aware pacing: when a fast peer and a congested slow peer are active
+ * simultaneously, gently caps the slow peer's inflight credits & buffer high-water mark
+ * so it keeps making steady progress without flooding shared Wi-Fi airtime.
+ * Immediately restores full 16-block credits once no faster peer is active.
+ */
+export function computeBroadcastPeerPacing(
+  peers: BroadcastPacingInput[],
+): Map<string, BroadcastPacingDecision> {
+  const result = new Map<string, BroadcastPacingDecision>();
+  const active = peers.filter((p) => !p.done && !p.dropped);
+  if (active.length === 0) return result;
+
+  const fastestBps = Math.max(0, ...active.map((p) => p.ewmaBps));
+  const fastestCursor = Math.max(0, ...active.map((p) => p.nextCursor));
+
+  for (const p of active) {
+    const isSignificantlySlower =
+      active.length > 1 &&
+      ((fastestBps > 0 && p.ewmaBps > 0 && fastestBps >= p.ewmaBps * 3 && p.waitStalls >= 1) ||
+        (p.waitStalls >= 3 && p.nextCursor + 2 <= fastestCursor));
+
+    if (isSignificantlySlower) {
+      result.set(p.peerId, {
+        creditCap: BROADCAST_SLOW_CREDIT_CAP,
+        highWaterBytes: BROADCAST_SLOW_HIGH_WATER_BYTES,
+        chunkYieldMs: 4,
+        paced: true,
+      });
+    } else {
+      result.set(p.peerId, {
+        creditCap: BROADCAST_FAST_CREDIT_CAP,
+        highWaterBytes: BROADCAST_FAST_HIGH_WATER_BYTES,
+        chunkYieldMs: 0,
+        paced: false,
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * Aggregates live broadcast speed as the sum of active recipients' current speeds.
+ */
+export function aggregateBroadcastSpeed(
+  recipients: Array<{ status: string; speedBytesPerSec?: number | null }>,
+): number {
+  let sum = 0;
+  for (const r of recipients) {
+    if (r.status === "transferring" || r.status === "accepted" || r.status === "verifying") {
+      const s = r.speedBytesPerSec ?? 0;
+      if (Number.isFinite(s) && s > 0) sum += s;
+    }
+  }
+  return sum;
+}
+

@@ -247,7 +247,10 @@ export interface BroadcastRecipientView {
   bytesTransferred: number;
   verifiedBlocks: number;
   totalBytes: number;
+  speedBytesPerSec: number;
   verifiedIntegrity: boolean;
+  paced?: boolean;
+  errorReason?: string;
 }
 
 export interface TurboIncomingOfferView {

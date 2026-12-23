@@ -1,5 +1,9 @@
 import { BlockBitmap } from "./block-bitmap.js";
-import { BoundedBroadcastRing } from "./broadcast-ring.js";
+import {
+  BROADCAST_FAST_HIGH_WATER_BYTES,
+  BoundedBroadcastRing,
+  computeBroadcastPeerPacing,
+} from "./broadcast-ring.js";
 import {
   COMPRESSION_MAX_LINK_BYTES_PER_SEC,
   evaluateCompressionSample,
@@ -89,6 +93,8 @@ type WorkerCommand =
       packTotalBytes: number[];
       payloadBytes: number;
       initialCredits: number;
+      compressionMode?: CompressionSetting;
+      linkCapacityBps?: number;
     }
   | { type: "broadcast-peer-ready"; peerId: string; payloadBytes: number }
   | { type: "broadcast-credit-grant"; peerId: string; grant: number }
@@ -192,6 +198,12 @@ interface BroadcastPeerState {
   sentBytes: number;
   sentBlocks: number;
   nextCursor: number;
+  ewmaBps: number;
+  waitStalls: number;
+  paced: boolean;
+  creditCap: number;
+  highWaterBytes: number;
+  chunkYieldMs: number;
 }
 
 interface BroadcastSession {
@@ -201,6 +213,9 @@ interface BroadcastSession {
   blockHashesHex: string[];
   ring: BoundedBroadcastRing<Uint8Array>;
   peers: Map<string, BroadcastPeerState>;
+  streamUseZstd: Map<number, boolean>;
+  compressionMode: CompressionSetting;
+  linkCapacityBps: number;
   producerDone: boolean;
   producerError: Error | null;
   waiters: Array<() => void>;
@@ -244,8 +259,8 @@ function bindWorkerChannel(dc: RTCDataChannel, role: "sender" | "receiver"): voi
   else dc.onopen = markOpen;
 }
 
-function waitBufferedLow(dc: RTCDataChannel): Promise<void> {
-  if (dc.bufferedAmount <= LOW_THRESHOLD_BYTES || dc.readyState !== "open") {
+function waitBufferedLow(dc: RTCDataChannel, shouldAbort: () => boolean = () => canceled): Promise<void> {
+  if (shouldAbort() || dc.bufferedAmount <= LOW_THRESHOLD_BYTES || dc.readyState !== "open") {
     return Promise.resolve();
   }
   return new Promise((resolve) => {
@@ -473,6 +488,7 @@ self.onmessage = (ev: MessageEvent<WorkerCommand>) => {
 
     case "broadcast-credit-grant":
       broadcast?.peers.get(msg.peerId)?.credits.grant(msg.grant);
+      wakeBroadcastWaiters();
       return;
 
     case "broadcast-peer-drop":
@@ -672,20 +688,40 @@ async function runProbeSender(
   }
 }
 
-async function pickOpenChannel(subset: RTCDataChannel[], frameLen: number): Promise<RTCDataChannel | null> {
+async function pickOpenChannel(
+  subset: RTCDataChannel[],
+  frameLen: number,
+  highWaterBytes = HIGH_WATER_BYTES,
+  shouldAbort: () => boolean = () => canceled,
+  onWait?: (stalledMs: number) => boolean,
+): Promise<RTCDataChannel | null> {
   let cursor = 0;
-  while (!canceled) {
+  let stallStartAt = 0;
+  let lastBufferedSum = -1;
+
+  while (!shouldAbort()) {
     for (let attempt = 0; attempt < subset.length; attempt++) {
       const idx = (cursor + attempt) % subset.length;
       const dc = subset[idx]!;
-      if (dc.readyState === "open" && dc.bufferedAmount + frameLen <= HIGH_WATER_BYTES) {
+      if (dc.readyState === "open" && dc.bufferedAmount + frameLen <= highWaterBytes) {
         cursor = (idx + 1) % subset.length;
         return dc;
       }
     }
     const openSubs = subset.filter((c) => c.readyState === "open");
     if (openSubs.length === 0) return null;
-    await Promise.race(openSubs.map((c) => waitBufferedLow(c)));
+
+    const bufferedSum = openSubs.reduce((acc, c) => acc + c.bufferedAmount, 0);
+    const now = performance.now();
+    if (lastBufferedSum < 0 || bufferedSum < lastBufferedSum) {
+      stallStartAt = now;
+    }
+    lastBufferedSum = bufferedSum;
+    if (onWait && !onWait(now - stallStartAt)) {
+      return null;
+    }
+
+    await Promise.race(openSubs.map((c) => waitBufferedLow(c, shouldAbort)));
   }
   return null;
 }
@@ -1536,6 +1572,18 @@ async function readDescriptorFromSource(
   return new Uint8Array(ab);
 }
 
+function refreshBroadcastPacing(b: BroadcastSession): void {
+  const decisions = computeBroadcastPeerPacing(Array.from(b.peers.values()));
+  for (const [pid, d] of decisions) {
+    const p = b.peers.get(pid);
+    if (!p) continue;
+    p.creditCap = d.creditCap;
+    p.highWaterBytes = d.highWaterBytes;
+    p.chunkYieldMs = d.chunkYieldMs;
+    p.paced = d.paced;
+  }
+}
+
 async function runBroadcastBundle(
   msg: Extract<WorkerCommand, { type: "start-broadcast-bundle" }>,
 ): Promise<void> {
@@ -1563,6 +1611,12 @@ async function runBroadcastBundle(
         sentBytes: 0,
         sentBlocks: 0,
         nextCursor: 0,
+        ewmaBps: 0,
+        waitStalls: 0,
+        paced: false,
+        creditCap: DEFAULT_CREDIT_WINDOW_BLOCKS,
+        highWaterBytes: BROADCAST_FAST_HIGH_WATER_BYTES,
+        chunkYieldMs: 0,
       });
     }
 
@@ -1573,6 +1627,9 @@ async function runBroadcastBundle(
       blockHashesHex: new Array<string>(totalBlocks),
       ring,
       peers: peersMap,
+      streamUseZstd: new Map<number, boolean>(),
+      compressionMode: msg.compressionMode ?? "auto",
+      linkCapacityBps: msg.linkCapacityBps && msg.linkCapacityBps > 0 ? msg.linkCapacityBps : 30_000_000,
       producerDone: false,
       producerError: null,
       waiters: [],
@@ -1606,6 +1663,38 @@ async function runBroadcastBundle(
       const hashHex = await hashPool.hashBlock(view);
       if (canceled || !broadcast) return;
 
+      // Run adaptive Zstd compressibility check ONCE per stream in the producer
+      if (!broadcast.streamUseZstd.has(d.streamIndex)) {
+        let useZstd = false;
+        const name = d.largeManifestEntry?.relativePath ?? "";
+        if (
+          !d.isPack &&
+          broadcast.compressionMode !== "off" &&
+          broadcast.linkCapacityBps <= COMPRESSION_MAX_LINK_BYTES_PER_SEC &&
+          view.byteLength >= 64 * 1024 &&
+          (broadcast.compressionMode === "on" || !shouldSkipCompressionByName(name))
+        ) {
+          try {
+            if (!zstdCodec) zstdCodec = await getZstdCodec();
+            const sample = view.subarray(0, Math.min(256 * 1024, view.byteLength));
+            const t0 = performance.now();
+            const comp = zstdCodec.compress(sample, 1);
+            const decision = evaluateCompressionSample({
+              rawLength: sample.byteLength,
+              compressedLength: comp.byteLength,
+              elapsedMs: performance.now() - t0,
+              measuredLinkBytesPerSec: broadcast.linkCapacityBps,
+              mode: broadcast.compressionMode,
+              fileName: name,
+            });
+            useZstd = decision.enabled;
+          } catch {
+            useZstd = false;
+          }
+        }
+        broadcast.streamUseZstd.set(d.streamIndex, useZstd);
+      }
+
       broadcast.blockHashesHex[idx] = hashHex;
       self.postMessage({ type: "broadcast-block-hash", blockIndex: idx, hashHex });
       broadcast.ring.pushBlock(idx, view, hashHex);
@@ -1634,13 +1723,15 @@ async function pumpBroadcastPeer(peer: BroadcastPeerState): Promise<void> {
   if (!b) return;
   try {
     const startMs = performance.now();
-    let lastEmit = 0;
+    let lastEmit = startMs;
+    let lastEmitBytes = 0;
     const totalPayloadBytes = b.descriptors.reduce((acc, d) => acc + d.byteLength, 0);
     const frameBuf = new Uint8Array(FRAME_HEADER_LEN + peer.payloadBytes);
+    const shouldAbortPeer = () => canceled || peer.dropped;
 
     if (b.descriptors.length === 0) {
-      const dc = await pickOpenChannel(peer.channels, FRAME_HEADER_LEN);
-      if (dc && !canceled && !peer.dropped) {
+      const dc = await pickOpenChannel(peer.channels, FRAME_HEADER_LEN, peer.highWaterBytes, shouldAbortPeer);
+      if (dc && !shouldAbortPeer()) {
         encodeFrameHeaderInto(frameBuf, {
           frameType: FrameType.Data,
           flags: FRAME_FLAG_EOF,
@@ -1653,6 +1744,7 @@ async function pumpBroadcastPeer(peer: BroadcastPeerState): Promise<void> {
       }
       const rootHashHex = await hashPool.hashRoot([]);
       peer.done = true;
+      refreshBroadcastPacing(b);
       self.postMessage({
         type: "broadcast-peer-send-finished",
         peerId: peer.peerId,
@@ -1663,17 +1755,24 @@ async function pumpBroadcastPeer(peer: BroadcastPeerState): Promise<void> {
       return;
     }
 
-    while (!canceled && !peer.dropped && peer.sentBlocks < b.descriptors.length) {
+    while (!shouldAbortPeer() && peer.sentBlocks < b.descriptors.length) {
       while (
-        !canceled &&
-        !peer.dropped &&
+        !shouldAbortPeer() &&
         !b.ring.hasPendingForPeer(peer.peerId) &&
         !b.producerDone
       ) {
         await waitBroadcastEvent();
       }
-      if (canceled || peer.dropped) return;
+      if (shouldAbortPeer()) return;
       if (b.producerError) throw b.producerError;
+
+      refreshBroadcastPacing(b);
+      // Respect dynamic inflight credit cap when slow peer is paced behind a fast peer
+      while (!shouldAbortPeer() && DEFAULT_CREDIT_WINDOW_BLOCKS - peer.credits.current >= peer.creditCap) {
+        await waitBroadcastEvent();
+        refreshBroadcastPacing(b);
+      }
+      if (shouldAbortPeer()) return;
 
       const pulled = b.ring.pullNextForPeer(peer.peerId);
       if (!pulled) {
@@ -1682,52 +1781,93 @@ async function pumpBroadcastPeer(peer: BroadcastPeerState): Promise<void> {
       }
 
       const okCredit = await peer.credits.acquire(1);
-      if (!okCredit || canceled || peer.dropped) return;
+      if (!okCredit || shouldAbortPeer()) return;
 
       const desc = b.descriptors[pulled.blockIndex]!;
-      const blockView =
-        pulled.source === "ring" && pulled.entry
-          ? pulled.entry.payload
-          : await readDescriptorFromSource(desc, b.packs);
+      let blockView: Uint8Array;
+      if (pulled.source === "ring" && pulled.entry) {
+        blockView = pulled.entry.payload;
+      } else {
+        // Yield cleanly so evicted disk re-reads for a lagging peer never starve fast peers
+        await new Promise<void>((r) => setTimeout(r, 0));
+        if (shouldAbortPeer()) return;
+        blockView = await readDescriptorFromSource(desc, b.packs);
+      }
 
+      const useZstd = b.streamUseZstd.get(desc.streamIndex) === true;
       let pos = 0;
       const isFinalBlock = peer.sentBlocks === b.descriptors.length - 1;
       while (pos < blockView.byteLength) {
-        if (canceled || peer.dropped) return;
+        if (shouldAbortPeer()) return;
         await waitIfPaused();
-        if (canceled || peer.dropped) return;
+        if (shouldAbortPeer()) return;
 
         const chunkLen = Math.min(peer.payloadBytes, blockView.byteLength - pos);
-        const dc = await pickOpenChannel(peer.channels, FRAME_HEADER_LEN + chunkLen);
-        if (!dc || canceled || peer.dropped) return;
+        const rawSlice = blockView.subarray(pos, pos + chunkLen);
+        let frameType: (typeof FrameType)[keyof typeof FrameType] = FrameType.Data;
+        let payloadToSend = rawSlice;
+
+        if (useZstd && zstdCodec && chunkLen >= 1024) {
+          const compressed = zstdCodec.compress(rawSlice, 1);
+          if (compressed.byteLength < rawSlice.byteLength && compressed.byteLength <= peer.payloadBytes) {
+            frameType = FrameType.DataZstd;
+            payloadToSend = compressed;
+          }
+        }
+
+        const frameLen = FRAME_HEADER_LEN + payloadToSend.byteLength;
+        const dc = await pickOpenChannel(
+          peer.channels,
+          frameLen,
+          peer.highWaterBytes,
+          shouldAbortPeer,
+          (stalledMs) => {
+            peer.waitStalls = Math.min(peer.waitStalls + 1, 20);
+            refreshBroadcastPacing(b);
+            if (stalledMs >= 15_000) {
+              throw new Error("Stalled: peer stopped draining data");
+            }
+            return true;
+          },
+        );
+        if (!dc || shouldAbortPeer()) return;
 
         const isLastOverall = isFinalBlock && pos + chunkLen >= blockView.byteLength;
         encodeFrameHeaderInto(frameBuf, {
-          frameType: FrameType.Data,
+          frameType,
           flags: isLastOverall ? FRAME_FLAG_EOF : 0,
           transferId: b.transferId,
           fileIndex: desc.streamIndex,
           offset: BigInt(desc.byteOffsetInStream + pos),
-          payloadLen: chunkLen,
+          payloadLen: payloadToSend.byteLength,
         });
-        frameBuf.set(blockView.subarray(pos, pos + chunkLen), FRAME_HEADER_LEN);
-        const frameLen = FRAME_HEADER_LEN + chunkLen;
+        frameBuf.set(payloadToSend, FRAME_HEADER_LEN);
         dc.send(frameLen === frameBuf.byteLength ? frameBuf : frameBuf.subarray(0, frameLen));
 
         pos += chunkLen;
         peer.sentBytes += chunkLen;
 
+        if (peer.chunkYieldMs > 0) {
+          await new Promise<void>((r) => setTimeout(r, peer.chunkYieldMs));
+        }
+
         const now = performance.now();
         if (now - lastEmit >= 200 || isLastOverall) {
-          const secs = Math.max((now - startMs) / 1000, 0.001);
+          const dt = Math.max((now - lastEmit) / 1000, 0.05);
+          const instBps = (peer.sentBytes - lastEmitBytes) / dt;
+          peer.ewmaBps = peer.ewmaBps > 0 ? peer.ewmaBps * 0.6 + instBps * 0.4 : instBps;
+          peer.waitStalls = Math.max(0, peer.waitStalls - 1);
+          lastEmit = now;
+          lastEmitBytes = peer.sentBytes;
+          refreshBroadcastPacing(b);
           self.postMessage({
             type: "broadcast-peer-progress",
             peerId: peer.peerId,
             bytesTransferred: peer.sentBytes,
-            speedBytesPerSec: peer.sentBytes / secs,
+            speedBytesPerSec: peer.ewmaBps,
             verifiedBlocks: peer.sentBlocks + (pos >= blockView.byteLength ? 1 : 0),
+            paced: peer.paced,
           });
-          lastEmit = now;
         }
       }
 
@@ -1736,14 +1876,16 @@ async function pumpBroadcastPeer(peer: BroadcastPeerState): Promise<void> {
       wakeBroadcastWaiters();
     }
 
-    while (!b.producerDone && !canceled && !peer.dropped) {
+    while (!b.producerDone && !shouldAbortPeer()) {
       await waitBroadcastEvent();
     }
-    if (canceled || peer.dropped) return;
+    if (shouldAbortPeer()) return;
     if (b.producerError) throw b.producerError;
 
     const rootHashHex = await hashPool.hashRoot(b.blockHashesHex);
     peer.done = true;
+    // Immediately release slow peers to full speed once a fast peer finishes
+    refreshBroadcastPacing(b);
     self.postMessage({
       type: "broadcast-peer-send-finished",
       peerId: peer.peerId,
@@ -1753,6 +1895,7 @@ async function pumpBroadcastPeer(peer: BroadcastPeerState): Promise<void> {
     wakeBroadcastWaiters();
   } catch (err) {
     peer.dropped = true;
+    refreshBroadcastPacing(b);
     wakeBroadcastWaiters();
     self.postMessage({
       type: "broadcast-peer-error",

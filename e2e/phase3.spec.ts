@@ -345,7 +345,10 @@ test("broadcasts a 16 MiB file from 1 sender to 2 receivers simultaneously", asy
     }
 
     await expect(sender.getByText("✓ Sent broadcast-16m.bin")).toBeVisible({ timeout: 30_000 });
-    await expect(sender.locator('[data-testid^="broadcast-row-"]')).toHaveCount(2);
+    const rows = sender.locator('[data-testid^="broadcast-row-"]');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText("Done · 100%");
+    await expect(rows.nth(1)).toContainText("Done · 100%");
     await expect(recv1.getByText("✓ BLAKE3 verified")).toBeVisible();
     await expect(recv2.getByText("✓ BLAKE3 verified")).toBeVisible();
   } finally {
