@@ -159,26 +159,41 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation HTML shell -> network-first so reloads always load latest matching asset hashes,
-  // falling back cleanly to cached shell / offline page only when unreachable.
+  // Navigation HTML shell -> network-first against "/" so sub-route reloads (/history, /devices, etc.)
+  // always load latest matching asset hashes without returning a redirected Response (which causes ERR_FAILED).
   if (req.mode === "navigate") {
     event.respondWith(
       (async () => {
         const cache = await caches.open(SHELL_CACHE);
         try {
-          const fresh = await fetch(new Request(req.url, { cache: "no-cache" }));
+          const fresh = await fetch(new Request("/", { cache: "no-cache" }));
           if (fresh && fresh.ok) {
             const ct = (fresh.headers.get("content-type") || "").toLowerCase();
             if (ct.includes("text/html")) {
-              void cache.put("/", fresh.clone());
+              const clean = fresh.redirected
+                ? new Response(fresh.body, {
+                    status: fresh.status,
+                    statusText: fresh.statusText,
+                    headers: fresh.headers,
+                  })
+                : fresh;
+              void cache.put("/", clean.clone());
+              return clean;
             }
-            return fresh;
           }
         } catch {
           // Offline or transient network error -> serve cached shell
         }
         const cached = await cache.match("/");
-        if (cached) return cached;
+        if (cached) {
+          return cached.redirected
+            ? new Response(cached.body, {
+                status: cached.status,
+                statusText: cached.statusText,
+                headers: cached.headers,
+              })
+            : cached;
+        }
         const offline = await cache.match("/offline.html");
         return (
           offline ||
