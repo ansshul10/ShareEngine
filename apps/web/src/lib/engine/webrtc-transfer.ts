@@ -3197,9 +3197,28 @@ export class WebRtcTransferManager {
         if (bp.dropped || bp.finished) return;
         const ice = pc.iceConnectionState;
         const conn = pc.connectionState;
-        if (ice === "failed" || ice === "closed" || conn === "failed" || conn === "closed") {
+        const allDead = bp.pcs.every(
+          (c) =>
+            c.iceConnectionState === "failed" ||
+            c.iceConnectionState === "closed" ||
+            c.connectionState === "failed" ||
+            c.connectionState === "closed",
+        );
+        const allDisconnectedOrDead = bp.pcs.every(
+          (c) =>
+            c.iceConnectionState === "disconnected" ||
+            c.iceConnectionState === "failed" ||
+            c.iceConnectionState === "closed" ||
+            c.connectionState === "disconnected" ||
+            c.connectionState === "failed" ||
+            c.connectionState === "closed",
+        );
+        if ((p === 0 && (ice === "failed" || ice === "closed" || conn === "failed" || conn === "closed")) || allDead) {
           this.dropBroadcastPeer(bp.peer.deviceId, "Disconnected");
-        } else if (ice === "disconnected" || conn === "disconnected") {
+        } else if (ice === "failed" || ice === "closed" || conn === "failed" || conn === "closed") {
+          // Non-control secondary PC dropped: close just this PC and keep remaining channels alive
+          pc.close();
+        } else if ((p === 0 && (ice === "disconnected" || conn === "disconnected")) || allDisconnectedOrDead) {
           armGraceDrop();
         } else if (ice === "connected" || ice === "completed" || conn === "connected") {
           clearGraceDrop();

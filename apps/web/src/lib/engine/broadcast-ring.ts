@@ -135,8 +135,13 @@ export interface BroadcastPacingInput {
 export interface BroadcastPacingDecision {
   creditCap: number;
   highWaterBytes: number;
+  lowThresholdBytes: number;
   chunkYieldMs: number;
   paced: boolean;
+}
+
+export function resolveBroadcastLowThreshold(highWaterBytes: number): number {
+  return Math.max(64 * 1024, Math.min(1024 * 1024, Math.floor(highWaterBytes / 2)));
 }
 
 /**
@@ -180,6 +185,7 @@ export function computeBroadcastPeerPacing(
       result.set(p.peerId, {
         creditCap: BROADCAST_SLOW_CREDIT_CAP,
         highWaterBytes: BROADCAST_SLOW_HIGH_WATER_BYTES,
+        lowThresholdBytes: resolveBroadcastLowThreshold(BROADCAST_SLOW_HIGH_WATER_BYTES),
         chunkYieldMs: 4,
         paced: true,
       });
@@ -187,6 +193,7 @@ export function computeBroadcastPeerPacing(
       result.set(p.peerId, {
         creditCap: BROADCAST_FAST_CREDIT_CAP,
         highWaterBytes: BROADCAST_FAST_HIGH_WATER_BYTES,
+        lowThresholdBytes: resolveBroadcastLowThreshold(BROADCAST_FAST_HIGH_WATER_BYTES),
         chunkYieldMs: 0,
         paced: false,
       });

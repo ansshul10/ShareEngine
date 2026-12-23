@@ -3,6 +3,7 @@ import {
   BROADCAST_FAST_HIGH_WATER_BYTES,
   BoundedBroadcastRing,
   computeBroadcastPeerPacing,
+  resolveBroadcastLowThreshold,
 } from "./broadcast-ring.js";
 import {
   COMPRESSION_MAX_LINK_BYTES_PER_SEC,
@@ -203,6 +204,7 @@ interface BroadcastPeerState {
   paced: boolean;
   creditCap: number;
   highWaterBytes: number;
+  lowThresholdBytes: number;
   chunkYieldMs: number;
 }
 
@@ -259,9 +261,18 @@ function bindWorkerChannel(dc: RTCDataChannel, role: "sender" | "receiver"): voi
   else dc.onopen = markOpen;
 }
 
-function waitBufferedLow(dc: RTCDataChannel, shouldAbort: () => boolean = () => canceled): Promise<void> {
-  if (shouldAbort() || dc.bufferedAmount <= LOW_THRESHOLD_BYTES || dc.readyState !== "open") {
+function waitBufferedLow(
+  dc: RTCDataChannel,
+  lowThresholdBytes = LOW_THRESHOLD_BYTES,
+  shouldAbort: () => boolean = () => canceled,
+): Promise<void> {
+  if (shouldAbort() || dc.bufferedAmount <= lowThresholdBytes || dc.readyState !== "open") {
     return Promise.resolve();
+  }
+  try {
+    dc.bufferedAmountLowThreshold = lowThresholdBytes;
+  } catch {
+    // Ignore if channel transitioned to closing/closed
   }
   return new Promise((resolve) => {
     let settled = false;
@@ -694,6 +705,7 @@ async function pickOpenChannel(
   highWaterBytes = HIGH_WATER_BYTES,
   shouldAbort: () => boolean = () => canceled,
   onWait?: (stalledMs: number) => boolean,
+  lowThresholdBytes = resolveBroadcastLowThreshold(highWaterBytes),
 ): Promise<RTCDataChannel | null> {
   let cursor = 0;
   let stallStartAt = 0;
@@ -721,7 +733,12 @@ async function pickOpenChannel(
       return null;
     }
 
-    await Promise.race(openSubs.map((c) => waitBufferedLow(c, shouldAbort)));
+    const beforeWait = performance.now();
+    await Promise.race(openSubs.map((c) => waitBufferedLow(c, lowThresholdBytes, shouldAbort)));
+    if (!shouldAbort() && performance.now() - beforeWait < 4) {
+      // Prevent tight microtask spin if bufferedAmount is between lowThreshold and highWater - frameLen
+      await new Promise<void>((r) => setTimeout(r, 12));
+    }
   }
   return null;
 }
@@ -1579,8 +1596,18 @@ function refreshBroadcastPacing(b: BroadcastSession): void {
     if (!p) continue;
     p.creditCap = d.creditCap;
     p.highWaterBytes = d.highWaterBytes;
+    p.lowThresholdBytes = d.lowThresholdBytes;
     p.chunkYieldMs = d.chunkYieldMs;
     p.paced = d.paced;
+    for (const dc of p.channels) {
+      if (dc.readyState === "open") {
+        try {
+          dc.bufferedAmountLowThreshold = d.lowThresholdBytes;
+        } catch {
+          // Ignore closing channel
+        }
+      }
+    }
   }
 }
 
@@ -1616,6 +1643,7 @@ async function runBroadcastBundle(
         paced: false,
         creditCap: DEFAULT_CREDIT_WINDOW_BLOCKS,
         highWaterBytes: BROADCAST_FAST_HIGH_WATER_BYTES,
+        lowThresholdBytes: resolveBroadcastLowThreshold(BROADCAST_FAST_HIGH_WATER_BYTES),
         chunkYieldMs: 0,
       });
     }
@@ -1728,9 +1756,18 @@ async function pumpBroadcastPeer(peer: BroadcastPeerState): Promise<void> {
     const totalPayloadBytes = b.descriptors.reduce((acc, d) => acc + d.byteLength, 0);
     const frameBuf = new Uint8Array(FRAME_HEADER_LEN + peer.payloadBytes);
     const shouldAbortPeer = () => canceled || peer.dropped;
+    let lastProgressBytes = 0;
+    let lastProgressAt = startMs;
 
     if (b.descriptors.length === 0) {
-      const dc = await pickOpenChannel(peer.channels, FRAME_HEADER_LEN, peer.highWaterBytes, shouldAbortPeer);
+      const dc = await pickOpenChannel(
+        peer.channels,
+        FRAME_HEADER_LEN,
+        peer.highWaterBytes,
+        shouldAbortPeer,
+        undefined,
+        peer.lowThresholdBytes,
+      );
       if (dc && !shouldAbortPeer()) {
         encodeFrameHeaderInto(frameBuf, {
           frameType: FrameType.Data,
@@ -1824,11 +1861,17 @@ async function pumpBroadcastPeer(peer: BroadcastPeerState): Promise<void> {
           (stalledMs) => {
             peer.waitStalls = Math.min(peer.waitStalls + 1, 20);
             refreshBroadcastPacing(b);
-            if (stalledMs >= 15_000) {
+            const nowWait = performance.now();
+            if (peer.sentBytes > lastProgressBytes) {
+              lastProgressBytes = peer.sentBytes;
+              lastProgressAt = nowWait;
+            }
+            if (stalledMs >= 15_000 && nowWait - lastProgressAt >= 15_000) {
               throw new Error("Stalled: peer stopped draining data");
             }
             return true;
           },
+          peer.lowThresholdBytes,
         );
         if (!dc || shouldAbortPeer()) return;
 
@@ -1846,6 +1889,8 @@ async function pumpBroadcastPeer(peer: BroadcastPeerState): Promise<void> {
 
         pos += chunkLen;
         peer.sentBytes += chunkLen;
+        lastProgressBytes = peer.sentBytes;
+        lastProgressAt = performance.now();
 
         if (peer.chunkYieldMs > 0) {
           await new Promise<void>((r) => setTimeout(r, peer.chunkYieldMs));

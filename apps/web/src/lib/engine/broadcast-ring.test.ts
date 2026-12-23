@@ -7,8 +7,10 @@ import {
   BROADCAST_SLOW_CREDIT_CAP,
   BROADCAST_SLOW_HIGH_WATER_BYTES,
   computeBroadcastPeerPacing,
+  resolveBroadcastLowThreshold,
   resolveBroadcastPerPeerConnections,
 } from "./broadcast-ring.js";
+import { CreditWindow, DEFAULT_CREDIT_WINDOW_BLOCKS } from "./credit-window.js";
 
 describe("BoundedBroadcastRing", () => {
   it("keeps RAM bounded and allows fast peers to finish without stalling on slow peers", () => {
@@ -74,15 +76,20 @@ describe("BoundedBroadcastRing", () => {
     expect(whileBothActive.get("laptop")).toEqual({
       creditCap: BROADCAST_FAST_CREDIT_CAP,
       highWaterBytes: BROADCAST_FAST_HIGH_WATER_BYTES,
+      lowThresholdBytes: resolveBroadcastLowThreshold(BROADCAST_FAST_HIGH_WATER_BYTES),
       chunkYieldMs: 0,
       paced: false,
     });
     expect(whileBothActive.get("phone")).toEqual({
       creditCap: BROADCAST_SLOW_CREDIT_CAP,
       highWaterBytes: BROADCAST_SLOW_HIGH_WATER_BYTES,
+      lowThresholdBytes: resolveBroadcastLowThreshold(BROADCAST_SLOW_HIGH_WATER_BYTES),
       chunkYieldMs: 4,
       paced: true,
     });
+    expect(whileBothActive.get("phone")!.lowThresholdBytes).toBeLessThan(
+      whileBothActive.get("phone")!.highWaterBytes,
+    );
 
     // Once fast peer finishes, slow peer immediately regains full 16-block window
     const afterFastDone = computeBroadcastPeerPacing([
@@ -91,7 +98,65 @@ describe("BoundedBroadcastRing", () => {
     ]);
     expect(afterFastDone.get("phone")?.creditCap).toBe(BROADCAST_FAST_CREDIT_CAP);
     expect(afterFastDone.get("phone")?.highWaterBytes).toBe(BROADCAST_FAST_HIGH_WATER_BYTES);
+    expect(afterFastDone.get("phone")?.lowThresholdBytes).toBe(
+      resolveBroadcastLowThreshold(BROADCAST_FAST_HIGH_WATER_BYTES),
+    );
     expect(afterFastDone.get("phone")?.paced).toBe(false);
+  });
+
+  it("completes 500 MiB (125 x 4 MiB) asymmetric broadcast when Peer 1 finishes while Peer 2 is at ~2%", async () => {
+    const TOTAL_BLOCKS = 125; // 500 MiB
+    const ring = new BoundedBroadcastRing<Uint8Array>(8);
+    ring.registerPeer("peer1", 0);
+    ring.registerPeer("peer2", 0);
+
+    const peer1Blocks: number[] = [];
+    const peer2Blocks: number[] = [];
+    const peer2Credits = new CreditWindow(DEFAULT_CREDIT_WINDOW_BLOCKS, DEFAULT_CREDIT_WINDOW_BLOCKS);
+
+    // Peer 2 pulls blocks 0 and 1 (~1.6% / ~8 MiB) then pauses while Peer 1 races to 125
+    for (let i = 0; i < TOTAL_BLOCKS; i++) {
+      ring.pushBlock(i, new Uint8Array([i & 0xff]), `hash-${i}`);
+      const r1 = ring.pullNextForPeer("peer1");
+      expect(r1?.blockIndex).toBe(i);
+      peer1Blocks.push(r1!.blockIndex);
+
+      if (i < 2) {
+        expect(await peer2Credits.acquire(1)).toBe(true);
+        const r2 = ring.pullNextForPeer("peer2");
+        expect(r2?.blockIndex).toBe(i);
+        peer2Blocks.push(r2!.blockIndex);
+      }
+    }
+
+    // Peer 1 finished all 125 blocks while Peer 2 is at ~2% (2 blocks)
+    expect(peer1Blocks).toHaveLength(TOTAL_BLOCKS);
+    expect(peer2Blocks).toHaveLength(2);
+
+    // While Peer 1 is active and far ahead, Peer 2 is paced to 3 credits
+    const paced = computeBroadcastPeerPacing([
+      { peerId: "peer1", ewmaBps: 40_000_000, nextCursor: 120, waitStalls: 0, done: false, dropped: false },
+      { peerId: "peer2", ewmaBps: 1_500_000, nextCursor: 2, waitStalls: 3, done: false, dropped: false },
+    ]);
+    expect(paced.get("peer2")?.creditCap).toBe(BROADCAST_SLOW_CREDIT_CAP);
+
+    // Once Peer 1 finishes, Peer 2 immediately restores full 16-block window
+    const restored = computeBroadcastPeerPacing([
+      { peerId: "peer1", ewmaBps: 40_000_000, nextCursor: 125, waitStalls: 0, done: true, dropped: false },
+      { peerId: "peer2", ewmaBps: 1_500_000, nextCursor: 2, waitStalls: 3, done: false, dropped: false },
+    ]);
+    expect(restored.get("peer2")?.creditCap).toBe(BROADCAST_FAST_CREDIT_CAP);
+
+    // Peer 2 drains all remaining evicted + retained blocks 2..124 cleanly
+    while (ring.hasPendingForPeer("peer2")) {
+      peer2Credits.grant(1);
+      expect(await peer2Credits.acquire(1)).toBe(true);
+      const next = ring.pullNextForPeer("peer2");
+      if (next) peer2Blocks.push(next.blockIndex);
+    }
+
+    expect(peer2Blocks).toHaveLength(TOTAL_BLOCKS);
+    expect(peer2Blocks).toEqual(Array.from({ length: TOTAL_BLOCKS }, (_, idx) => idx));
   });
 
   it("aggregates global broadcast speed as sum of active peers only", () => {
