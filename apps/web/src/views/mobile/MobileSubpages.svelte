@@ -342,11 +342,19 @@
 
               <div class="mb-saved-foot">
                 {#if dev.verified && !dev.blocked}
-                  <ToggleSwitch
-                    checked={dev.autoAccept}
-                    label={`Always accept from ${dev.nickname}`}
-                    onchange={(next) => void onTogglePairedAutoAccept(dev.deviceId, next)}
-                  />
+                  <div class="se-flex se-items-center se-justify-between se-gap-12 se-w-full">
+                    <div class="se-minw-0 se-flex-1">
+                      <div class="se-fs-14 se-fw-500">Auto-accept transfers</div>
+                      <p class="se-m-0 se-mt-2 se-fs-12 se-ink-2 se-lh-145">
+                        Automatically accept incoming files from {dev.nickname} without prompting.
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={dev.autoAccept}
+                      label={`Auto-accept incoming transfers from ${dev.nickname}`}
+                      onchange={(next) => void onTogglePairedAutoAccept(dev.deviceId, next)}
+                    />
+                  </div>
                 {/if}
                 <NeumorphicButton variant="secondary" onclick={() => void onForgetPairedDevice(dev.deviceId)}>
                   Forget
@@ -517,29 +525,16 @@
 
                 <div class="mb-card-info">
                   <p class="mb-card-title mb-ellipsis" title={item.fileName}>{item.fileName}</p>
-                  <p class="mb-card-caption tabular">
-                    {item.direction === "send" ? "Sent" : "Received"} · {item.peerName}
-                  </p>
-                  <p class="mb-card-caption mb-card-caption-sm tabular">
-                    {new Date(item.timestamp).toLocaleString()}
-                  </p>
                 </div>
               </div>
 
               <div class="mb-history-foot tabular">
                 <span class="se-badge">{formatBytes(item.fileSize)}</span>
-                {#if resolveRecordDurationMs(item) != null}
-                  <span class="se-badge">Time: {formatDuration(resolveRecordDurationMs(item))}</span>
-                {/if}
-                {#if item.fileCount > 1}
-                  <span class="se-badge">{item.fileCount} files</span>
-                {/if}
-                {#if item.avgBytesPerSec}
-                  <span class="se-badge">{formatMeasuredSpeed(item.avgBytesPerSec, settings.unit)}</span>
-                {/if}
-                <span class="se-badge">{item.status}</span>
+                <span class="se-badge">
+                  {item.status === "done" ? "Success" : item.status === "canceled" ? "Canceled" : "Failed"}
+                </span>
                 <Badge accent={item.checksumStatus === "verified"}>
-                  {item.checksumStatus === "verified" ? "BLAKE3 verified" : item.checksumStatus}
+                  {item.checksumStatus === "verified" ? "BLAKE3 verified" : "Not verified"}
                 </Badge>
                 <span class="mb-history-more" aria-hidden="true">Details ›</span>
               </div>

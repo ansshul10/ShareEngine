@@ -48,7 +48,7 @@
     resumable,
     sharedDraft,
     unit,
-    allowStun = true,
+    allowStun: _allowStun = true,
     onSelectPeer,
     onSelectBroadcastPeers,
     onPrepareResume,
@@ -190,9 +190,6 @@
         <span class="se-live-dot" aria-hidden="true"></span>
         <span class="mb-hero-readout-label">Live Throughput</span>
       </span>
-      {#if allowStun}
-        <span class="se-badge">Router NAT allowed</span>
-      {/if}
     </div>
     {#if heroSpeed}
       <p class="mb-hero-speed tabular">{heroSpeed}</p>

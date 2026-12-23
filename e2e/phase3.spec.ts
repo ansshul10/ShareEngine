@@ -418,7 +418,8 @@ test("persists searchable IndexedDB history, renders Settings Capability Matrix,
     await receiver.reload();
     await receiver.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "History" }).click();
     await expect(receiver.getByText("history-check.dat")).toBeVisible();
-    await expect(receiver.getByText(/Time:\s*\d/)).toBeVisible();
+    await expect(receiver.getByText("Success", { exact: true })).toBeVisible();
+    await expect(receiver.getByText("BLAKE3 verified", { exact: true })).toBeVisible();
     await receiver.getByRole("button", { name: /history-check\.dat/ }).click();
     const recvDetailDialog = receiver.getByRole("dialog", { name: /history-check\.dat/ });
     await expect(recvDetailDialog).toBeVisible();

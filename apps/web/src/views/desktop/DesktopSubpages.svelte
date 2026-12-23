@@ -401,11 +401,17 @@
               </form>
 
               <div class="dt-saved-foot">
-                <div>
+                <div class="se-flex se-items-center se-justify-between se-gap-12 se-wrap se-flex-1 se-minw-0">
                   {#if dev.verified && !dev.blocked}
+                    <div class="se-minw-0">
+                      <div class="se-fs-14 se-fw-500">Auto-accept transfers</div>
+                      <p class="se-m-0 se-mt-2 se-fs-12 se-ink-2">
+                        Automatically accept incoming files from {dev.nickname} without asking each time.
+                      </p>
+                    </div>
                     <ToggleSwitch
                       checked={dev.autoAccept}
-                      label={`Always accept from ${dev.nickname}`}
+                      label={`Auto-accept incoming transfers from ${dev.nickname}`}
                       onchange={(next) => void onTogglePairedAutoAccept(dev.deviceId, next)}
                     />
                   {/if}
@@ -563,30 +569,17 @@
               <div class="dt-history-meta">
                 <div class="dt-history-title-row">
                   <strong class="se-fs-17 se-fw-500 dt-history-filename" title={item.fileName}>{item.fileName}</strong>
-                  {#if item.fileCount > 1}
-                    <span class="se-badge tabular">{item.fileCount} files</span>
-                  {/if}
-                  {#if item.itemKind !== "file"}
-                    <span class="se-badge">{item.itemKind}</span>
-                  {/if}
                 </div>
-                <span class="tabular se-fs-13 se-ink-2">
-                  {item.direction === "send" ? "Sent" : "Received"} · {item.peerName} · {new Date(item.timestamp).toLocaleString()}
-                </span>
               </div>
             </div>
 
             <div class="dt-history-metrics tabular">
               <span class="se-badge">{formatBytes(item.fileSize)}</span>
-              {#if resolveRecordDurationMs(item) != null}
-                <span class="se-badge">Time: {formatDuration(resolveRecordDurationMs(item))}</span>
-              {/if}
-              {#if item.avgBytesPerSec}
-                <span class="se-badge">{formatMeasuredSpeed(item.avgBytesPerSec, settings.unit)}</span>
-              {/if}
-              <span class="se-badge">{item.status}</span>
+              <span class="se-badge">
+                {item.status === "done" ? "Success" : item.status === "canceled" ? "Canceled" : "Failed"}
+              </span>
               <Badge accent={item.checksumStatus === "verified"}>
-                {item.checksumStatus === "verified" ? "BLAKE3 verified" : item.checksumStatus}
+                {item.checksumStatus === "verified" ? "BLAKE3 verified" : "Not verified"}
               </Badge>
               <span class="dt-history-more" aria-hidden="true">Details ›</span>
             </div>
